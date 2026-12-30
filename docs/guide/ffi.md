@@ -4,6 +4,8 @@
 
 `Ffi.{common,macos,linux,windows}` `Link`s: `c_sources`, `include_dirs`, `c_flags`, `libs`, `lib_dirs`, `frameworks`, `ld_flags`. Prebuilt: `Ffi.archives: [Archive { target, url, sha256 }]` (canonical target: short name or Linux musl triple; `https://` `.tar.gz`/`.zip`, no userinfo/query/frag/`\`/space/ctrl; lowercase 64-hex SHA-256; non-empty fails link if target missing). Fetched lazily (or `blood pkg fetch`: host only, needs `package.lock`; downloads blocked by `--offline`/`--frozen`/`BLOOD_OFFLINE=1`) into `v1/pkgs/native/<sha256>/` (`BLOOD_PKG_CACHE` replaces `v1/pkgs`), verified, no symlinks/`..`, wires `include/`, `lib/`. Native `ld_flags`: `-pthread`, `-L<dir>` (no space; in-pkg `vendor/lib`/system), `-Wl,-rpath,<dir>` (system only: `/usr/lib`, `/usr/local/lib`, `/opt/homebrew/lib`); `windows`: `-Wl,/SUBSYSTEM:WINDOWS`, `-Wl,/DELAYLOAD:<name>.dll` (bare ASCII, <=64 B; links `delayimp`). macOS: `-Wl,-rpath,@loader_path/lib` loads sibling `lib/`; Linux `$ORIGIN` refused.
 
+`Ffi.rust: Rust { dir: "rust-out" }` links the Rust library that `cargo blood build` left in `dir` (`libblood_rust.a`, `view.bview.json`) and, on Linux glibc, what Rust's std needs. `__blood_*` symbols need no `symbols` entry. Refused until rebuilt when the library, a Rust source or the target is not the view's; also refused in a dependency.
+
 ## Imports: `extern service`
 
 `extern service S { fn op(p: T) -> R = "c_symbol" }`. `shareable extern service` for workers (thread-safe C only).

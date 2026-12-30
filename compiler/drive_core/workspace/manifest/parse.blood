@@ -94,7 +94,8 @@ priv fn pkg_ffi_add_counts(sec: LinkSpec, mut srcs: Set<str>, mut libs: Set<str>
     for l in sec.libs { let _ = libs.insert_str_view(l) }
 }
 
-/// Count unique `c_sources` and `libs` declared across `ffi`'s common and target-OS sections.
+/// Count unique `c_sources` and `libs` declared across `ffi`'s common and target-OS sections, the
+/// library `rust` links included.
 pub fn pkg_ffi_counts(ffi: FfiSpec) -> (u64, u64) {
     let srcs = Set.new<str>()
     let libs = Set.new<str>()
@@ -102,6 +103,7 @@ pub fn pkg_ffi_counts(ffi: FfiSpec) -> (u64, u64) {
     pkg_ffi_add_counts(ffi.macos, mut srcs, mut libs)
     pkg_ffi_add_counts(ffi.linux, mut srcs, mut libs)
     pkg_ffi_add_counts(ffi.windows, mut srcs, mut libs)
+    if ffi.rust is .Some { let _ = libs.insert_str_view(RUST_LIB) }
     (srcs.len(), libs.len())
 }
 
@@ -127,10 +129,11 @@ pub struct NativeArchiveSpec {
 
 /// What a package may reach through FFI: the symbol names (exact, or a trailing-`*` prefix glob)
 /// its `extern service` and `@export` may write, optional pinned per-target prebuilt native
-/// archives, and the link inputs per target OS.
+/// archives, an optional Rust library, and the link inputs per target OS.
 pub struct FfiSpec {
     symbols: Vec<str> = []
     pub archives: Vec<NativeArchiveSpec> = []
+    pub rust: Option<RustSpec> = .None
     common: LinkSpec = LinkSpec {}
     macos: LinkSpec = LinkSpec {}
     linux: LinkSpec = LinkSpec {}
@@ -817,16 +820,29 @@ priv fn pkg_ffi_value(tree: blood.Surface, id: blood.SurfaceExprId) -> FfiSpec f
         pkg_need(tree, id, some_fields, "Some", "value")?
     } else { id }
     let ffi = pkg_fields(
-        tree, target_id, "Ffi", ["symbols", "archives", "common", "macos", "linux", "windows"], .Some("ffi"),
+        tree, target_id, "Ffi", ["symbols", "archives", "rust", "common", "macos", "linux", "windows"], .Some("ffi"),
     )?
     FfiSpec {
         symbols: pkg_strs(tree, ffi, "symbols")?,
         archives: pkg_ffi_archives(tree, ffi)?,
+        rust: pkg_ffi_rust(tree, ffi)?,
         common: pkg_link(tree, ffi, "common")?,
         macos: pkg_link(tree, ffi, "macos")?,
         linux: pkg_link(tree, ffi, "linux")?,
         windows: pkg_link(tree, ffi, "windows")?,
     }
+}
+
+/// Decode `Ffi.rust`: the directory `cargo blood build` filled, inside the package.
+priv fn pkg_ffi_rust(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>) -> Option<RustSpec> fails { ManifestError } {
+    let .Some(id) = pkg_field(fields, "rust") else { return .None }
+    let rust = pkg_fields(tree, id, "Rust", ["dir"], .Some("rust"))?
+    let at = pkg_need(tree, id, rust, "Rust", "dir")?
+    let dir = pkg_text(tree, at, "dir")?
+    if !pkg_link_confined(dir) || !pkg_clean_rel_segments(dir) {
+        fail ManifestError.UnsafeLink { at: tree.exprs[at.index()].span, field: "dir", text: dir }
+    }
+    .Some(RustSpec { dir })
 }
 
 /// The `ffi` field: left out or `.None` is no FFI at all.

@@ -38,7 +38,7 @@ priv const PROBE_SLACK_NS: i64 = 20000000i64
 priv const PROBE_NANOS_PER_SEC: i64 = 1000000000i64
 
 /// The evidence payload's own version: an older or newer spelling is a miss, never a guess.
-priv const PROBE_VERSION: u8 = 33
+priv const PROBE_VERSION: u8 = 34
 
 /// Reusable directory-stream buffer size shared by the entry walk and `DirCursor.next`.
 priv const PROBE_DENT_BUF_CAP: u64 = 8192u64
@@ -65,8 +65,8 @@ priv fn probe_official_repo_digest(url: str) -> blood.Hash {
 }
 
 /// One path discovery's answer depends on through its presence, and through its stamp when it is
-/// there: a manifest, the checkout's lock, or a candidate `package.blood` a wildcard member may or
-/// may not own.
+/// there: a manifest, the checkout's lock, the view of a Rust library, or a candidate
+/// `package.blood` a wildcard member may or may not own.
 @derive(bind.Pack)
 priv struct ProbeMark { priv path: str, priv st: Option<ProbeStat> }
 
@@ -705,6 +705,7 @@ priv fn probe_capture(mut disk: Disk, clean: str, program: PkgProgram, manifest:
         if pkg_member_cache(dir) || !probe_add_walk_dir(mut walk, dir) { return .Some([]) }
         let _ = wanted.insert(probe_join(dir, "package.blood"))
     }
+    for view_path in pkg_rust_view_paths(mut disk, clean, program.member_dirs) { let _ = wanted.insert_str_view(view_path) }
     for u in program.unloaded {
         if !probe_rel_ok(u) || pkg_external_dir(u) { return .Some([]) }
         let _ = wanted.insert_str_view(u)

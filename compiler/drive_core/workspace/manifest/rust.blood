@@ -1,0 +1,178 @@
+/// `Ffi.rust`: linking the Rust library a `cargo blood build` left in a package, and refusing it once
+/// it no longer is what its view describes.
+namespace blood.drive_core
+
+/// The library's name as `-l` spells it.
+priv const RUST_LIB: str = "blood_rust"
+priv const RUST_LIB_FILE: str = "libblood_rust.a"
+priv const RUST_VIEW_FILE: str = "view.bview.json"
+/// Every wrapper's C name starts with this, so the wrappers need no `symbols` entry.
+priv const RUST_SYMBOL_PREFIX: str = "__blood_"
+/// What Rust's standard library links on Linux with glibc.
+priv const RUST_GNU_LIBS: [str; 6] = ["gcc_s", "util", "rt", "pthread", "m", "dl"]
+
+/// The `rust: Rust { .. }` value of an `Ffi`.
+pub struct RustSpec {
+    /// The package-relative directory that holds the library and its view.
+    pub dir: str
+}
+
+/// The view of a package's Rust library.
+pub struct RustView {
+    /// Where it was read, relative to the working directory.
+    pub path: str
+    pub text: str
+}
+
+/// What linking the library adds for `target`.
+fn RustSpec.link(rust: RustSpec, target: Target) -> LinkSpec {
+    let libs: Vec<str> = [RUST_LIB]
+    if target.is_linux() && !target.is_musl() { for lib in RUST_GNU_LIBS { libs.push(lib.clone()) } }
+    LinkSpec { lib_dirs: [rust.dir.clone()], libs }
+}
+
+/// The part of a view that says what it describes. The rest is read where the view is imported.
+@derive(std.Json)
+priv struct RustViewHead {
+    priv target: str
+    priv lib_digest: str
+    priv sources: Vec<RustSource>
+}
+
+/// The `schema_version` this compiler reads.
+priv const RUST_VIEW_SCHEMA: u64 = 1
+
+@derive(Copy, std.Json)
+priv struct RustViewVersion { priv schema_version: u64 }
+
+/// A Rust source file of the library: its path from the view's directory, and its BLAKE3 digest.
+@derive(std.Json)
+priv struct RustSource { priv path: str, priv digest: str }
+
+/// Where the package at `dir` keeps the view of its Rust library.
+priv fn rust_view_path(root: str, dir: str, rust: RustSpec) -> str {
+    pkg_link_path(root, dir, "${rust.dir}/$RUST_VIEW_FILE")
+}
+
+/// The checkout-relative views of the packages at `dirs`. A manifest that cannot be read names none:
+/// whoever loads it reports that.
+priv fn pkg_rust_view_paths(mut disk: Disk, root: str, dirs: Vec<str>) -> Vec<str> needs { std.os.Libc } {
+    let paths: Vec<str> = []
+    for dir in dirs {
+        let read = try pkg_read_package(mut disk, pkg_file_of(root, dir))
+        if read is .Ok(manifest) && manifest.ffi is .Some(FfiSpec { rust: .Some(rust), .. }) {
+            paths.push(rust_view_path(".", dir, rust))
+        }
+    }
+    paths
+}
+
+/// The view of the Rust library the package `f` links, `None` when it links none. Refused unless the
+/// library, the target and every Rust source are the ones the view records.
+pub fn pkg_rust_view(mut disk: Disk, root: str, f: PkgFound, target: Target, cache: Option<(str, blood.Hash)>) -> Option<RustView> needs { std.os.Libc } fails { WorkspaceFault } {
+    let .Some(FfiSpec { rust: .Some(rust), .. }) = f.manifest.ffi else { return .None }
+    let path = rust_view_path(root, f.dir, rust)
+    let text = try { pkg_file_text(mut disk, path)? } catch {
+        WorkspaceFault.Missing => fail rust_stale(path, "is missing")
+        _ => ?
+    }
+    let head = rust_view_head(path, text)?
+    if !((try Target.parse(head.target)) is .Ok(built) && built.triple() == target.triple()) {
+        fail rust_stale(path, "describes a library built for ${head.target}, not for ${target.triple()}")
+    }
+    let out = pkg_link_path(root, f.dir, rust.dir)
+    let digests = RustDigestCache.open(mut disk, cache, path)
+    let library = "$out/$RUST_LIB_FILE"
+    if digests.digest(mut disk, library)? != head.lib_digest { fail rust_stale(library, "is not the library its view describes") }
+    for source in head.sources {
+        if digests.digest(mut disk, "$out/${source.path}")? != source.digest {
+            fail rust_stale("$out/${source.path}", "has changed since the library was built")
+        }
+    }
+    (move digests).keep(mut disk)
+    .Some(RustView { path, text })
+}
+
+priv fn rust_view_head(path: str, text: str) -> RustViewHead fails { WorkspaceFault } {
+    try {
+        let version = std.json.decode<RustViewVersion>(text)?.schema_version
+        if version != RUST_VIEW_SCHEMA {
+            fail rust_stale(path, "has schema_version $version, and this Blood reads $RUST_VIEW_SCHEMA")
+        }
+        std.json.decode<RustViewHead>(text)?
+    } catch {
+        std.json.Bad { .. } => fail rust_stale(path, "cannot be read as a view")
+        _ => ?
+    }
+}
+
+priv fn rust_stale(path: str, cause: str) -> WorkspaceFault {
+    WorkspaceFault.Malformed { path: path.clone(), at: "$cause: rerun `cargo blood build`" }
+}
+
+/// The digests of one view's files from earlier runs, each trusted while the file's stamp holds, so
+/// that an unchanged library of many megabytes is not read again.
+priv struct RustDigestCache {
+    /// Where the digests are kept, or `None` to read every file.
+    priv at: Option<(str, str, BootId)>
+    priv known: Vec<RustDigest> = []
+    priv seen: Vec<RustDigest> = []
+    priv cutoff: (i64, i64)
+}
+
+@derive(Eq, bind.Pack)
+priv struct RustDigest { priv path: str, priv stat: ProbeStat, priv digest: str }
+
+@derive(bind.Pack)
+priv struct RustDigests { priv boot: BootId, priv files: Vec<RustDigest> }
+
+/// Where the digests of the files that the view at `path` lists are kept: beside the symbol summaries.
+priv fn rust_digests_path(dir: str, image: blood.Hash, path: str) -> str {
+    let bytes = blood.codec.pack((image, path.clone()))
+    join_root_rel(dir, blood.digest("blood.ffi.rust.v1", bytes.view_of()).hex())
+}
+
+priv fn RustDigestCache.open(mut disk: Disk, cache: Option<(str, blood.Hash)>, path: str) -> RustDigestCache needs { std.os.Libc } {
+    let cutoff = probe_cutoff()
+    let .Some((dir, image)) = cache else { return RustDigestCache { at: .None, cutoff } }
+    if !disk.is_system() || !probe_reuses_saved_on(std.os.target()) { return RustDigestCache { at: .None, cutoff } }
+    let .Some(boot) = host_boot_id() else { return RustDigestCache { at: .None, cutoff } }
+    let file = rust_digests_path(dir, image, path)
+    let known: Vec<RustDigest> = try {
+        let kept = blood.codec.unpack_bytes<RustDigests>(disk_read(mut disk, file)?.view_of())?
+        if kept.boot == boot { kept.files } else { [] }
+    } catch { NotFound {} | IoFailed { .. } | std.Malformed { .. } => [] }
+    RustDigestCache { at: .Some((dir.clone(), file, boot)), known, cutoff }
+}
+
+/// The digest of the file at `path` as a view spells it: plain BLAKE3 in lower-case hexadecimal.
+priv fn RustDigestCache.digest(mut c: RustDigestCache, mut disk: Disk, path: str) -> str needs { std.os.Libc } fails { WorkspaceFault } {
+    // Taken before the bytes are read: a write that comes later moves the stamp.
+    let stat = if c.at is .Some { probe_stat(path) } else { Option<ProbeStat>.None }
+    if stat is .Some(now) && probe_stat_safe(now, c.cutoff) {
+        for file in c.known {
+            if file.path == path && file.stat == now {
+                c.seen.push(file.clone())
+                return file.digest.clone()
+            }
+        }
+    }
+    let bytes = try { disk_read(mut disk, path)? } catch {
+        NotFound {} => fail rust_stale(path, "is missing")
+        IoFailed { .. } => fail WorkspaceFault.Unreadable { path: path.clone() }
+    }
+    let digest = std.enc.hex_32(std.hash.blake3(bytes.view_of()))
+    if stat is .Some(before) && probe_stat_safe(before, c.cutoff) {
+        c.seen.push(RustDigest { path: path.clone(), stat: before, digest: digest.clone() })
+    }
+    digest
+}
+
+/// Keep what this run learned.
+priv fn RustDigestCache.keep(move c: RustDigestCache, mut disk: Disk) needs { std.os.Libc } {
+    let .Some((dir, file, boot)) = c.at else { return }
+    if c.seen == c.known { return }
+    if pkg_ensure_symbols_dir(mut disk, dir) {
+        let _ = (try disk_replace_fast(mut disk, file, blood.codec.pack(RustDigests { boot, files: c.seen }))).ok()
+    }
+}

@@ -462,6 +462,31 @@ test "discovery cache: a manifest edit invalidates the evidence and moves the id
     }
 }
 
+/// The view of a Rust library is an input of its package: one that appears, changes or goes is a
+/// different tree.
+test "discovery cache: a rust view edit invalidates the evidence and moves the identity" {
+    provide { std.os.Libc } {
+        let root = dc_checkout("dc-rust")?
+        defer { std.os.remove_all(root) ?? () }
+        dc_put("$root/app/package.blood", "Package { name: \"app\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")?
+        std.os.mkdir_all("$root/app/rust-out")?
+        let view = "$root/app/rust-out/view.bview.json"
+        let probe = dc_expect(root, [])
+        for text in ["{}", "{ }"] {
+            dc_put(view, text)?
+            dc_stamp(root)?
+            assert dc_settle(root)
+            let next = dc_expect(root, dc_kept(probe))
+            assert next.manifest != probe.manifest
+            assert dc_kept(next).len() > 0
+            assert dc_expect_hit(root, dc_kept(next)).manifest == next.manifest
+            probe = next
+        }
+        std.os.remove_all(view)?
+        assert dc_expect(root, dc_kept(probe)).manifest != probe.manifest
+    }
+}
+
 /// A link in a child directory is membership too, and cold discovery refuses it: the probe hands
 /// that refusal back instead of an answer derived from evidence it can no longer trust.
 test "discovery cache: a link in a child directory agrees with the cold refusal" {

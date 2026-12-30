@@ -433,3 +433,164 @@ test "locked discovery keys ffi-symbols on the supplied image and skips caching 
         assert std.sys.Fs.exists(sym2)?
     }
 }
+
+priv const RUST_APP: str = "namespace geomapp\nextern service Geom { fn midpoint(@ptr mut out: [u64], @ptr a: [u64], @ptr b: [u64]) -> u8 = \"__blood_geom__midpoint\" }\n"
+
+/// The fixture's checkout with `RUST_APP`, linked from `rust-out/`: `(dir, repo)`.
+priv fn rust_checkout() -> (str, str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed
+} {
+    let checkout = blood.rustimport.rust_fixture_checkout(std.sys.Fs.read_text(blood.rustimport.FIXTURE_VIEW)?, std.sys.Fs.read_text(blood.rustimport.FIXTURE_C)?)?
+    blood.drive.b2b_put(checkout.repo, "src/app.blood", RUST_APP)
+    (checkout.dir, checkout.repo)
+}
+
+/// What a link of `repo` for `target` is refused with, or `""`.
+priv fn rust_refusal(repo: str, target: str, cache: Option<(str, blood.Hash)> = .None) -> str needs { std.os.Libc } {
+    let disk = system_disk()
+    try { let _ = pkg_native_validated(mut disk, repo, "src/app.blood", target, cache, true)?; "" } catch {
+        WorkspaceFault.Malformed { path, at } => "$path: $at"
+        WorkspaceFault.Missing { path } => "$path: missing"
+        WorkspaceFault.Unreadable { path } => "$path: unreadable"
+    }
+}
+
+/// A refusal that names `cause` and what repairs it.
+priv fn rust_says(refusal: str, cause: str) -> bool {
+    refusal.contains(cause) && refusal.contains("rerun `cargo blood build`")
+}
+
+priv const RUST_LINUX: str = "x86_64-unknown-linux-gnu"
+
+test "rust_lib_linked_and_symbols_admitted" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let disk = system_disk()
+        let link = pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?
+        assert link.lib_dirs == ["$repo/rust-out"]
+        assert link.libs == ["blood_rust", "gcc_s", "util", "rt", "pthread", "m", "dl"]
+        assert link.ffi_packages == ["geomapp"]
+        // What the package links itself follows the Rust library, which may need it.
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" }, common: Link { libs: [\"z\", \"m\"] } } }\n")
+        assert pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?.libs == ["blood_rust", "gcc_s", "util", "rt", "pthread", "dl", "z", "m"]
+        // Only the wrappers need no `symbols` entry.
+        blood.drive.b2b_put(repo, "src/app.blood", RUST_APP.replace("__blood_geom__midpoint", "midpoint"))
+        assert rust_refusal(repo, RUST_LINUX).contains("ffi.symbols does not admit C symbol midpoint")
+        // And only in a package that declares the library.
+        blood.drive.b2b_put(repo, "src/app.blood", RUST_APP)
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [] } }\n")
+        assert rust_refusal(repo, RUST_LINUX).contains("ffi.symbols does not admit C symbol __blood_geom__midpoint")
+    }
+}
+
+test "library_mismatch_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        assert rust_refusal(repo, RUST_LINUX) == ""
+        blood.drive.b2b_put(repo, "rust-out/libblood_rust.a", "another library")
+        assert rust_says(rust_refusal(repo, RUST_LINUX), "libblood_rust.a: is not the library")
+    }
+}
+
+test "other_target_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let refusal = rust_refusal(repo, "aarch64-unknown-linux-gnu")
+        assert rust_says(refusal, "built for x86_64-unknown-linux-gnu") && refusal.contains("aarch64-unknown-linux-gnu")
+    }
+}
+
+test "edited_rust_source_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let source = "rust/geom/src/lib.rs"
+        let text = std.sys.Fs.read_text("$repo/$source")?
+        blood.drive.b2b_put(repo, source, "$text\n")
+        assert rust_says(rust_refusal(repo, RUST_LINUX), "../rust/geom/src/lib.rs: has changed")
+        blood.drive.b2b_put(repo, source, text)
+        assert rust_refusal(repo, RUST_LINUX) == ""
+        std.sys.Fs.remove("$repo/$source")?
+        assert rust_says(rust_refusal(repo, RUST_LINUX), "../rust/geom/src/lib.rs: is missing")
+    }
+}
+
+test "missing_rust_out_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        std.sys.Fs.remove("$repo/rust-out/libblood_rust.a")?
+        assert rust_says(rust_refusal(repo, RUST_LINUX), "rust-out/libblood_rust.a: is missing")
+        std.sys.Fs.remove("$repo/rust-out/view.bview.json")?
+        assert rust_says(rust_refusal(repo, RUST_LINUX), "rust-out/view.bview.json: is missing")
+    }
+}
+
+test "unknown_view_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        // The number is read before anything a later schema may have moved.
+        blood.drive.b2b_put(repo, "rust-out/view.bview.json", "{\"schema_version\": 7}")
+        assert rust_says(rust_refusal(repo, RUST_LINUX), "schema_version 7")
+        blood.drive.b2b_put(repo, "rust-out/view.bview.json", "{\"schema_version\": 1}")
+        assert rust_says(rust_refusal(repo, RUST_LINUX), "cannot be read")
+    }
+}
+
+test "dependency_rust_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        blood.drive.b2b_put(repo, "workspace.blood", "Workspace { members: [\".\", \"app\"] }\n")
+        blood.drive.b2b_put(repo, "app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"geomapp\", allow_ffi: true }] }\n")
+        blood.drive.b2b_put(repo, "app/main.blood", "namespace app\nfn main() -> u64 { 0 }\n")
+        let disk = system_disk()
+        let _ = pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?
+        assert link_refused_with(mut disk, repo, "app/main.blood", RUST_LINUX, .Ordinary, "'geomapp' is a dependency here")
+    }
+}
+
+/// The digests `rust_refusal` keeps are trusted while a file's stamp holds: an unchanged library is
+/// not read again, and an edit is noticed without help.
+test "rust_digests_are_remembered" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let image = blood.digest("blood.test.rust", "image")
+        let cache = pkg_symbols_cache("$dir/store", image, false)
+        let library = "$repo/rust-out/libblood_rust.a"
+        let source = "rust/geom/src/lib.rs"
+        assert dc_wait_one(library) && dc_wait_one("$repo/$source")
+        assert rust_refusal(repo, RUST_LINUX, cache) == ""
+
+        // A wrong digest under the library's true stamp is believed, so the library was not read.
+        let disk = system_disk()
+        let kept = rust_digests_path("$dir/store/$FFI_SYMBOLS_SUBDIR", image, "$repo/rust-out/view.bview.json")
+        let digests = blood.codec.unpack_bytes<RustDigests>(disk_read(mut disk, kept)?.view_of())?
+        assert digests.files.len() == 5
+        for i in 0..digests.files.len() { if digests.files[i].path == library { digests.files[i].digest = "wrong" } }
+        disk_replace(mut disk, kept, blood.codec.pack(digests))?
+        assert rust_says(rust_refusal(repo, RUST_LINUX, cache), "libblood_rust.a: is not the library")
+        // Without the cache every file is read.
+        assert rust_refusal(repo, RUST_LINUX) == ""
+
+        // The same bytes under a new stamp are read again, and an edit of the same size is seen.
+        std.sys.Fs.write(library, std.sys.Fs.read(library)?)?
+        assert rust_refusal(repo, RUST_LINUX, cache) == ""
+        let text = std.sys.Fs.read_text("$repo/$source")?
+        blood.drive.b2b_put(repo, source, text.replace("stands", "STANDS"))
+        assert rust_says(rust_refusal(repo, RUST_LINUX, cache), "../rust/geom/src/lib.rs: has changed")
+    }
+}

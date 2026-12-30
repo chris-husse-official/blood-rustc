@@ -715,3 +715,21 @@ test "external manifest readers ignore legacy grants while root readers require 
         assert (try pkg_read_external_package(mut d, "unk/package.blood")) is .Err(_)
     }
 }
+
+test "manifest_accepts_rust" {
+    let read = pkg_decode("Package { name: \"x\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")?
+    assert read.ffi is .Some(FfiSpec { rust: .Some(RustSpec { dir: "rust-out" }), .. })
+    assert pkg_decode("Package { name: \"x\", ffi: Ffi { symbols: [] } }\n")?.ffi is .Some(FfiSpec { rust: .None, .. })
+    // A library never hides behind an empty summary.
+    assert read.ffi is .Some(ffi) && pkg_ffi_summary(ffi) == "ffi (0 c_sources, 1 lib)"
+    for dir in ["", ".", "..", "../out", "/out", "a/../b", "./out", "out/", "-lx", "a:b"] {
+        assert try { let _ = pkg_decode("Package { name: \"x\", ffi: Ffi { rust: Rust { dir: \"$dir\" } } }\n")?; false } catch {
+            ManifestError.UnsafeLink { field, text, .. } => field == "dir" && text == dir
+            _ => ?
+        }
+    }
+    assert try { let _ = pkg_decode("Package { name: \"x\", ffi: Ffi { rust: Rust {} } }\n")?; false } catch {
+        ManifestError.MissingField { tag, name, .. } => tag == "Rust" && name == "dir"
+        _ => ?
+    }
+}

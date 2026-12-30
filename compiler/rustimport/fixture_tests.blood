@@ -32,7 +32,7 @@ pub fn rust_fixture_checkout(view_text: str, c_source: str) -> TestCheckout need
     let dir = std.os.temp_dir(blood.drive.sse_tmp(), "rust-fixture")?
     let repo = "$dir/repo"
     let out = "$repo/rust-out"
-    blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [\"__blood_geom__*\"], common: Link { libs: [\"blood_rust\"], lib_dirs: [\"rust-out\"] } } }\n")
+    blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
     blood.drive.b2b_put(dir, "geom.c", c_source)
     std.sys.Fs.make_dir_all(out)?
     let compile: Vec<str> = [blood.drive_core.cc_program(), "-O1", "-fPIC", "-c", "$dir/geom.c", "-o", "$dir/geom.o"]
