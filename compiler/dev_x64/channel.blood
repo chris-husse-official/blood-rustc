@@ -851,21 +851,35 @@ fn spawn_worker(listener: i32, exe: str, image: Image, path: str, idle_ms: i32) 
 @derive(Copy)
 enum DialMode { Fast, Locked }
 
-priv fn connect_in(dir: str, image: Image, mode: DialMode, cap: u64, idle_ms: i32) -> i32 needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
+/// Connect to the image's supervisor, spawning one when none answers. A dial or spawn under
+/// `<path>.lock` returns that lock, so the caller decides how long to keep other clients out.
+priv fn connect_in(dir: str, image: Image, mode: DialMode, cap: u64, idle_ms: i32) -> (i32, Option<blood.host.Lock>) needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
     if !std.os.linux() { fail decline("Linux worker") }
     check_private_dir(image.root)?
     let exe = host_exe()?
     let path = endpoint_in(dir, exe, image.root, image.provider)?
     // Reject a bad path before unlinking a stale endpoint.
     if path.len == 0u64 || path.len > std.os.UNIX_PATH_MAX || path.contains("\0") { fail decline("worker socket path") }
-    if mode is .Fast && blood.dev.dial_worker_attempt(path) is .Connected(fd) { return fd }
-    // Serialize only the initial bind and pool eviction, never execution or user I/O.
+    if mode is .Fast && blood.dev.dial_worker_attempt(path) is .Connected(fd) { return (fd, .None) }
+    // Serialize the initial bind and pool eviction (and a one-shot client's request, up to its
+    // `Ack`), never execution or user I/O.
     // Lock order is strictly `<path>.lock` -> `<dir>/pool.lock`.
     // Only unlink and respawn on ENOENT/ECONNREFUSED; a backlog-full EAGAIN belongs to a live worker.
     let (stage, leaf) = open_private_stage_parent(path, "worker lock")?
     defer blood.host.StageDir.close(move stage)
     let lock = lock_private_within(stage, "$leaf.lock", PATH_LOCK_WAIT_MS, "worker lock")?
-    defer blood.host.Lock.release(move lock)
+    match (try dial_or_spawn(stage, dir, image, exe, path, cap, idle_ms)) {
+        .Ok(fd) => (fd, .Some(move lock))
+        .Err(e) => { blood.host.Lock.release(move lock); fail e }
+    }
+}
+
+priv fn release_endpoint(move lock: Option<blood.host.Lock>) needs { std.sys.Fs } {
+    if move lock is .Some(held) { blood.host.Lock.release(move held) }
+}
+
+/// Dial `path`, or bind it and spawn its supervisor. Callers hold `<path>.lock`.
+priv fn dial_or_spawn(stage: blood.host.StageDir, dir: str, image: Image, exe: str, path: str, cap: u64, idle_ms: i32) -> i32 needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
     match blood.dev.dial_worker_with_backoff(path) {
         .Connected(fd) => return fd
         .Absent => ()
@@ -898,6 +912,6 @@ priv fn connect_in(dir: str, image: Image, mode: DialMode, cap: u64, idle_ms: i3
     blood.dev.dial_worker(path)?
 }
 
-priv fn connect(image: Image, mode: DialMode, idle_ms: i32) -> i32 needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
+priv fn connect(image: Image, mode: DialMode, idle_ms: i32) -> (i32, Option<blood.host.Lock>) needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
     connect_in(worker_dir()?, image, mode, worker_pool_cap(), idle_ms)?
 }

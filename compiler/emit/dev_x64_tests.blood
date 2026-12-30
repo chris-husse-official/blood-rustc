@@ -4863,6 +4863,11 @@ test "x64_provider_links_static_archive" {
         assert std.sys.decode_utf8_lossy(std.sys.Fs.read(stats)?).starts_with("backend=x64 mode=cold")
         assert !std.sys.Fs.exists("$stats.declines")?
         if has_host { assert std.sys.Process.run_status(std.sys.command("$root/prog42"))?.status == .Code(42) }
+        // Each concurrent run gets its own fresh supervisor, never a place in one that is retiring.
+        if has_host {
+            let runs: Vec<std.sys.Command> = [std.sys.command("$root/prog42") for _ in 0..64u64]
+            for out in std.sys.run_batch(runs, 16)? { assert out.status == .Code(42) }
+        }
 
         // Unchanged inputs keep the provider; a rebuilt archive at the same path names a new one.
         let .Some(same) = dx_native_image(ws_store, prod, app_pkg, "$root/qc-same", opts, identity, "$root/prog-same")? else { return assert false }

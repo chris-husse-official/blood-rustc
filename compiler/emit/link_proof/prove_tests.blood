@@ -676,7 +676,7 @@ test "prove_native_inputs trusts the toolchain for an explicit implicit-stem lib
         let elf_v1 = lpt_valid_ar_for(cc.target, "v1")
         let elf_v2 = lpt_valid_ar_for(cc.target, "v2")
         let script = std.bytes.of_str("GROUP ( libgcc_s.so.1 -lgcc )\n")
-        for (lib, flag) in [("m", ""), ("gcc_s", ""), ("", "-lgcc_s")] {
+        for (lib, flag) in [("c", ""), ("m", ""), ("dl", ""), ("pthread", ""), ("gcc", ""), ("gcc_s", ""), ("", "-lgcc_s")] {
             let inputs = blood.drive_core.LinkInputs {
                 lib_dirs: ["/u"],
                 libs: if lib == "" { [] } else { [lib.clone()] },
@@ -702,6 +702,25 @@ test "prove_native_inputs trusts the toolchain for an explicit implicit-stem lib
         let mem = blood.drive_core.mem_files()
         blood.drive_core.disk_replace(mut mem, "/u/libgcc_s.so.1", script)?
         assert prove_native_inputs(gcc, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) is .None
+        // No default link adds these (`gcc_eh` only comes with a static libgcc, which no proof
+        // accepts), so the linker reads the system's copy only because the package named it.
+        for stem in ["unwind", "atomic", "gcc_eh"] {
+            for by_flag in [false, true] {
+                let inputs = blood.drive_core.LinkInputs {
+                    lib_dirs: ["/u"],
+                    libs: if by_flag { [] } else { [stem.clone()] },
+                    ld_flags: if by_flag { ["-l$stem"] } else { [] },
+                }
+                let spec = NativeLinkSpec { inputs }
+                let named = blood.drive_core.mem_files()
+                assert prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut named) is .None
+                blood.drive_core.disk_replace(mut named, "/usr/lib/x86_64-linux-gnu/lib$stem.a", elf_v1)?
+                let .Some(sys1) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut named) else { return assert false }
+                blood.drive_core.disk_replace(mut named, "/usr/lib/x86_64-linux-gnu/lib$stem.a", elf_v2)?
+                let .Some(sys2) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut named) else { return assert false }
+                assert !sys2.input_digest.eq(sys1.input_digest)
+            }
+        }
         // Any other library must still be found.
         let other = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_dirs: ["/u"], libs: ["answer"] } }
         assert prove_native_inputs(other, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) is .None

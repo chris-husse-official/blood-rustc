@@ -259,22 +259,29 @@ fn exchange(fd: i32, request: Request) -> Ack needs { std.os.Libc } fails { bloo
 /// A connect queued at idle expiry or LRU eviction can succeed without ever being accepted.
 /// Retry a lost connection once under the spawn lock, before authorization.
 /// A supervisor refusal is final even if it has already closed the socket.
+/// A one-shot supervisor retires its socket before its `Ack`, so a one-shot client dials under the
+/// spawn lock and keeps it until then: no other client can queue on a listener about to close.
 fn ready(mut request: Request) -> (i32, Ack) needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
     let idle_ms = blood.dev.worker_idle_ms("BLOOD_WORKER_IDLE_MS")
     request.one_shot = idle_ms == 0 || request.image.native
-    let mode = DialMode.Fast
+    let mode: DialMode = if request.one_shot { .Locked } else { .Fast }
+    let retried = false
     loop {
-        let fd = connect(request.image, mode, idle_ms)?
-        match (try exchange(fd, request)) {
+        let (fd, lock) = connect(request.image, mode, idle_ms)?
+        let held: Option<blood.host.Lock> = if request.one_shot { move lock } else { release_endpoint(move lock); .None }
+        let answer = try exchange(fd, request)
+        release_endpoint(move held)
+        match answer {
             .Ok(ack) => {
                 if ack.reason == "" { return (fd, ack) }
                 std.sys.close_raw(fd)
                 fail decline(ack.reason)
             }
             .Err(e) => {
-                let retry = mode is .Fast && blood.dev.readable(fd, 0)
+                let retry = !retried && blood.dev.readable(fd, 0)
                 std.sys.close_raw(fd)
                 if !retry { fail e }
+                retried = true
                 mode = .Locked
             }
         }
