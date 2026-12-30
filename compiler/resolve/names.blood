@@ -129,7 +129,14 @@ pub fn in_std_realm_trusted(ns: str, bind_ns: str, path: str, trust: Option<bloo
 /// `item_fn_head_at`, which asks this of the item itself. The code is the intrinsic table's (no
 /// realm code exists), so the Word names the realm rule: a refusal that named the op instead read
 /// like a bad signature and sent the reader hunting a row that is fine.
+///
+/// `rust_lend` makes a borrow of any address, which only the source of a Rust library, as the compiler renders
+/// it, does right. The unit's package says whether it is one: no namespace or path does, and `std` isn't either.
 priv fn check_intrinsic_realm(c: Ctx, it: blood.SurfaceItem) fails { blood.Rejected } {
+    if it.intrinsic is .Some("rust_lend") {
+        if c.trust is .Some(.RustImport) { return }
+        fail word_reject(blood.Code.InvalidIntrinsicSignature, it.span, "@intrinsic(\"rust_lend\") is written only in the source that the compiler renders for a Rust library")
+    }
     if it.intrinsic is .Some(_) && !in_std_realm_trusted(c.ns, c.self_key.bind_ns, c.path, c.trust) {
         fail word_reject(blood.Code.InvalidIntrinsicSignature, it.span, "@intrinsic is written only in the std or compiler realm, not in an application file")
     }

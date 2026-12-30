@@ -131,8 +131,8 @@ test "renders_ops_priv" {
             assert line.starts_with("    priv fn ")
             ops += 1
         }
-        // 15 functions less `name`, and 2 drops.
-        assert ops == 16
+        // 15 functions and 2 drops.
+        assert ops == 17
         assert source.split("extern service").len() == 2
     }
 }
@@ -273,17 +273,54 @@ test "borrows_without_a_lender_are_left_out" {
     assert !r.source.contains("Cut__of") && !r.source.contains("cut_mut") && !r.source.contains("Cut__empty")
 }
 
-test "borrowed_text_and_slices_are_left_out" {
+test "renders_lent_text_and_slices" {
     provide { std.sys.SystemFs } {
         let r = geom()?
-        assert r.skipped.len() == 1
-        assert why_skipped(r, "Polygon::name") == "returns borrowed text (`&str`), which this Blood cannot lend yet"
-        assert !r.source.contains("Polygon__name")
+        assert r.skipped.is_empty()
+        assert r.source.contains("""
+/// `geom::Polygon::name`
+pub fn Polygon.name(this: Polygon) -> view str from { this } needs { Rust } {
+    let out: [u64; 2] = [0; 2]
+    let status = Rust.Polygon__name(mut out, this.cell.view_of())
+    assert status == 0
+    lend_str(this, out[0], out[1])
+}
+""")
+        assert r.source.contains("priv fn lend_str<O: ?std.Discard>(owner: O, address: u64, length: u64) -> view str from { owner } = @intrinsic(\"rust_lend\")\n")
     }
     let slice = "{\"kind\": \"slice\", \"mut\": false, \"of\": $U64}"
     let tail = "\"result\": {\"kind\": \"option\", \"of\": $slice}, \"error\": null, \"borrows\": 0"
-    let r = render(demo_view("", demo_fn("", "tail", demo_param("xs", slice), tail)))?
-    assert why_skipped(r, "tail") == "returns a borrowed slice, which this Blood cannot lend yet"
+    // The crate's own `lend_u64` keeps its name.
+    let own = demo_fn("", "lend_u64", "", demo_returns(U64))
+    let r = render(demo_view("", "${demo_fn("", "tail", demo_param("xs", slice), tail)}, $own"))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("pub fn tail(xs: [u64]) -> std.Option<[u64]> from { xs } needs { Rust } {")
+    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(lend_u64_(xs, out[1], out[2])) }\n")
+    assert r.source.contains("priv fn lend_u64_<") && !r.source.contains("lend_str")
+}
+
+priv fn demo_slice_from_0(mutable: bool, of: str) -> str {
+    "\"result\": {\"kind\": \"slice\", \"mut\": $mutable, \"of\": $of}, \"error\": null, \"borrows\": 0"
+}
+
+test "borrows_blood_cannot_follow_are_left_out" {
+    let (rope, text_from_0) = (demo_param("self", demo_ref("Rope", false)), "\"result\": $TEXT, \"error\": null, \"borrows\": 0")
+    let cases: Vec<(str, str, str)> = [
+        (rope.clone(), "\"result\": {\"kind\": \"option\", \"of\": ${demo_ref("Rope", false)}}, \"error\": null, \"borrows\": 0",
+            "returns a reference to a `Rope` that stays in Rust, and Blood can only view an object it owns: return the parts of it that Blood needs"),
+        (rope.clone(), demo_slice_from_0(true, U64), "returns a `&mut` slice, and Blood only gets a view to read"),
+        (rope.clone(), demo_slice_from_0(false, demo_named("Cut")), "returns a slice, whose elements Blood lays out differently"),
+        (rope.clone(), demo_returns(TEXT), "returns a borrow without saying what it borrows from"),
+        (demo_param("self", demo_ref("Rope", true)), text_from_0.clone(), "borrows from `self`, which is `&mut`"),
+        // The bytes may be in the value itself, and Rust gets a copy of that.
+        (demo_param("cut", demo_ref("Cut", false)), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),
+        (demo_param("cut", demo_named("Cut")), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),
+        (demo_param("text", "{\"kind\": \"option\", \"of\": $TEXT}"), demo_returns(U64), "takes `text`, a borrow inside an `Option`"),
+    ]
+    for (param, returns, why) in cases {
+        let r = render(demo_view(OPAQUE, demo_fn("Rope", "lent", param, returns)))?
+        assert why_skipped(r, "Rope::lent") == why && !r.source.contains("lent")
+    }
 }
 
 test "renders_owned_text" {

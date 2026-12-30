@@ -481,7 +481,8 @@ test "frozen_bind: frozen_m2_par_cached_list binds M1's Surfaces identically to 
 }
 
 test "frozen_bind: every invalid trust byte remains unprivileged" {
-    for i in 3..256 { assert fb_trust_byte(i.to_u8()) == blood.PackageTrust.User }
+    for i in 3..256 { assert fb_trust_byte(i.to_u8()) == (if i == 4 { .RustImport } else { blood.PackageTrust.User }) }
+    assert fb_owner_trust(3) is .None && fb_owner_trust(blood.realm_byte(.RustImport)) is .Some(.RustImport)
     assert fb_trust_byte(0u8) == blood.PackageTrust.User
     assert fb_trust_byte(1u8) == blood.PackageTrust.Compiler
     assert fb_trust_byte(2u8) == blood.PackageTrust.Std

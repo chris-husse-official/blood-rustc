@@ -677,7 +677,7 @@ pub fn provide_entry_needs_caps(env: Env, at: blood.Site) fails { blood.Rejected
 }
 
 priv fn provide_dep_pkg_ffi_listed(pkg: blood.PkgMeta, dep: blood.PackageId, dep_trust: blood.PackageTrust) -> bool {
-    if !(dep_trust is blood.PackageTrust.User) { return false }
+    if blood.is_platform(dep_trust) { return false }
     if dep == pkg.id || dep == blood.PackageId.of_root("std") || dep == blood.PackageId.of_root("compiler") { return false }
     pkg.allow_ffi_deps.contains(dep)
 }

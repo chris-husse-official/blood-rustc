@@ -984,6 +984,34 @@ test "items more refuses @c_fn internal runtime hook names outside std or compil
     }
 }
 
+/// Whose package a unit belongs to decides, not its namespace or path: the source of a Rust library alone may
+/// write `rust_lend`, and may write no other intrinsic.
+test "only the package of a Rust library writes rust_lend" {
+    let lend = "fn f(o: u64, at: u64, n: u64) -> [u8] = @intrinsic(\"rust_lend\")"
+    let raw = "fn f(o: u64, at: u64, n: u64) -> [u8] = @intrinsic(\"rt_slice_from_parts\")"
+    let cases: Vec<(str, str, Option<blood.PackageTrust>, bool)> = [
+        ("namespace geom; $lend", "rust-out/view.bview.json", .Some(.RustImport), true),
+        ("namespace geom; $raw", "rust-out/view.bview.json", .Some(.RustImport), false),
+        ("namespace std.x; $raw", "std/x.blood", .Some(.RustImport), false),
+        ("namespace geom; $lend", "rust-out/view.bview.json", .Some(.User), false),
+        ("namespace geom; $lend", "rust-out/view.bview.json", .None, false),
+        ("namespace std.x; $lend", "std/x.blood", .Some(.Std), false),
+        ("namespace blood.x; $lend", "compiler/x.blood", .Some(.Compiler), false),
+    ]
+    for (src, path, trust, want) in cases {
+        let accepted = try {
+            let s = blood.parse(src)?
+            let snap = DotSnapshot { names: spec_names([]), path: path.clone(), trust }
+            let _ = resolve_indexed(s, 0, doc_index(s), mut snap)?
+            true
+        } catch {
+            blood.Rejected { diags } => !(diags.len() == 1 && diags[0].code is .InvalidIntrinsicSignature)
+            blood.Unsupported {} => true
+        }
+        assert accepted == want
+    }
+}
+
 /// `@export` and `@c_fn` refuse C runtime symbols owned by the LLVM unit writer at resolve time,
 /// matching `verify_unit_input`, while leaving free names and trusted internal hooks alone.
 test "items more refuses @export and @c_fn names colliding with reserved C runtime symbols" {

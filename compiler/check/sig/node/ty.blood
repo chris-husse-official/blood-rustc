@@ -211,13 +211,13 @@ priv fn sn_result_unit_holds(deps: blood.Sigs, types: blood.Types, mut elem: Opt
 }
 
 /// Whether `ty` is what `want` asks. A `view`/`mut` type is refused except where the row takes
-/// `CellValue` or `Lent`: no other row's lowering reads one (a `view str` result would hand out a
+/// `CellValue`, `Lent` or `RustLent`: no other row's lowering reads one (a `view str` result would hand out a
 /// borrow the row never ties to an operand). `elem` binds the row's `T`.
 pub fn sn_want_holds(want: blood.intrinsics.Want, deps: blood.Sigs, types: blood.Types, ty: blood.TyId, mut elem: Option<blood.TyId>, mut lanes: Option<u32>) -> bool {
     let ti = blood.Ordinal.index(ty)
     if ti >= types.nodes.len() { return false }
     let node = types.nodes[ti]
-    if (node is blood.TyNode.View { elem: _ } || node is blood.TyNode.Mut { elem: _ }) && !(want is blood.intrinsics.Want.CellValue || want is blood.intrinsics.Want.Lent) { return false }
+    if (node is blood.TyNode.View { elem: _ } || node is blood.TyNode.Mut { elem: _ }) && !(want is blood.intrinsics.Want.CellValue || want is blood.intrinsics.Want.Lent || want is .RustLent) { return false }
     let byte_slice = match node { blood.TyNode.Slice { elem: e } => sn_is_u8(types, e), _ => false }
     let byte_buf = match node { blood.TyNode.Buf { elem: e } => sn_is_u8(types, e), _ => false }
     match want {
@@ -319,6 +319,14 @@ pub fn sn_want_holds(want: blood.intrinsics.Want, deps: blood.Sigs, types: blood
             _ => false
         }
         blood.intrinsics.Want.ResultUnitT => sn_result_unit_holds(deps, types, mut elem, node)
+        .RustLent => match node {
+            .View { elem: e } => blood.Ordinal.index(e) < types.nodes.len() && types.nodes[blood.Ordinal.index(e)] is .Str
+            .Slice { elem: e } => blood.Ordinal.index(e) < types.nodes.len() && match types.nodes[blood.Ordinal.index(e)] {
+                .Int | .Float | .Bool => true
+                of => sn_named_is_struct(deps, of)
+            }
+            _ => false
+        }
     }
 }
 

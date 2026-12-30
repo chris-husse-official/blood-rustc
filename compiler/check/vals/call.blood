@@ -119,6 +119,7 @@ pub fn v_held_by(row: blood.intrinsics.IntrinsicId, i: u64) -> blood.Binder {
 pub fn v_reads_place(row: blood.intrinsics.IntrinsicId) -> bool {
     row is blood.intrinsics.IntrinsicId.BufGet || row is blood.intrinsics.IntrinsicId.BufLen || row is blood.intrinsics.IntrinsicId.SliceLen
         || row is blood.intrinsics.IntrinsicId.BufSlice || row is blood.intrinsics.IntrinsicId.BufStrView || row is blood.intrinsics.IntrinsicId.RtSliceFromParts || row is blood.intrinsics.IntrinsicId.RtBindBorrow
+        || row is .RustLend
 }
 
 /// How an intrinsic takes operand value `k` in slot binder `by`.
@@ -422,7 +423,7 @@ priv fn v_intrinsic_view_plan(
         }
         .Bytes | .ByteBuf | .Buf | .SlicePair | .Lent
         | .Wrapper | .WrapperOrText | .Inner | .Placed | .CellValue
-        | .Coordinator | .ResultUnitT => .None
+        | .Coordinator | .ResultUnitT | .RustLent => .None
     }
     let .Some((depth, dst)) = target else { return .Keep }
     if !view_unview_allowed(env, mut s, dst, at)? {

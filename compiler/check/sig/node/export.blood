@@ -160,6 +160,7 @@ pub fn sn_want_text(want: blood.intrinsics.Want) -> str {
         blood.intrinsics.Want.Elem => "its element `T`"
         blood.intrinsics.Want.SimdAny => "a numeric vector `simd<T, N>`"
         blood.intrinsics.Want.ResultUnitT => "`std.Result<(), T>` of its element"
+        .RustLent => "`view str`, or a slice `[T]` of a number, a `bool` or a struct of them"
     }
 }
 
