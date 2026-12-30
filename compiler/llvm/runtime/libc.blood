@@ -151,9 +151,27 @@ pub fn c_lent(writable: bool) -> str {
     if writable { "ptr noalias" } else { "ptr" }
 }
 
+/// What a foreign call may do with the memory its pointer arguments lend it.
+@derive(Copy, Eq)
+pub enum CLending {
+    /// What the signature says: it writes through `mut` pointers, and reaches them no other way.
+    Declared
+    /// Anything. A Rust object is raw words to Blood, whose types cannot say that Rust writes behind a
+    /// `&T` through a `Cell`, or that the object points into itself.
+    Unknown
+}
+
+/// What the function `symbol` may do: the wrappers of a Rust library, `__blood_<crate>__<item>`, take
+/// the crate's objects.
+pub fn c_lending(symbol: str) -> CLending {
+    let prefix = "__blood_"
+    if symbol.starts_with(prefix) && symbol[prefix.len()..].contains("__") { .Unknown } else { .Declared }
+}
+
 /// `c_lent` at a call site, where the pointee type `ty` is known: a read-only borrow of a value
 /// with no `Atomic` or other interior mutability inside is `readonly`.
-pub fn c_lent_arg(m: BirModule, memo: AbiMemo, writable: bool, ty: u32) -> str {
+pub fn c_lent_arg(m: BirModule, memo: AbiMemo, writable: bool, ty: u32, lending: CLending = .Declared) -> str {
+    if lending is .Unknown { return "ptr" }
     // Interior-mutable state may be reached through another handle while C runs: never `noalias`.
     if has_interior_mut(m, memo, ty) { "ptr" } else if writable { "ptr noalias" } else { "ptr readonly" }
 }

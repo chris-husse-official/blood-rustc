@@ -17,9 +17,15 @@ priv const FFI_SOURCE: str = "namespace ffiapp;\n\nextern service FfiAns {\n    
 fn ffi_run(mut disk: blood.drive_core.Disk, db: str, root: str, req: TestRequest) -> K2Receipt needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal
 } {
-    blood.dev_x64.enable_test_host_override()
     let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(78), "")?
-    let lib = QueryStd {}
+    ffi_run_std(mut disk, db, root, req, mut QueryStd {}, id)?
+}
+
+/// [[ffi_run]] with the standard library `lib` that [[drive_stage_std]] gave along with `id`.
+pub fn ffi_run_std(mut disk: blood.drive_core.Disk, db: str, root: str, req: TestRequest, mut lib: QueryStd, id: blood.emit.BinaryIdentity) -> K2Receipt needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal
+} {
+    blood.dev_x64.enable_test_host_override()
     let prof = blood.drive_core.RunProfile.off()
     let inv = CliInvocation { db: db.clone(), branch: "main", format: .Compact, cmd: .Test { req: req.clone() } }
     k2_test_checkout(mut disk, inv, req, root, root, mut lib, id, mut prof)?

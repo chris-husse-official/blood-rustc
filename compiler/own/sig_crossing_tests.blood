@@ -1568,6 +1568,13 @@ test "sg_foreign_op: @ptr mut Option<[T]> tracks Option.None flow-sensitively ac
     assert sct_ptr_verdict("fn read_opt(v: std.Option<[i64]>) { }\nfn ok() -> i64 needs { Mem } { let o: std.Option<[i64]> = std.Option<[i64]>.None\n read_opt(o)\n Mem.clock(mut o) }", ".ok")? == "accepted"
 }
 
+test "sg_foreign_op: a slice C reads is lent for the call, so a text may lend it a part of itself" {
+    let calls = "fn view(text: str) -> [u8] from { text } { text }\nfn direct(text: str, mut out: [u8]) -> i32 needs { Mem } { Mem.cmp(text, mut out) }\nfn viewed(text: str, mut out: [u8]) -> i32 needs { Mem } { Mem.cmp(view(text), mut out) }\n"
+    for f in ["direct", "viewed"] {
+        assert sct_ptr_verdict("${calls}fn ok(move text: str, mut out: [u8]) -> i32 needs { Mem } { let own = move text\n $f(own[0..1], mut out) }", ".ok")? == "accepted"
+    }
+}
+
 test "sg_trait_op: deterministic follows resolved host-free layer evidence and plain state" {
     let i64_ty = blood.TyNode.Int { signed: true, bits: 64 }
     let u64_ty = blood.TyNode.Int { signed: false, bits: 64 }

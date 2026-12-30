@@ -6,6 +6,9 @@ namespace blood.rustimport
 pub const FIXTURE_VIEW: str = "compiler/rustimport/fixture/view.bview.json"
 pub const FIXTURE_C: str = "compiler/rustimport/fixture/geom.c"
 
+/// A manifest that links the library in `rust-out/` and admits the C names of its wrappers.
+priv const WRAPPERS_PACKAGE: str = "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [\"__blood_geom__*\"], rust: Rust { dir: \"rust-out\" } } }\n"
+
 /// A package on disk whose `rust-out/` holds a library and its view, as `cargo blood build` leaves them.
 pub struct TestCheckout {
     /// The temporary directory to remove when the test ends.
@@ -37,6 +40,24 @@ pub fn rust_fixture_checkout(view_text: str, c_source: str) -> TestCheckout need
     let checkout = TestCheckout { dir, repo: "$dir/repo" }
     blood.drive.b2b_put(checkout.repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
     rebuild_fixture(checkout, view_text, c_source)?
+    checkout
+}
+
+/// [[FIXTURE_VIEW]] with nothing in it to import: what an import renders needs `std`, and a run without
+/// one is enough to call the wrappers themselves.
+fn wrappers_view() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let view = std.sys.Fs.read_text(FIXTURE_VIEW)?
+    let items = view.find("\"types\": [") ?? 0
+    "${view[..items]}\"types\": [], \"functions\": [], \"skipped\": []}\n"
+}
+
+/// The fixture's checkout for a package that calls the wrappers through an `extern service` of its own.
+/// It imports nothing, and its manifest admits their C names.
+pub fn wrappers_checkout() -> TestCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed
+} {
+    let checkout = rust_fixture_checkout(wrappers_view()?, std.sys.Fs.read_text(FIXTURE_C)?)?
+    blood.drive.b2b_put(checkout.repo, "package.blood", WRAPPERS_PACKAGE)
     checkout
 }
 
@@ -148,7 +169,7 @@ test "fixture_follows_contract" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let quiet = blood.drive.lc_quiet()
         defer { blood.drive.lc_restore(quiet) }
-        let checkout = rust_fixture_checkout(std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)?
+        let checkout = wrappers_checkout()?
         defer { std.os.remove_all(checkout.dir) ?? () }
         blood.drive.b2b_put(checkout.repo, "src/app.blood", CONTRACT_APP)
         let disk = blood.drive_core.system_disk()
@@ -193,7 +214,7 @@ priv fn decoy_run_passes(decoy: Decoy, backend: str) -> bool needs { std.os.Libc
     std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
     blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
 } {
-    let checkout = rust_fixture_checkout(std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)?
+    let checkout = wrappers_checkout()?
     defer { std.os.remove_all(checkout.dir) ?? () }
     let (dir, repo) = (checkout.dir.clone(), checkout.repo.clone())
     blood.drive.b2b_put(repo, "src/app.blood", MIDPOINT_APP)
@@ -214,6 +235,7 @@ priv fn decoy_run_passes(decoy: Decoy, backend: str) -> bool needs { std.os.Libc
 Package {
     name: "geomapp", src: "src"
     ffi: Ffi {
+        symbols: ["__blood_geom__*"]
         rust: Rust { dir: "rust-out" }
         archives: [Archive { target: "linux-x64", url: "https://example.invalid/decoy.tar.gz", sha256: "$sha" }]
     }
@@ -262,7 +284,7 @@ fn assert_c_source_calls_wrapper(backend: str) needs { std.os.Libc, std.sys.Fs, 
     let quiet = blood.drive.lc_quiet()
     let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT"])
     defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
-    let checkout = rust_fixture_checkout(std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)?
+    let checkout = wrappers_checkout()?
     defer { std.os.remove_all(checkout.dir) ?? () }
     let repo = checkout.repo.clone()
     blood.drive.b2b_put(repo, "package.blood", """
@@ -292,8 +314,8 @@ test "verdicts_are_cached_until_the_library_changes" {
         let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT"])
         defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
         use_backend("llvm")
-        let (view, c) = (std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)
-        let checkout = rust_fixture_checkout(view, c)?
+        let (view, c) = (wrappers_view()?, std.sys.Fs.read_text(FIXTURE_C)?)
+        let checkout = wrappers_checkout()?
         defer { std.os.remove_all(checkout.dir) ?? () }
         // A test that calls the library runs each time. Its neighbour is cached.
         blood.drive.b2b_put(checkout.repo, "src/app.blood", "$MIDPOINT_APP\ntest \"beside it\" { want(true) }\n")

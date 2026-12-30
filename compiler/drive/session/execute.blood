@@ -300,6 +300,7 @@ priv fn qv2_project_frozen_ordinary(
     }
     if !(program_ord.purpose is .Ordinary) { return .Err(qv2_frozen_drift(fmt)) }
     if qv2_same_program_surface(program, program_ord) { return .Ok(.None) }
+    program_ord.target = program.target.clone()
     let capture_ord = query_v2_capture_profiled(mut disk, root, program_ord, mut ord_stats, false, mut prof)
     if capture_ord.faults.len() > 0 {
         blood.drive_core.advance_span(mut prof, mut phase, .Render)
@@ -988,6 +989,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     }
     let manifest_hash = discovered.manifest
     let program = move discovered.program
+    program.target = triple.clone()
     let local_std_cand = take_local_std_candidate(mut lib)
     if initial_selection && !script_default_ns {
         if std.mem.replace<Option<QueryStd>>(mut local_std_cand, .None) is .Some(cand) {
@@ -1280,6 +1282,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
         staged_edit = qv2_edited_from_staged(db, pre_edit_pin, request, sites)
         result
     }
+    sites.not_imported = std.mem.take(mut capture.not_imported)
     // A path-only retry must never publish the original workspace index or seed its head.
     let projected = projection is .Projected(_)
     if projected { checkout = .None; scoped_checkout = .None }

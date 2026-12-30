@@ -436,11 +436,11 @@ test "locked discovery keys ffi-symbols on the supplied image and skips caching 
 
 priv const RUST_APP: str = "namespace geomapp\nextern service Geom { fn midpoint(@ptr mut out: [u64], @ptr a: [u64], @ptr b: [u64]) -> u8 = \"__blood_geom__midpoint\" }\n"
 
-/// The fixture's checkout with `RUST_APP`, linked from `rust-out/`: `(dir, repo)`.
+/// A checkout that links the fixture's library from `rust-out/` and declares a wrapper: `(dir, repo)`.
 priv fn rust_checkout() -> (str, str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed
 } {
-    let checkout = blood.rustimport.rust_fixture_checkout(std.sys.Fs.read_text(blood.rustimport.FIXTURE_VIEW)?, std.sys.Fs.read_text(blood.rustimport.FIXTURE_C)?)?
+    let checkout = blood.rustimport.wrappers_checkout()?
     blood.drive.b2b_put(checkout.repo, "src/app.blood", RUST_APP)
     (checkout.dir, checkout.repo)
 }
@@ -473,20 +473,13 @@ test "rust_lib_linked_and_symbols_admitted" {
         assert link.libs == ["gcc_s", "util", "rt", "pthread", "m", "dl"]
         assert link.ffi_packages == ["geomapp"]
         // What the package links itself follows the Rust library, which may need it.
-        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" }, common: Link { libs: [\"z\", \"m\"] } } }\n")
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [\"__blood_geom__*\"], rust: Rust { dir: \"rust-out\" }, common: Link { libs: [\"z\", \"m\"] } } }\n")
         assert pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?.libs == ["gcc_s", "util", "rt", "pthread", "dl", "z", "m"]
-        // Only the wrappers need no `symbols` entry.
-        blood.drive.b2b_put(repo, "src/app.blood", RUST_APP.replace("__blood_geom__midpoint", "midpoint"))
-        assert rust_refusal(repo, RUST_LINUX).contains("ffi.symbols does not admit C symbol midpoint")
-        // Blood's own runtime and another crate share only the start of the name.
-        for foreign in ["__blood_rt_state_get", "__blood_geometry__midpoint"] {
-            blood.drive.b2b_put(repo, "src/app.blood", RUST_APP.replace("__blood_geom__midpoint", foreign))
-            assert rust_refusal(repo, RUST_LINUX).contains("ffi.symbols does not admit C symbol $foreign")
-        }
-        // And only in a package that declares the library.
-        blood.drive.b2b_put(repo, "src/app.blood", RUST_APP)
-        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [] } }\n")
+        // The package may import the crate, and still names a wrapper only as it names any C symbol.
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
         assert rust_refusal(repo, RUST_LINUX).contains("ffi.symbols does not admit C symbol __blood_geom__midpoint")
+        blood.drive.b2b_put(repo, "src/app.blood", "namespace geomapp\nfn main() -> u64 { 0 }\n")
+        assert rust_refusal(repo, RUST_LINUX) == ""
     }
 }
 

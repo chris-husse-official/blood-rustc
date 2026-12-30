@@ -1054,7 +1054,7 @@ priv fn reconcile_rewrite_digests(
     let local_observed: std.BTreeMap<str, blood_core.ContentDigest> = std.BTreeMap.new()
     let batch_by_path = Map.new<str, str>()
     for mf in program.files {
-        if blood.drive_core.pkg_external_dir(mf.path) { continue }
+        if !blood.drive_core.pkg_own_source(mf.path) { continue }
         batch_by_path.insert(mf.path.clone(), mf.batch.clone())
         let .Some(dig) = observed.get_cloned(mf.path) else {
             return .Err(rewrite_error("resolve_failed", "workspace capture omitted digest for `${mf.path}`", fmt, 1))
@@ -1142,7 +1142,7 @@ priv fn rewrite_check_paths(
     for (_, rel) in filters { if rel == "" { return .None } }
     let out = Set.new<str>()
     for mf in program.files {
-        if !blood.drive_core.pkg_external_dir(mf.path) && matches_any_filter(mf.path, filters) {
+        if blood.drive_core.pkg_own_source(mf.path) && matches_any_filter(mf.path, filters) {
             let _ = out.insert(mf.path.clone())
         }
     }

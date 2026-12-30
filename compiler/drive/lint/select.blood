@@ -1790,7 +1790,7 @@ priv fn lint_k2_select(members: [LintMember], targets: Vec<str>, root: str, obse
     let wire_paths: Vec<str> = []
     if targets.len() == 0 {
         for m in members {
-            if !blood.drive_core.pkg_external_dir(m.path) { lint_k2_pick(m, mut seen) }
+            if blood.drive_core.pkg_own_source(m.path) { lint_k2_pick(m, mut seen) }
         }
         return .Ok(LintSel { names: seen, wire_paths, any_symbol: false })
     }

@@ -437,6 +437,8 @@ pub struct PkgProgram {
     pub unloaded: Vec<str> = []
     /// Validated per-user package cache root used for external dependencies, when resolved.
     pub package_cache: Option<str> = .None
+    /// The triple a command builds for, or `""` for the host: which Rust library a view must describe.
+    pub target: str = ""
 }
 
 /// Whether `disk` holds `path`: `lstat` for a system checkout, so a link or a FIFO standing at a

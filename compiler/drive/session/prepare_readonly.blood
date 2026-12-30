@@ -449,6 +449,7 @@ priv fn qv2_b2b_prepare_with_program(
             .Err(error) => return .Err(.Fatal(qv2_host_refused(HostRefusal { text: error, reason: .Workspace }, fmt, 1u8)))
         }
     }
+    program.target = qv2_target_triple(cmd)
     let takes_tests = !is_cdylib_profile && blood.drive_core.load_purpose_takes_tests(program.purpose)
     if lib.mount(mut program) is .Some(reason) {
         return .Err(.Fatal(qv2_host_refused(HostRefusal { text: reason, reason: .Workspace }, fmt, 1u8)))
@@ -609,6 +610,7 @@ priv fn qv2_b2b_prepare_with_program(
             }
         }
     }
+    sites.not_imported = std.mem.take(mut capture.not_imported)
     let _ = blood.drive_core.finish_span(mut prof, std.mem.replace(mut stage_span, .Off))
     let records = imported.len() + std_overlay_added_records(sites.library)
     // The same guard `qv2_run` keeps: a frozen read never evaluates bytes the accepted head does

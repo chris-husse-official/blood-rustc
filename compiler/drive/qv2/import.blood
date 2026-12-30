@@ -98,6 +98,8 @@ struct ImportSites {
     /// Checkout digest of the `BranchGreen` seal `checkout_edit` diffed against (retained even on
     /// semantic no-op edits with `delta_files.ops.len() > 0` so `repeat_check` validates it directly).
     held_checkout: Option<blood_core.ContentDigest> = .None
+    /// What the Rust crates of the program lack, named where code asks for it.
+    not_imported: Vec<NotImported> = []
     names: Map<blood_core.DefName, ImportSite> = Map.new()
     anchors: Map<blood.ingest.Lineage, blood.ingest.ItemAnchor> = Map.new()
     payloads: Vec<Vec<u8>> = []
@@ -1017,6 +1019,7 @@ fn query_issue_contexts(mut cs: blood.query.QuerySession, sites: ImportSites) ->
         out.insert(ids[at], blood.diag.DiagSpanContext.Store { ctx, hint })
         at += 1u64
     }
+    if sites.not_imported.len() != 0 { add_not_imported_hints(issues, sites.not_imported, mut out) }
     out
 }
 

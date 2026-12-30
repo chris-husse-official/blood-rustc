@@ -11,3 +11,8 @@ test "c_source_calls_wrapper_x64" {
     if !std.os.linux() || !blood.dev_x64.supported() { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_c_source_calls_wrapper("x64")? }
 }
+
+test "imported_types_run_x64" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_imported_types_run("x64")? }
+}

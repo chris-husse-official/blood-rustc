@@ -38,7 +38,7 @@ priv const PROBE_SLACK_NS: i64 = 20000000i64
 priv const PROBE_NANOS_PER_SEC: i64 = 1000000000i64
 
 /// The evidence payload's own version: an older or newer spelling is a miss, never a guess.
-priv const PROBE_VERSION: u8 = 34
+priv const PROBE_VERSION: u8 = 35
 
 /// Reusable directory-stream buffer size shared by the entry walk and `DirCursor.next`.
 priv const PROBE_DENT_BUF_CAP: u64 = 8192u64
@@ -693,7 +693,7 @@ priv fn probe_capture(mut disk: Disk, clean: str, program: PkgProgram, manifest:
     let ext_root_set = Set.new<str>()
     let pkg_names = Vec.with_capacity<str>(program.pkgs.len())
     for p in program.pkgs {
-        if p.is_external {
+        if p.is_external && !probe_is_rust_crate(p) {
             let .Some(ext_root) = probe_external_of(p.root) else { return .Some([]) }
             if !ext_root_set.insert(move ext_root) { return .Some([]) }
         }
@@ -776,8 +776,11 @@ priv fn probe_decode(saved: [u8]) -> Option<ProbeEvidence> {
     Option.Some(ev)
 }
 
+/// Whether `p` is the crate of a Rust library: a package of its own whose files are the checkout's.
+priv fn probe_is_rust_crate(p: blood.PkgMeta) -> bool { p.is_external && !pkg_external_dir(p.root) }
+
 /// Whether the evidence covers a whole walk: the checkout root first, every path list strictly
-/// ascending and unique, every local directory and optional mark recorded, and every external root
+/// ascending and unique, every local directory, optional mark and view recorded, and every external root
 /// completely covered with sealed modes, ancestor directories, `package.blood`, and its receipts.
 priv fn probe_evidence_ok(ev: ProbeEvidence) -> bool {
     if ev.dirs.len() == 0u64 { return false }
@@ -869,7 +872,9 @@ priv fn probe_evidence_ok(ev: ProbeEvidence) -> bool {
     let ids = Set.new<blood.PackageId>()
     for p in ev.pkgs {
         if !ids.insert(p.id) { return false }
-        if p.is_external {
+        if probe_is_rust_crate(p) {
+            if !required.contains(probe_join(p.root, RUST_VIEW_FILE)) { return false }
+        } else if p.is_external {
             let .Some(ext_root) = probe_external_of(p.root) else { return false }
             if !ext_root_set.contains(ext_root) || !ext_dir_set.contains(p.root) || !seen_ext_roots.insert(move ext_root) { return false }
         } else {

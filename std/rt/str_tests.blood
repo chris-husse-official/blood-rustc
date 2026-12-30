@@ -1498,3 +1498,28 @@ test "uncached str push and reserve avoid a second live copy on Linux realloc" {
         if res_code != 10 { assert res_code == 0 }
     }
 }
+
+priv fn bytes_of(text: str) -> [u8] from { text } { text }
+
+/// Whether `text` lends its own bytes, `want`, and nothing after them.
+@budget(max_heap_allocs: 0)
+priv fn lends_bytes(text: str, want: [u8]) -> bool {
+    let bytes = bytes_of(text)
+    bytes.len() == text.len() && bytes == want
+}
+
+test "str_view_no_copy" {
+    // The bytes sit in the handle up to 23 of them, and on the heap after that.
+    let inside = "twenty three bytes long"
+    let heap = "a text too long to be stored inside of its handle"
+    assert inside.len() == 23
+    assert lends_bytes("", [])
+    assert lends_bytes("é", [0xc3, 0xa9])
+    assert lends_bytes("a\u{0}b", [0x61, 0, 0x62])
+    assert lends_bytes(inside, b"twenty three bytes long")
+    assert lends_bytes(heap, b"a text too long to be stored inside of its handle")
+    assert lends_bytes(heap[2..6], b"text") && lends_bytes(inside[7..12], b"three")
+    // A temporary lives as long as the call its bytes are lent to.
+    let n = 7u64
+    assert lends_bytes("<$n>", b"<7>") && lends_bytes("$heap<$n>"[46..], b"dle<7>")
+}

@@ -989,5 +989,6 @@ priv fn discover_program(
     }
     local_walk_dirs.sort()
     let program = PkgProgram { root: root_pkg, files, purpose, pkgs, dependencies, names, unnameable, walk_dirs, member_dirs: shape.dirs, wildcard_dirs: shape.wildcard_dirs, nested_manifests, unloaded, package_cache }
+    pkg_add_rust_crates(mut disk, clean, found, mut program)?
     (program, lock, local_walk_dirs)
 }

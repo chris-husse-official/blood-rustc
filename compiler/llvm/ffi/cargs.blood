@@ -185,7 +185,7 @@ priv fn c_slice_needs_freeze(fe: FnEmitter, m: BirModule, mut memo: AbiMemo, pla
 priv fn c_push_slice_arg(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, mut s: CSite, place: BirPlace, pty: u32, access: CEntryAccess, freeze_u: bool) -> str fails { BodyGap } {
     let writable = access is CEntryAccess.Writable
     let (p, l): (str, str) = c_slice_or_str(mut out, mut fe, c, m, mut memo, place)?
-    c_operand(mut s, "ptr", c_lent_arg(m, memo.abi, writable, pty), p)
+    c_operand(mut s, "ptr", c_lent_arg(m, memo.abi, writable, pty, s.lending), p)
     // C may write any byte into a `mut [T]`: freeze union-carrying elements first and
     // check `bool`s and tags when the call returns, on every path, before Blood reads them.
     if writable && c_slice_elem(m, pty) is .Some(elem) {
@@ -379,7 +379,7 @@ priv fn c_arg_slice_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
         inst_ir2(mut out, fe, "  ~0 = phi i64 [ 0, %spnone_~1 ], [ %spld_~1, %spsome_~1 ]", spl, nid)
         s.restores.push(c_slice_freeze_ir(mut fe, m, mut memo.abi, spp, spl, elem))
     }
-    c_operand(mut s, "ptr", c_lent_arg(m, memo.abi, writable, inner), spp)
+    c_operand(mut s, "ptr", c_lent_arg(m, memo.abi, writable, inner, s.lending), spp)
 }
 
 priv fn c_arg_iovecs(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, mut s: CSite, place: BirPlace) fails { BodyGap } {
@@ -442,7 +442,7 @@ priv fn c_arg_struct_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule
         }
         pptr
     }
-    c_operand(mut s, "ptr", c_lent_arg(m, memo.abi, writable, pty), v)
+    c_operand(mut s, "ptr", c_lent_arg(m, memo.abi, writable, pty, s.lending), v)
 }
 
 priv fn c_arg_target_int_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, mut s: CSite, place: BirPlace, target: CTargetIntArg) fails { BodyGap } {

@@ -1874,3 +1874,50 @@ test "b1176: emit_fn_unit keeps SSA name for CRet.Void Fieldless results (missin
     }
     assert got_gap && out_bad.len == 0
 }
+
+/// A function that lends one `[u64]` to read, one to write and a nullable one to the C function `symbol`.
+priv fn cc_lending_ir(symbol: str) -> str fails { BodyGap, std.Malformed } {
+    let m = empty_module()
+    m.types = [BirTypeNode.Unit, ty_scalar(.U64), ty_slice(1)]
+    m.refs = [tcallee(0x7E57)]
+    let sig = CSignature {
+        symbol: symbol.clone(), kind: .Plain, ret: .Void, errno: false, variadic_from: .None, callbacks: []
+        params: [.SlicePtr { writable: true, nullable: false }, .SlicePtr { writable: false, nullable: false }, .Slice { writable: false }]
+    }
+    let params: Vec<BirParam> = [
+        BirParam { name: "out", slot: 0, ty: 2, convention: .Inout }, BirParam { name: "xs", slot: 1, ty: 2, convention: .Read }
+    ]
+    let slots: Vec<BirSlot> = [BirSlot { id: 0, name: "out", ty: 2, kind: .ParamInout }, BirSlot { id: 1, name: "xs", ty: 2, kind: .ParamValue }]
+    let read: BirCallArg = .ByPlace { place: BirPlace { root: 1, projections: [] }, convention: .Read }
+    let args: Vec<BirCallArg> = [.ByPlace { place: BirPlace { root: 0, projections: [] }, convention: .Inout }, read.clone(), read]
+    let insts: Vec<BirInst> = [ir_probe_inst(BirOp.CCall { dst: 0, errno: .None, sig, args }), ir_probe_const(1, BirLiteral.Unit)]
+    m.functions.push(BirFunctionEntry { def: 0, function: ir_probe_fn(0, params, slots, 0, [0, 0], insts, 1) })
+    let wire = BirWire {
+        target: "x86_64-unknown-linux-gnu", entry_abi: .Program, arena_capacity_bytes: 65536,
+        unchecked_bounds: false, module: m, library: .None,
+    }
+    emit_fn_unit(ir_probe_unit(wire, [])?)?
+}
+
+/// The line of `ir` that calls `symbol`.
+priv fn cc_call_line(ir: str, symbol: str) -> str {
+    for line in std.text.split(ir, "\n") { if line.contains("call void") && line.contains("@$symbol(") { return line.clone() } }
+    ""
+}
+
+test "a wrapper of a Rust library may write behind every pointer it is lent" {
+    let c = cc_lending_ir("fill_from")?
+    let line = cc_call_line(c, "fill_from")
+    assert line.contains("ptr noalias %") && line.contains("ptr readonly %")
+    // Rust writes behind a `&T` that holds a `Cell`, and an object may point into itself.
+    let rust = cc_lending_ir("__blood_geom__Polygon__touch")?
+    let line = cc_call_line(rust, "__blood_geom__Polygon__touch")
+    assert line != ""
+    for at in std.text.split(rust, "\n") {
+        if !at.contains("@__blood_geom__Polygon__touch(") { continue }
+        for attribute in ["readonly", "readnone", "noalias", "nocapture", "captures", "memory("] { assert !at.contains(attribute) }
+    }
+    // The runtime's own `__blood_*` functions are C, whose signatures say what they do.
+    assert c_lending("__blood_geom__Polygon__touch") is .Unknown
+    for symbol in ["__blood_steps_left", "__blood_", "blood_geom__touch", "write"] { assert c_lending(symbol) is .Declared }
+}

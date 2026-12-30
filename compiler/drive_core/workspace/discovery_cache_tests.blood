@@ -464,6 +464,11 @@ test "discovery cache: a manifest edit invalidates the evidence and moves the id
 
 /// The view of a Rust library is an input of its package: one that appears, changes or goes is a
 /// different tree.
+/// A view of the crate `name` with nothing in it. A checkout with one is discovered, never linked.
+priv fn dc_rust_view(name: str) -> str {
+    "{\"schema_version\": 1, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
+}
+
 test "discovery cache: a rust view edit invalidates the evidence and moves the identity" {
     provide { std.os.Libc } {
         let root = dc_checkout("dc-rust")?
@@ -471,19 +476,27 @@ test "discovery cache: a rust view edit invalidates the evidence and moves the i
         dc_put("$root/app/package.blood", "Package { name: \"app\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")?
         std.os.mkdir_all("$root/app/rust-out")?
         let view = "$root/app/rust-out/view.bview.json"
-        let probe = dc_expect(root, [])
-        for text in ["{}", "{ }"] {
-            dc_put(view, text)?
+        assert dc_refused(root) && dc_probe(root, []) is .None
+        let kept: Vec<u8> = []
+        let manifest = blood.zero_hash()
+        for name in ["geom", "shapes"] {
+            dc_put(view, dc_rust_view(name))?
             dc_stamp(root)?
             assert dc_settle(root)
-            let next = dc_expect(root, dc_kept(probe))
-            assert next.manifest != probe.manifest
-            assert dc_kept(next).len() > 0
-            assert dc_expect_hit(root, dc_kept(next)).manifest == next.manifest
-            probe = next
+            let next = dc_expect(root, kept)
+            assert next.manifest != manifest && dc_kept(next).len() > 0
+            // The crate is a package, from the saved evidence as from the disk.
+            let hit = dc_expect_hit(root, dc_kept(next))
+            assert hit.manifest == next.manifest
+            for program in [next.program.clone(), hit.program.clone()] {
+                assert [p.name.clone() for p in program.pkgs if p.root == "app/rust-out"] == [name.clone()]
+                assert [f.batch.clone() for f in program.files if f.path == "app/rust-out/view.bview.json"] == [name.clone()]
+            }
+            kept = dc_kept(next)
+            manifest = next.manifest
         }
         std.os.remove_all(view)?
-        assert dc_expect(root, dc_kept(probe)).manifest != probe.manifest
+        assert dc_probe(root, kept) is .None
     }
 }
 

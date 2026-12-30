@@ -90,7 +90,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
 
 /// The one place where the text of a `str` argument becomes bytes for Rust.
 priv fn text_bytes_source(name: str) -> str {
-    "\n/// The bytes of `text`, for Rust to read during one call.\npriv fn $name(text: str) -> std.Vec<u8> { std.bytes.of_str(text) }\n"
+    "\n/// The bytes of `text` itself, for Rust to read during one call.\npriv fn $name(text: str) -> [u8] from { text } { text }\n"
 }
 
 // ---- what the crate has

@@ -494,6 +494,7 @@ priv fn k2_restore_host_sites_for(mut disk: blood.drive_core.Disk, owner: blood.
         h.sites.reuse_backing.dir(), h.sites.reuse_backing.verify(),
     )
     fresh_sites.library = move saved_library
+    fresh_sites.not_imported = std.mem.take(mut h.sites.not_imported)
     fresh_sites.sources = move saved_sources
     fresh_sites.reuse = move saved_reuse
     fresh_sites.reuse_slot = saved_reuse_slot

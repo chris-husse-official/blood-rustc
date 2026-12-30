@@ -264,6 +264,7 @@ priv fn bodiless_sig_for_target(g: blood.cfg.Cfg, env: blood.Sigs, domains: Body
 /// `std.Option<[T]>` of one (recording deep `mut_formal_changes` unless the argument is provably
 /// `Option.None`, so read-only `.rodata` slices cannot be mutated while `None` crosses as `NULL`);
 /// a moved one is plain bits or a linear `@repr(transparent)` handle (or `Option` of one). C promises neither termination nor determinism.
+/// A slice it reads is lent for the call: no place an op can write holds a copy of a text.
 priv fn sg_foreign_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op: blood.cfg.OpId, row: u32, which: u32, args: Vec<blood.cfg.Arg>, target_os_mask: u8, seal_hash: bool) -> blood.FactsSig fails { blood.Unsupported } {
     let n = blood.Ordinal.index(op).to_u32()
     let sig = env.sig_view(row.to_u64())
@@ -278,6 +279,7 @@ priv fn sg_foreign_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, o
     if sg_holds_ref(domains, dst) { fail sg_gap(n, blood.Feature.Region) }
     let reads: Vec<Vec<blood.ParamPath>> = []
     let changes: Vec<Vec<blood.ParamPath>> = []
+    let transient: Vec<u32> = []
     let moved_linear = false
     let has_cstr = false
     for i: u64 in 0..args.len() {
@@ -291,6 +293,7 @@ priv fn sg_foreign_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, o
             blood.Binder.View => {
                 if !callable && sg_holds_ref(domains, aty) && !sg_bits_slice(g, domains, aty) && !(is_ptr && sg_option_bits_slice(g, env, domains, aty, true)) { fail sg_gap(n, blood.Feature.Region) }
                 if !callable && sg_has_str(domains, aty) { has_cstr = true }
+                if sg_bits_slice(g, domains, aty) { transient.push(i.to_u32()) }
             }
             blood.Binder.Mut => {
                 if sg_bits_slice(g, domains, aty) { elements = true }
@@ -316,7 +319,7 @@ priv fn sg_foreign_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, o
     if moved_linear && has_cstr { fail sg_gap(n, blood.Feature.Ownership) }
     let hcap = sg_foreign_host_cap(svc_origin, method.symbol.clone(), method.target_mask, target_os_mask)
     let has_extra = unshared_ext is Option.Some || hcap != 0u32
-    let out = sg_seal(reads, changes, method.fails.len() + 1, [], [], blood.LoanKind.View, false, false, false, [], [], [], seal_hash && !has_extra)
+    let out = sg_seal(reads, changes, method.fails.len() + 1, [], [], blood.LoanKind.View, false, false, false, transient, [], [], seal_hash && !has_extra)
     if has_extra { out.unshared_extern = unshared_ext; out.host_reach = hcap; if seal_hash { out.hash = sig_hash(out) } }
     out
 }

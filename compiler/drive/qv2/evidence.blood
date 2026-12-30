@@ -50,7 +50,7 @@ priv fn qv2_render_non_json_refusal(
 /// Binding can fail before there is a candidate snapshot. Keep the accepted
 /// pin and report the exact captured bytes and structured root faults.
 priv fn qv2_refusal(
-    fault: ImportFault,
+    found: ImportFault,
     pin: blood_core.PublishFence,
     capture: QueryCapture,
     request: blood.query.QueryRequest,
@@ -58,6 +58,7 @@ priv fn qv2_refusal(
     errors: blood.diag.ErrorLimit = blood.diag.ErrorLimit.Default,
     cascade: ParseCascade = .Complete,
 ) -> blood.diag.Rendered {
+    let fault = name_not_imported(found.clone(), capture.not_imported)
     match fault {
         .Query(qf) => return qv2_host_refused(HostRefusal { text: "import: ${qv2_query_fault_text(qf)}" }, fmt, 2u8)
         .Malformed(msg) => return qv2_host_refused(HostRefusal { text: "import: $msg" }, fmt, 2u8)

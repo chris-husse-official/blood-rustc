@@ -1679,12 +1679,12 @@ fn qv2_artifacts(
                             // save is skipped and `LazyUnitSourceLoader` can still read intact pages.
                             if !qv2_lazy_ensure(mut lazy, env.program, env.digests.view_of(), need, mut sites) {
                                 let fb_lib = env.lib.to_owned()
-                                closure_ok = lazy_restore_from_disk(mut disk, env.checkout, env.program, env.digests, mut prof, mut fb_lib, env.std_cache.to_owned(), env.request.workers, mut sites)
+                                closure_ok = lazy_restore_from_disk(mut disk, env.checkout.to_owned(), env.program, env.digests, mut prof, mut fb_lib, env.std_cache.to_owned(), env.request.workers, mut sites)
                                 if closure_ok { lazy_clear_index(mut lazy) }
                             }
                         } else {
                             let fb_lib = env.lib.to_owned()
-                            closure_ok = qv2_lazy_ensure_or_restore(mut lazy, mut disk, env.checkout, env.program, env.digests, mut prof, mut fb_lib, env.std_cache.to_owned(), env.request.workers, need, mut sites)
+                            closure_ok = qv2_lazy_ensure_or_restore(mut lazy, mut disk, env.checkout.to_owned(), env.program, env.digests, mut prof, mut fb_lib, env.std_cache.to_owned(), env.request.workers, need, mut sites)
                             receipt_from_sites = true
                         }
                     }

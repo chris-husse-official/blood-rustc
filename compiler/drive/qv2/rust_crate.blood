@@ -1,0 +1,95 @@
+/// A Rust crate in a capture: the Blood source its view renders to, and what to say about an item of
+/// the crate that the source lacks.
+namespace blood.drive
+
+/// An item that a Rust crate has and its import lacks.
+priv struct NotImported {
+    /// Its path in Rust.
+    priv item: str
+    /// The path Blood code would use.
+    priv name: str
+    priv why: str
+}
+
+priv fn NotImported.new(krate: str, item: str, why: str) -> NotImported {
+    let path = "${krate}::$item"
+    NotImported { name: path.replace("::", "."), item: path, why: why.clone() }
+}
+
+priv fn NotImported.note(n: NotImported) -> str { "`${n.item}` is not imported: ${n.why}" }
+
+/// Whether a refusal of `text` that says `message` is about this item of a type: the message names the
+/// type and the code calls the item, however the refusal is worded.
+priv fn NotImported.meant(n: NotImported, message: str, text: str) -> bool {
+    let split = (try std.text.rsplit_once(n.name, ".")).ok() ?? return false
+    message.contains("`${split.before}`") && text.contains(".${split.after}(")
+}
+
+/// The Blood source of the Rust crate whose view is at `path`, and what it lacks. It is rendered on
+/// every capture and held in memory only. Refused when the view no longer describes the Rust sources
+/// or the target.
+priv fn capture_rust_view(
+    mut disk: blood.drive_core.Disk, root: str, program: blood.drive_core.PkgProgram, path: str,
+) -> Result<(str, Vec<NotImported>), blood.ingest.LocatedFault> needs { std.os.Libc } {
+    try {
+        let target = blood.drive_core.Target.parse(if program.target == "" { blood.drive_core.host_target_triple() } else { program.target.clone() })?
+        let view = blood.drive_core.pkg_rust_view(mut disk, root, program, path, target)?
+        let rendered = blood.rustimport.render(view.text)?
+        let lacks = [NotImported.new(view.r#crate, s.item, s.reason) for s in view.skipped]
+        for s in rendered.skipped { lacks.push(NotImported.new(view.r#crate, s.item, s.why)) }
+        .Ok((rendered.source.clone(), lacks))
+    } catch {
+        blood.drive_core.TargetInvalid.Unrecognized { text } => .Err(qv2_fault(path, blood.drive_core.unrecognized_target_message(text)))
+        blood.rustimport.RustImportFault.BadView { at } => .Err(qv2_fault(path, "cannot be read as a view: $at"))
+        blood.rustimport.RustImportFault.Unsupported { item, why } => .Err(qv2_fault(path, "$item: $why"))
+        blood.drive_core.WorkspaceFault.Malformed { path: file, at } => .Err(qv2_fault(path, "$file: $at"))
+        blood.drive_core.WorkspaceFault.Missing { path: file } => .Err(qv2_fault(path, "$file is missing"))
+        blood.drive_core.WorkspaceFault.Unreadable { path: file } => .Err(qv2_fault(path, "$file cannot be read"))
+    }
+}
+
+/// `fault`, in which a name that nothing declares says why the Rust crate's item of that name is missing.
+priv fn name_not_imported(move fault: ImportFault, not_imported: Vec<NotImported>) -> ImportFault {
+    if not_imported.len() == 0 { return fault }
+    match move fault {
+        .Rejected(rows) => {
+            for r in 0..rows.len() {
+                for d in 0..rows[r].diags.len() {
+                    let hint = blood.resolve.UnboundHint.parse(rows[r].diags[d]) ?? continue
+                    for n in not_imported {
+                        if hint.missed == n.name || hint.missed.starts_with("${n.name}.") {
+                            hint.apply(mut rows[r].diags[d], n.note())
+                            break
+                        }
+                    }
+                }
+            }
+            .Rejected(move rows)
+        }
+        other => other
+    }
+}
+
+/// Adds to the context of each of `issues` whose code calls items the Rust crates' imports lack why they do.
+priv fn add_not_imported_hints(
+    issues: [blood.query.QueryIssue], not_imported: Vec<NotImported>, mut contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>,
+) {
+    for issue in issues {
+        let id = issue.member_id() ?? continue
+        let fault = blood.query.decode_answer<blood.drive_core.Fault>(issue.fault.view_of()) ?? continue
+        let .Rejected { diags } = fault.why else { continue }
+        let context = contexts.get_cloned(id) ?? continue
+        let added = ""
+        let message = blood.diag.render_fault_with_context(fault, .Some(context.clone()), .Compact)
+        for d in diags {
+            let r = blood.diag.resolve_site_ctx(context, d.site) ?? continue
+            let text = blood.diag.span_text(r.source, r.span.start, r.span.end)
+            for n in not_imported {
+                if n.meant(message, text) && !added.contains(n.note()) { added = blood.diag.combine_fix_hint(move added, n.note()) }
+            }
+        }
+        if added != "" && move context is .Store { ctx, hint } {
+            contexts.insert(id, .Store { ctx, hint: blood.diag.combine_fix_hint(move hint, move added) })
+        }
+    }
+}

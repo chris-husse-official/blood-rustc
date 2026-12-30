@@ -1070,7 +1070,7 @@ priv fn build_rewrite_plan_with_std(
     let test_files: Set<str> = Set.new()
     for i in 0..program.files.len() {
         let mf = program.files[i]
-        if !blood.drive_core.pkg_external_dir(mf.path) {
+        if blood.drive_core.pkg_own_source(mf.path) {
             digests.insert(mf.path.clone(), capture.digests[i])
             if mf.is_test { let _ = test_files.insert(mf.path.clone()) }
         }

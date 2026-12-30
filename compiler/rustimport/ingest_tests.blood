@@ -1,0 +1,276 @@
+/// A Rust crate used from Blood as `cargo blood build` leaves it: the compiler renders the view itself,
+/// in a package of its own that Blood code imports by the crate's name.
+namespace blood.rustimport
+
+/// A package that links the C stand-in for `geom`, a standard library for it, and its cache.
+priv struct ImportCheckout {
+    priv on_disk: TestCheckout
+    priv lib: blood.drive.QueryStd
+    priv id: blood.emit.BinaryIdentity
+    priv members: str
+}
+
+/// A wrapper the crate `geom` does not have: the byte of a text at an index, or 256 past its end.
+priv const TEXT_BYTE_VIEW: str = """
+{"owner": null, "name": "text_byte", "symbol": "__blood_geom__text_byte", "params": [{"name": "text", "type": {"kind": "str"}}, {"name": "at", "type": {"kind": "u64"}}], "result": {"kind": "u64"}, "error": null, "borrows": null},
+"""
+priv const TEXT_BYTE_C: str = """
+WRAPPER(text_byte)(uint64_t *out, const uint8_t *text, uint64_t len, uint64_t at) {
+    out[0] = at < len ? text[at] : 256;
+    return OK;
+}
+"""
+
+priv fn import_view() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(FIXTURE_VIEW)?.replace("\"functions\": [\n", "\"functions\": [$TEXT_BYTE_VIEW")
+}
+
+/// The fixture's checkout, whose package `geomapp` holds `app` and finds a standard library.
+priv fn import_checkout(app: str) -> ImportCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
+} {
+    let on_disk = rust_fixture_checkout(import_view()?, "${std.sys.Fs.read_text(FIXTURE_C)?}$TEXT_BYTE_C")?
+    let (lib, id, mounted) = blood.drive.drive_stage_std(on_disk.repo)?
+    let members = if mounted { "\".\"" } else { "\".\", \"std\"" }
+    blood.drive.b2b_put(on_disk.repo, "workspace.blood", "Workspace { members: [$members] }\n")
+    blood.drive.b2b_put(on_disk.repo, "src/app.blood", app)
+    ImportCheckout { on_disk, lib, id, members }
+}
+
+/// Runs the tests of `c` as the next command would, after it read every file again.
+fn ImportCheckout.run(mut c: ImportCheckout) -> blood.drive.K2Receipt needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal, std.os.Errno
+} {
+    let disk = blood.drive_core.system_disk()
+    let r = blood.drive.ffi_run_std(mut disk, "${c.on_disk.dir}/db", c.on_disk.repo, blood.drive.TestRequest {}, mut c.lib, c.id)?
+    if !r.ok { std.os.eprint(blood.drive.k2_render(r, .Compact).text)? }
+    r
+}
+
+/// What `blood check src/` says about `c`.
+fn ImportCheckout.check(mut c: ImportCheckout) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    blood.drive.tgt_run_with_std(blood.drive.tgt_inv("${c.on_disk.dir}/db", .Check { names: ["src/"] }), c.on_disk.repo, mut c.lib, c.id)?.text
+}
+
+/// What `blood check src/` says when the package also has a file with `text`.
+fn ImportCheckout.check_with(mut c: ImportCheckout, text: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    blood.drive.b2b_put(c.on_disk.repo, "src/extra.blood", text)
+    defer { std.sys.Fs.remove("${c.on_disk.repo}/src/extra.blood") ?? () }
+    c.check()?
+}
+
+priv const APP: str = r#"namespace geomapp
+
+pub fn polygon(name: str) -> geom.Polygon needs { geom.Rust } fails { geom.GeomError } {
+    let p = geom.Polygon.new(name)?
+    p.extend([geom.Point { x: 0.0, y: 0.0 }, geom.Point { x: 4.0, y: 0.0 }])
+    p.push(geom.Point { x: 4.0, y: 3.0 })
+    p
+}
+
+test "plain values, objects and failures" {
+    provide { geom.Rust } {
+        assert geom.midpoint(geom.Point { x: 1.0, y: -2.0 }, geom.Point { x: 2.0, y: 4.0 }) == geom.Point { x: 1.5, y: 1.0 }
+        let p = polygon("tri")?
+        assert p.len() == 3 && (p.area() ?? 0.0) == 6.0
+        assert p.winding() is .CounterClockwise
+        assert p.point(2) == .Some(geom.Point { x: 4.0, y: 3.0 }) && p.point(3) == .None
+        p.release()
+        assert try { let q = polygon("")?; q.release(); false } catch { geom.GeomError.EmptyName => true, _ => false }
+    }
+}
+
+test "shared_change_survives_option_and_for" {
+    provide { geom.Rust } {
+        let p = polygon("tri")?
+        let drops = geom.DropCounter.new()
+        p.count_drop(drops)
+        let kept: std.Option<geom.Polygon> = .Some(move p)
+        if kept is .Some(x) { x.touch() }
+        if kept is .Some(x) { x.touch(); assert x.touches() == 2 }
+        if move kept is .Some(x) { x.release() }
+        assert drops.drops() == 1
+        let many = std.Vec.new_linear<geom.Polygon>()
+        for _ in 0..3 { if (try polygon("q")) is .Ok(q) { many.push_linear(move q) } }
+        for q in many { q.touch() }
+        assert many.len() == 3 && many[0].touches() == 1 && many[2].touches() == 1
+        std.Vec.drain_with(move many) { move q => geom.Polygon.release(move q) }
+        drops.release()
+    }
+}
+
+priv fn assert_crosses(text: str) needs { geom.Rust } {
+    for i in 0..text.len() { assert geom.text_byte(text, i) == text.byte(i).to_u64() }
+    assert geom.text_byte(text, text.len()) == 256
+}
+
+test "strings_cross_intact" {
+    provide { geom.Rust } {
+        let long = "a text too long to be stored inside of its handle"
+        for text in ["", "é", "a\u{0}b", "é\u{0}"] { assert_crosses(text) }
+        assert_crosses(long)
+        assert_crosses(long[2..9])
+        let n = 7u64
+        assert geom.text_byte("<$n>", 1) == 55 && geom.text_byte("$long<$n>", long.len() + 1) == 55
+        // The bytes are Blood's own: a call allocates nothing.
+        let before = std.perf.heap_allocs()
+        for i in 0..long.len() { let _ = geom.text_byte(long, i) }
+        assert std.perf.heap_allocs() == before
+    }
+}
+"#
+
+/// `APP` passes on `backend`, and again from the cache.
+fn assert_imported_types_run(backend: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
+    blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
+} {
+    let quiet = blood.drive.lc_quiet()
+    let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT"])
+    defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
+    use_backend(backend)
+    let c = import_checkout(APP)?
+    defer { std.os.remove_all(c.on_disk.dir) ?? () }
+    let r = c.run()?
+    assert r.ok && r.passed == 3 && r.refused == 0
+    assert c.run()?.passed == 3
+    // The rendered source stays in memory.
+    assert std.sys.Fs.list("${c.on_disk.repo}/rust-out")?.len() == 2
+}
+
+test "imported_types_run" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_imported_types_run("llvm")? }
+}
+
+priv const SMALL_APP: str = "namespace geomapp\npub fn size(p: geom.Polygon) -> u64 needs { geom.Rust } { p.len() }\n"
+
+test "view_edit_invalidates" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let (repo, view) = (c.on_disk.repo.clone(), "rust-out/view.bview.json")
+        let text = std.sys.Fs.read_text("$repo/$view")?
+        assert c.check()? == "ok: check\n"
+        // The crate no longer has the method that the package calls.
+        blood.drive.b2b_put(repo, view, text.replace("\"name\": \"len\"", "\"name\": \"size\""))
+        assert c.check()?.contains("no method `.len` on `geom.Polygon`")
+        blood.drive.b2b_put(repo, "src/app.blood", SMALL_APP.replace("p.len()", "p.size()"))
+        assert c.check()? == "ok: check\n"
+        blood.drive.b2b_put(repo, view, text)
+        blood.drive.b2b_put(repo, "src/app.blood", SMALL_APP)
+        assert c.check()? == "ok: check\n"
+    }
+}
+
+test "stale_view_refused_by_check" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let (repo, view, source) = (c.on_disk.repo.clone(), "rust-out/view.bview.json", "rust/geom/src/lib.rs")
+        let (text, rust) = (std.sys.Fs.read_text("$repo/$view")?, std.sys.Fs.read_text("$repo/$source")?)
+        assert c.check()? == "ok: check\n"
+        blood.drive.b2b_put(repo, source, "$rust\n")
+        let refusal = c.check()?
+        assert refusal.contains("$source: has changed since the library was built") && refusal.contains("rerun `cargo blood build`")
+        blood.drive.b2b_put(repo, source, rust)
+        assert c.check()? == "ok: check\n"
+        blood.drive.b2b_put(repo, view, text.replace("x86_64-unknown-linux-gnu", "aarch64-apple-darwin"))
+        assert c.check()?.contains("describes a library built for aarch64-apple-darwin")
+        blood.drive.b2b_put(repo, view, text.replace("__blood_geom__midpoint", "system"))
+        assert c.check()?.contains("the symbol `system` is not one of `geom`")
+        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 1", "\"schema_version\": 2"))
+        assert c.check()?.contains("schema_version 2")
+        std.sys.Fs.remove("$repo/$view")?
+        assert c.check()?.contains("$view: is missing: rerun `cargo blood build`")
+    }
+}
+
+/// A file whose function `extra` runs `code` on two polygons.
+priv fn using(code: str) -> str {
+    "namespace geomapp\npub fn extra(mut p: geom.Polygon, q: geom.Polygon) needs { geom.Rust } { $code }\n"
+}
+
+test "unsafe_uses_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        assert c.check_with(using("p.push(geom.Point { x: 1.0, y: 2.0 }); q.touch()"))? == "ok: check\n"
+        for (name, use_of, code) in [
+            ("clone_refused", "let c = q.clone(); c.release()", "not_copyable"),
+            ("raw_op_refused", "let _ = geom.Rust.Polygon__drop([])", "privacy_violation"),
+            ("storage_read_refused", "let _ = q.cell", "sealed_field_read"),
+            ("worker_call_refused", "let _ = std.tasks.par_map([1.0], { x => geom.midpoint(geom.Point { x, y: x }, geom.Point { x, y: x }) })", "service_wiring"),
+            ("aliased_mut_refused", "both(mut p, p)", "aliased_call_arguments"),
+        ] {
+            let said = c.check_with("${using(use_of)}priv fn both(mut a: geom.Polygon, b: geom.Polygon) needs { geom.Rust } { a.push(geom.Point { x: 0.0, y: 0.0 }); b.touch() }\n")?
+            std.r#test.assert_msg(said.contains("rejected $code"), "$name: $said")
+        }
+    }
+}
+
+test "diagnostic_names_view" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        // What the crate has and Blood does not says why, whichever side left it out.
+        let borrowed = c.check_with(using("let _ = p.name()"))?
+        std.r#test.assert_msg(borrowed.contains("`geom::Polygon::name` is not imported: ") && borrowed.contains("src/extra.blood:2:"), borrowed)
+        let marked = c.check_with(using("let _ = p.debug_dump()"))?
+        std.r#test.assert_msg(marked.contains("`geom::Polygon::debug_dump` is not imported: marked `blood::skip`"), marked)
+        let mistyped = c.check_with(using("let _ = p.lenn()"))?
+        std.r#test.assert_msg(mistyped.contains("no method `.lenn`") && !mistyped.contains("not imported"), mistyped)
+        // A place inside the import is named by the view and the crate's item.
+        blood.drive.b2b_put(c.on_disk.repo, "src/app.blood", "$SMALL_APP\ntest \"panics\" { provide { geom.Rust } { let p = geom.Polygon.new(\"p\") catch { _ => return }; let _ = p.point_or_panic(9); p.release() } }\n")
+        let trap = blood.drive.k2_render(c.run()?, .Compact).text
+        std.r#test.assert_msg(trap.contains("geom.Polygon.point_or_panic at rust-out/view.bview.json:"), trap)
+    }
+}
+
+test "crate_owns_its_namespace" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let repo = c.on_disk.repo.clone()
+        // Code in the crate's namespace would read the raw storage of its values.
+        for file in ["namespace geom\npub fn peek(p: Polygon) -> u64 { p.cell.view_of()[0].words[0] }\n", "namespace geom.more\npub fn more() {}\n"] {
+            let said = c.check_with(file)?
+            std.r#test.assert_msg(said.contains("overlaps namespace") && said.contains("geom"), said)
+        }
+        blood.drive.b2b_put(repo, "rust-out/peek.blood", "namespace geom\npub fn peek(p: Polygon) -> u64 { p.cell.view_of()[0].words[0] }\n")
+        // The package does not take the file, wherever its sources start.
+        assert c.check()? == "ok: check\n"
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+        let inside = c.check()?
+        std.r#test.assert_msg(inside.contains("rust-out/peek.blood: is in the directory of a Rust library"), inside)
+        std.sys.Fs.remove("$repo/rust-out/peek.blood")?
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geom\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+        let same_name = c.check()?
+        std.r#test.assert_msg(same_name.contains("a package `geom` already"), same_name)
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", deps: [Dep { name: \"geom\" }], ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+        blood.drive.b2b_put(repo, "workspace.blood", "Workspace { members: [${c.members}, \"geom\"] }\n")
+        blood.drive.b2b_put(repo, "geom/package.blood", "Package { name: \"geom\" }\n")
+        blood.drive.b2b_put(repo, "geom/geom.blood", "namespace geom\npub fn other() {}\n")
+        let dependency = c.check()?
+        std.r#test.assert_msg(dependency.contains("a package `geom` already"), dependency)
+    }
+}

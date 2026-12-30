@@ -324,7 +324,7 @@ priv fn refresh_once(mut be: LspBackend, can_retry: bool) -> RefreshAttempt need
                 .Rejected { faults, delta, .. } => {
                     qv2_splice_delta(mut capture.delta, move delta)
                     let _ = blood.query.ResidentState.put_session(mut be.resident, move owner)
-                    let rows = match enrich_migration_hints(disk, .Rejected(move faults)) {
+                    let rows = match name_not_imported(enrich_migration_hints(disk, .Rejected(move faults)), capture.not_imported) {
                         .Rejected(enriched) => enriched
                         .Duplicate | .Malformed | .Query =>
                             return .Done(lsp_fail_reply("refresh failed: unexpected import fault"))
@@ -435,7 +435,7 @@ priv fn refresh_once(mut be: LspBackend, can_retry: bool) -> RefreshAttempt need
                 if !(fault is .Query(_)) {
                     let _ = blood.query.ResidentState.put_session(mut be.resident, move owner)
                 }
-                return match enrich_migration_hints(disk, move fault) {
+                return match name_not_imported(enrich_migration_hints(disk, move fault), capture.not_imported) {
                     .Rejected(rows) => .Done(lsp_located_faults_reply(be, rows, capture.delta, uri_by_rel, upstream_paths))
                     .Duplicate(name) => {
                         let label = blood.declared_join(name.ns, name.label)
@@ -452,6 +452,7 @@ priv fn refresh_once(mut be: LspBackend, can_retry: bool) -> RefreshAttempt need
         }
         imported_edits
     }
+    sites.not_imported = std.mem.take(mut capture.not_imported)
     let prefix = move sites.library.prefix
     sites.library.prefix = .None
     if (try blood.query.ingest_mounted(mut owner, move imported, move prefix)) is .Err(qf) {

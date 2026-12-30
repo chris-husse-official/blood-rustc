@@ -4,9 +4,9 @@ namespace compiler;
 
 pub struct CFallibleCb { env_ptr: str, env_ty: str, cb_res_def: u32, cb_res_al: u64, id: u64 }
 /// `aggs` holds the signature's record classification per parameter ([[c_sig_abi]]) and `at` the
-/// parameter `c_arg` is writing.
+/// parameter `c_arg` is writing. `lending` is what the callee may do with lent memory ([[c_lending]]).
 pub struct CSite {
-    types: Vec<str>, operands: Vec<str>, fixed: bool = true, aggs: Vec<Option<CAgg>> = Vec.new(), at: u64 = 0
+    types: Vec<str>, operands: Vec<str>, fixed: bool = true, aggs: Vec<Option<CAgg>> = Vec.new(), at: u64 = 0, lending: CLending = .Declared
     guards: Vec<CGuard>, strings: Vec<CStringTemp>, copies: Vec<CCopy>, outs: Vec<CWordOut> = Vec.new(), pools: Vec<CStrPoolCheck> = Vec.new(), fail_cbs: Vec<CFallibleCb> = Vec.new(), restores: str = ""
     null_outs: Vec<CNullOut> = Vec.new(), blocks: Vec<str> = Vec.new(), tag_outs: Vec<CTagOut> = Vec.new(), freeze_outs: Vec<CFreezeOut> = Vec.new(), freeze_post: Vec<PostFreeze> = Vec.new()
 }
@@ -1039,7 +1039,7 @@ pub fn c_call(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo:
         c_emit_missing_sym(mut out, mut fe, c, m, mut memo, dst, errno, sig.ret, missing_sym); return
     }
     if is_addr { c_symbol_addr_load(mut out, mut fe, c, m, mut memo, dst, missing_sym)?; return }
-    let s = CSite { types: Vec.new(), operands: Vec.new(), guards: Vec.new(), strings: Vec.new(), copies: Vec.new() }
+    let s = CSite { types: Vec.new(), operands: Vec.new(), guards: Vec.new(), strings: Vec.new(), copies: Vec.new(), lending: c_lending(sig.symbol) }
     s.aggs = c_sig_abi(m, mut memo, c.target, sig)?.params
     let fixed: u64 = match sig.variadic_from { Option.None => sig.params.len(), Option.Some(value) => value.to_u64() }
     let ret_stk: str = match sig.ret { CRet.StructVal { def } => c_ret_storage(mut fe, c, m, mut memo, mut s, dst, def)?, _ => "" }
