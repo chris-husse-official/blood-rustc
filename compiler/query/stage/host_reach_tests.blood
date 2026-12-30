@@ -2195,6 +2195,9 @@ test "body_binding_is_trusted_bridge and qt_pkg_trust accept vouched compiler su
     assert qt_own_trust(.Compiler, .Some(hr_pkg_meta("std", .Std, false))) is .User
     assert qt_own_trust(.Compiler, .None) is .User
     assert qt_own_trust(.Std, .None) is .Std
+    assert qt_own_trust(.RustImport, .Some(hr_pkg_meta("rust-out", .RustImport, true))) is .RustImport
+    assert qt_own_trust(.RustImport, .Some(hr_pkg_meta("rust-out", .User, true))) is .User
+    assert qt_own_trust(.RustImport, .None) is .User
 
     // dep_item_ffi_granted and qt_types_bind_env both reject unvouched compiler/, mismatched id,
     // and unclean roots while keeping a clean ordinary User FFI dependency.

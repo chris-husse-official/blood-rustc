@@ -1,0 +1,366 @@
+/// Text and slices that Rust lends: Blood sees the bytes where Rust keeps them, for as long as the value
+/// they were borrowed from may not change.
+namespace blood.rustimport
+
+/// Functions that lend, which the crate `geom` does not have.
+priv const LENDING_VIEW: str = """
+{"owner": "Polygon", "name": "points", "symbol": "__blood_geom__Polygon__points", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "slice", "mut": false, "of": {"kind": "named", "name": "Point"}}, "error": null, "borrows": 0},
+{"owner": "Polygon", "name": "label", "symbol": "__blood_geom__Polygon__label", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "option", "of": {"kind": "str"}}, "error": null, "borrows": 0},
+{"owner": "Polygon", "name": "checked_name", "symbol": "__blood_geom__Polygon__checked_name", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "str"}, "error": {"kind": "named", "name": "GeomError"}, "borrows": 0},
+{"owner": "Polygon", "name": "keeps_text", "symbol": "__blood_geom__Polygon__keeps_text", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}, {"name": "text", "type": {"kind": "str"}}], "result": {"kind": "bool"}, "error": null, "borrows": null},
+{"owner": null, "name": "after", "symbol": "__blood_geom__after", "params": [{"name": "text", "type": {"kind": "str"}}, {"name": "skip", "type": {"kind": "u64"}}], "result": {"kind": "str"}, "error": null, "borrows": 0},
+{"owner": null, "name": "rest", "symbol": "__blood_geom__rest", "params": [{"name": "points", "type": {"kind": "slice", "mut": false, "of": {"kind": "named", "name": "Point"}}}], "result": {"kind": "option", "of": {"kind": "slice", "mut": false, "of": {"kind": "named", "name": "Point"}}}, "error": null, "borrows": 0},
+{"owner": null, "name": "zeroed", "symbol": "__blood_geom__zeroed", "params": [{"name": "values", "type": {"kind": "slice", "mut": true, "of": {"kind": "i32"}}}], "result": {"kind": "slice", "mut": false, "of": {"kind": "i32"}}, "error": null, "borrows": 0},
+{"owner": null, "name": "flags", "symbol": "__blood_geom__flags", "params": [{"name": "flags", "type": {"kind": "slice", "mut": false, "of": {"kind": "bool"}}}], "result": {"kind": "slice", "mut": false, "of": {"kind": "bool"}}, "error": null, "borrows": 0},
+"""
+/// As in Rust, a slice of nothing is at an address that is no memory, but aligned and not 0.
+priv const LENDING_C: str = """
+static uint8_t lend(uint64_t *out, const void *start, uint64_t len, uint64_t align) {
+    out[0] = len ? (uint64_t)(uintptr_t)start : align;
+    out[1] = len;
+    return OK;
+}
+WRAPPER(Polygon__points)(uint64_t *out, const Polygon *self) { return lend(out, self->points, self->len, 8); }
+WRAPPER(Polygon__label)(uint64_t *out, const Polygon *self) {
+    out[0] = self->len > 0;
+    return self->len > 0 ? lend(out + 1, self->name, self->name_len, 1) : OK;
+}
+WRAPPER(Polygon__checked_name)(uint64_t *out, const Polygon *self) {
+    if (self->len == 0) { out[0] = 0; out[1] = 0; return ERR; }
+    return lend(out, self->name, self->name_len, 1);
+}
+WRAPPER(Polygon__keeps_text)(uint64_t *out, const Polygon *self, const char *text, uint64_t len) {
+    out[0] = text == self->name && len == self->name_len;
+    return OK;
+}
+WRAPPER(after)(uint64_t *out, const char *text, uint64_t len, uint64_t skip) {
+    uint64_t from = skip < len ? skip : len;
+    return lend(out, text + from, len - from, 1);
+}
+WRAPPER(rest)(uint64_t *out, const Point *points, uint64_t len) {
+    out[0] = len > 0;
+    return len > 0 ? lend(out + 1, points + 1, len - 1, 8) : OK;
+}
+WRAPPER(zeroed)(uint64_t *out, int32_t *values, uint64_t len) {
+    if (len) values[0] = 0;
+    return lend(out, values, len, 4);
+}
+WRAPPER(flags)(uint64_t *out, const uint8_t *flags, uint64_t len) { return lend(out, flags, len, 1); }
+"""
+
+priv fn lending_checkout(app: str) -> ImportCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
+} {
+    import_checkout_with(app, LENDING_VIEW, LENDING_C)?
+}
+
+priv const LENDING_APP: str = r#"namespace geomapp
+
+/// A polygon with `corners` corners, the last one at `corners - 1`.
+pub fn polygon(name: str, corners: u64) -> geom.Polygon needs { geom.Rust } fails { geom.GeomError } {
+    let p = geom.Polygon.new(name)?
+    for i in 0..corners { p.push(geom.Point { x: i.to_f64(), y: 0.5 }) }
+    p
+}
+
+/// Every byte of the name is read, and no memory is taken for that.
+@budget(max_heap_allocs: 0)
+fn name_sum(p: geom.Polygon) -> u64 needs { geom.Rust } {
+    let name = p.name()
+    let sum: u64 = 0
+    for i in 0..name.len() { sum += name.byte(i).to_u64() }
+    sum
+}
+
+test "name_is_view_no_copy" {
+    provide { geom.Rust } {
+        let long = "a name too long to be stored inside of its handle"
+        for text in ["a", "né", long] {
+            let p = polygon(text, 0)?
+            let before = std.perf.heap_allocs()
+            let sum = name_sum(p)
+            assert std.perf.heap_allocs() == before
+            let want: u64 = 0
+            for i in 0..text.len() { want += text.byte(i).to_u64() }
+            assert sum == want && p.name() == text && p.name().len() == text.len()
+            // What Blood has is at Rust's own address, and a copy of it is not.
+            assert p.keeps_text(p.name())
+            let copy = p.name().to_owned()
+            assert !p.keeps_text(copy) && copy == text
+            p.release()
+            assert copy == text
+        }
+    }
+}
+
+test "slices_are_views" {
+    provide { geom.Rust } {
+        let p = polygon("tri", 3)?
+        let before = std.perf.heap_allocs()
+        let points = p.points()
+        let sum = 0.0
+        for q in points { sum += q.x + q.y }
+        assert points.len() == 3 && points[2] == geom.Point { x: 2.0, y: 0.5 } && sum == 4.5
+        // A view of a view's content, and a shared call while they live.
+        let .Some(last) = geom.rest(points[1..]) else { assert false; return }
+        p.touch()
+        assert last.len() == 1 && last[0].x == 2.0 && points[0].x == 0.0
+        assert std.perf.heap_allocs() == before
+        p.push(geom.Point { x: 9.0, y: 9.0 })
+        assert p.points().len() == 4 && p.points()[3].y == 9.0
+        p.release()
+        let flags = [true, false, true]
+        let same = geom.flags(flags)
+        assert same.len() == 3 && same[0] && !same[1] && same[2]
+        let numbers = [5i32, 6]
+        let zeroed = geom.zeroed(mut numbers)
+        assert zeroed.len() == 2 && zeroed[0] == 0 && zeroed[1] == 6
+        assert numbers == [0i32, 6]
+        let list: std.Vec<geom.Point> = [geom.Point { x: 1.0, y: 1.0 }, geom.Point { x: 7.0, y: 1.0 }]
+        assert geom.rest(list) is .Some(tail) && tail.len() == 1 && tail[0].x == 7.0
+    }
+}
+
+test "options_and_failures_hold_views" {
+    provide { geom.Rust } {
+        let p = polygon("tri", 0)?
+        assert p.label() is .None
+        assert (try p.checked_name()) is .Err(geom.GeomError.TooFewPoints { have }) && have == 0
+        p.push(geom.Point { x: 0.0, y: 0.0 })
+        assert p.label() is .Some(label) && label == "tri" && p.keeps_text(label)
+        assert (p.checked_name() ?? "") == "tri"
+        p.release()
+    }
+}
+
+test "empty_slices_are_valid" {
+    provide { geom.Rust } {
+        let p = polygon("tri", 0)?
+        let none = p.points()
+        assert none.len() == 0
+        for _ in none { assert false }
+        assert geom.rest(none) is .None
+        p.push(geom.Point { x: 1.0, y: 1.0 })
+        assert geom.rest(p.points()) is .Some(tail) && tail.len() == 0 && geom.rest(tail) is .None
+        p.release()
+        let text = "abc"
+        let end = geom.after(text, 3)
+        assert end == "" && end.len() == 0 && geom.after(end, 0) == "" && "<$end>" == "<>"
+        assert geom.after("", 0) == ""
+    }
+}
+
+priv fn skip_twice(text: str) -> view str from { text } needs { geom.Rust } { geom.after(geom.after(text, 1), 1) }
+
+test "text_is_lent_from_its_owner" {
+    provide { geom.Rust } {
+        let long = "a text too long to be stored inside of its handle"
+        for text in ["tiny", "é-uml", long.clone()] {
+            let tail = geom.after(text, 2)
+            assert tail == text[2..] && tail.len() == text.len() - 2
+            assert skip_twice(text) == tail
+        }
+        // The text can be made for the call.
+        let n = 7u64
+        assert geom.after("<$n>", 1) == "7>" && geom.after("$long<$n>", long.len()) == "<7>"
+        let p = polygon("tri", 0)?
+        assert geom.after(p.name(), 1) == "ri"
+        p.release()
+    }
+}
+"#
+
+/// `LENDING_APP` passes on `backend`.
+fn assert_lent_views_run(backend: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
+    blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
+} {
+    let quiet = blood.drive.lc_quiet()
+    let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT"])
+    defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
+    use_backend(backend)
+    let c = lending_checkout(LENDING_APP)?
+    defer { std.os.remove_all(c.on_disk.dir) ?? () }
+    let r = c.run()?
+    assert r.ok && r.passed == 5 && r.refused == 0
+}
+
+test "lent_views_run" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_lent_views_run("llvm")? }
+}
+
+/// One use of what `geom` lends: `code` runs with two polygons that it may change, and one that it owns.
+priv fn lent_use(code: str) -> str {
+    """
+namespace geomapp
+pub struct Keep { pub text: view str }
+pub fn read(text: view str) -> u64 { text.len() }
+pub fn show(mut p: geom.Polygon, text: view str) needs { geom.Rust } { p.touch(); let _ = text }
+pub fn collect(p: geom.Polygon, mut into: std.Vec<view str>) needs { geom.Rust } { into.push(p.name()) }
+pub fn extra(mut p: geom.Polygon, mut q: geom.Polygon, move owned: geom.Polygon) needs { geom.Rust, std.tasks.Tasks } {
+    let corner = geom.Point { x: 1.0, y: 2.0 }
+    $code
+}
+"""
+}
+
+/// `refused` does something to an owner while a view of it is still to be used, and `accepted` the nearest thing
+/// that is safe. The refusal is the code `says`.
+priv struct LentUse { priv name: str, priv refused: str, priv accepted: str, priv says: str = "live_view" }
+
+priv fn assert_uses(uses: Vec<LentUse>) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.test.Asserts } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault,
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    let quiet = blood.drive.lc_quiet()
+    defer { blood.drive.lc_restore(quiet) }
+    let c = lending_checkout(SMALL_APP)?
+    defer { std.os.remove_all(c.on_disk.dir) ?? () }
+    for u in uses {
+        let accepted = c.check_with(lent_use(u.accepted))?
+        std.r#test.assert_msg(accepted == "ok: check\n", "${u.name}, accepted: $accepted")
+        let refused = c.check_with(lent_use(u.refused))?
+        std.r#test.assert_msg(refused.contains("rejected ${u.says}"), "${u.name}, refused: $refused")
+    }
+}
+
+test "view_blocks_release" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        assert_uses([
+            LentUse {
+                name: "release",
+                refused: "let name = owned.name(); owned.release(); let _ = read(name)",
+                accepted: "let name = owned.name(); let _ = read(name); owned.release()"
+            },
+            LentUse {
+                name: "move",
+                refused: "let name = owned.name(); let other = move owned; let _ = read(name); other.release()",
+                accepted: "let name = owned.name(); let _ = read(name); let other = move owned; other.release()"
+            },
+            LentUse {
+                name: "release under a payload",
+                refused: "let label = owned.label(); owned.release(); if label is .Some(text) { let _ = read(text) }",
+                accepted: "let label = owned.label(); if label is .Some(text) { let _ = read(text) }; owned.release()"
+            },
+            LentUse {
+                name: "release under a field",
+                refused: "let keep = Keep { text: owned.name() }; owned.release(); let _ = read(keep.text)",
+                accepted: "let keep = Keep { text: owned.name() }; let _ = read(keep.text); owned.release()"
+            },
+            LentUse {
+                name: "release under a list of views",
+                refused: "let all: std.Vec<view str> = []; collect(owned, mut all); owned.release(); let _ = all.len()",
+                accepted: "let all: std.Vec<view str> = []; collect(owned, mut all); let _ = all.len(); owned.release()"
+            },
+            LentUse {
+                name: "release of a stored owner",
+                refused: "let kept: std.Option<geom.Polygon> = .Some(move owned); let name: view str = \"\"; if kept is .Some(x) { name = x.name() }; if move kept is .Some(x) { x.release() }; let _ = read(name)",
+                accepted: "let kept: std.Option<geom.Polygon> = .Some(move owned); let name: view str = \"\"; if kept is .Some(x) { name = x.name(); let _ = read(name) }; if move kept is .Some(x) { x.release() }"
+            },
+            LentUse {
+                name: "release of what a view of a view needs",
+                refused: "let tail = geom.after(geom.after(owned.name(), 1), 1); owned.release(); let _ = read(tail)",
+                accepted: "let tail = geom.after(geom.after(owned.name(), 1), 1); let _ = read(tail); owned.release()"
+            },
+        ])?
+    }
+}
+
+test "view_blocks_write" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let done = "; owned.release()"
+        assert_uses([
+            LentUse { name: "push", refused: "let name = p.name(); p.push(corner); let _ = read(name)$done", accepted: "let name = p.name(); let _ = read(name); p.push(corner)$done" },
+            LentUse { name: "slice", refused: "let part = p.points()[1..]; p.push(corner); let _ = part.len()$done", accepted: "let part = p.points()[1..]; let _ = part.len(); p.push(corner)$done" },
+            LentUse { name: "own argument", refused: "p.extend(p.points())$done", accepted: "p.extend(q.points())$done", says: "call_aliases" },
+            LentUse { name: "own text", refused: "show(mut p, p.name())$done", accepted: "show(mut p, q.name())$done" },
+            LentUse { name: "loop", refused: "let name: view str = \"\"; for _ in 0..2 { p.push(corner); let _ = read(name); name = p.name() }$done", accepted: "for _ in 0..2 { p.push(corner); let name = p.name(); let _ = read(name) }$done" },
+            LentUse { name: "loop over the slice", refused: "for x in p.points() { p.push(x) }$done", accepted: "for x in p.points() { q.push(x) }$done" },
+            LentUse { name: "either owner", refused: "let name = if p.len() > 1 { p.name() } else { q.name() }; q.push(corner); let _ = read(name)$done", accepted: "let name = if p.len() > 1 { p.name() } else { q.name() }; let _ = read(name); q.push(corner)$done" },
+            LentUse { name: "slice of a slice", refused: "if geom.rest(p.points()[1..]) is .Some(rest) { p.push(corner); let _ = rest.len() }$done", accepted: "if geom.rest(p.points()[1..]) is .Some(rest) { let _ = rest.len(); p.push(corner) }$done" },
+            LentUse { name: "success value", refused: "let name = p.checked_name() ?? \"none\"; p.push(corner); let _ = read(name)$done", accepted: "let name = p.checked_name() ?? \"none\"; let _ = read(name); p.push(corner)$done" },
+            LentUse { name: "swap", refused: "let name = p.name(); std.mem.swap(mut p, mut q); let _ = read(name)$done", accepted: "let name = p.name(); let _ = read(name); std.mem.swap(mut p, mut q)$done" },
+            LentUse { name: "task", refused: "let name = p.name(); scope { let t = fork { read(name) }; p.push(corner); let _ = t.join() }$done", accepted: "let name = p.name(); scope { let t = fork { read(name) }; let _ = t.join() }; p.push(corner)$done" },
+            LentUse { name: "text of Blood", refused: "let text = \"tiny\"; let tail = geom.after(text, 1); text.push(\"x\"); let _ = read(tail)$done", accepted: "let text = \"tiny\"; let tail = geom.after(text, 1); let _ = read(tail); text.push(\"x\")$done" },
+            LentUse { name: "list of Blood", refused: "let list = [corner, corner]; let rest = geom.rest(list); list[1] = corner; let _ = rest is .Some$done", accepted: "let list = [corner, corner]; let rest = geom.rest(list); let _ = rest is .Some; list[1] = corner$done" },
+            // Rust had the slice as `&mut`, so Blood may not even read it past the view.
+            LentUse { name: "slice that was `&mut`", refused: "let list = [1i32, 2]; let same = geom.zeroed(mut list); let _ = list[1]; let _ = same[0]$done", accepted: "let list = [1i32, 2]; let same = geom.zeroed(mut list); let _ = same[0]; let _ = list[1]$done" },
+            LentUse { name: "through the view", refused: "let points = p.points(); points[0] = corner$done", accepted: "let points = p.points(); let _ = points[0]$done", says: "cannot_mutate_immutable_borrow" },
+        ])?
+    }
+}
+
+/// `body` in a function with the head `head`.
+priv fn escape(head: str, body: str) -> str { "namespace geomapp\npub struct Keep { pub text: view str }\npub fn extra($head needs { geom.Rust } { $body }\n" }
+
+test "view_cannot_escape" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = lending_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        for (head, body) in [
+            ("p: geom.Polygon) -> view str from { p }", "p.name()"),
+            ("p: geom.Polygon) -> std.Option<[geom.Point]> from { p }", "geom.rest(p.points())"),
+            ("text: str) -> view str from { text }", "geom.after(text, 1)"),
+            ("mut list: std.Vec<i32>) -> [i32] from { list }", "geom.zeroed(mut list)"),
+            ("move p: geom.Polygon) -> str", "let name = p.name().to_owned(); p.release(); name"),
+        ] {
+            let said = c.check_with(escape(head, body))?
+            std.r#test.assert_msg(said == "ok: check\n", "$head: $said")
+        }
+        for (head, body) in [
+            ("move p: geom.Polygon) -> view str", "let name = p.name(); p.release(); name"),
+            ("p: geom.Polygon, q: geom.Polygon) -> view str from { q }", "p.name()"),
+            ("move p: geom.Polygon) -> std.Option<view str>", "defer { geom.Polygon.release(move p) }; p.label()"),
+            ("move p: geom.Polygon) -> Keep", "let keep = Keep { text: p.name() }; p.release(); keep"),
+            ("move p: geom.Polygon, mut into: std.Vec<view str>)", "into.push(p.name()); p.release()"),
+            ("move p: geom.Polygon) -> std.Option<[geom.Point]>", "let rest = geom.rest(p.points()); p.release(); rest"),
+            (") -> view str", "let text = \"tiny\"; geom.after(text, 1)"),
+            ("move text: str) -> view str", "geom.after(text, 1)"),
+            (") -> [i32]", "let list = [1i32, 2]; geom.zeroed(mut list)"),
+        ] {
+            let said = c.check_with(escape(head, body))?
+            std.r#test.assert_msg(said.contains("rejected view_escapes"), "$head: $said")
+        }
+    }
+}
+
+test "lend_refused_in_user_code" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = lending_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let repo = c.on_disk.repo.clone()
+        let lend = "priv fn forge(owner: u64, address: u64, length: u64) -> [u8] from { owner } = @intrinsic(\"rust_lend\")\n"
+        // Neither a namespace nor a path makes a file the source of a Rust library.
+        for (path, home) in [
+            ("src/extra.blood", "geomapp"), ("src/geom.bview.blood", "geomapp"), ("src/rust-out/view.bview.json.blood", "geomapp"),
+            ("src/std/extra.blood", "std.extra"), ("src/compiler/extra.blood", "blood.rustimport"),
+        ] {
+            blood.drive.b2b_put(repo, path, "namespace $home\n$lend")
+            let said = c.check()?
+            std.r#test.assert_msg(said.contains("@intrinsic(\"rust_lend\") is written only in the source that the compiler renders"), "$path: $said")
+            std.sys.Fs.remove("$repo/$path")?
+        }
+        blood.drive.b2b_put(repo, "src/extra.blood", "namespace geom\n$lend")
+        assert c.check()?.contains("overlaps namespace")
+        std.sys.Fs.remove("$repo/src/extra.blood")?
+        blood.drive.b2b_put(repo, "rust-out/extra.blood", "namespace geom\n$lend")
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+        assert c.check()?.contains("rust-out/extra.blood: is in the directory of a Rust library")
+        std.sys.Fs.remove("$repo/rust-out/extra.blood")?
+        // No manifest can ask for the trust of an import, and none lets a package call what the import keeps.
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", trust: .RustImport, ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+        assert c.check()?.contains("RustImport")
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+        assert c.check_with("namespace geomapp\npub fn extra(p: geom.Polygon) -> u64 { geom.lend_str(p, 1, 2).len() }\n")?.contains("rejected unbound_name")
+        assert c.check()? == "ok: check\n"
+    }
+}

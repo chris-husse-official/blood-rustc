@@ -5,18 +5,21 @@ namespace blood
 /// What a package may do. `User` is every app, library and dependency, the fail-closed default and
 /// the zero byte on disk; `Compiler` is the compiler's own packages; `Std` is the standard library.
 /// The platform homes (`Std` and `Compiler`) alone write `@intrinsic`, name `std.rt.*` and write C
-/// with no manifest grant (`blood.resolve.in_std_realm_trusted`).
+/// with no manifest grant (`blood.resolve.in_std_realm_trusted`). `RustImport` is the package of a Rust
+/// library, whose one source the compiler renders itself: a `User` in all but one thing, the
+/// `@intrinsic("rust_lend")` that only it may write. The loader alone gives it out, never a manifest.
 @derive(Eq, std.Hash, Copy)
-pub enum PackageTrust { User, Compiler, Std }
+pub enum PackageTrust { User, Compiler, Std, RustImport }
 
-/// `t`'s one disk byte (`Binding.realm`, `DROW_REALM`): `0` `User`, `1` `Compiler`, `2` `Std`.
+/// `t`'s one disk byte (`Binding.realm`, `DROW_REALM`): `0` `User`, `1` `Compiler`, `2` `Std`, `4` `RustImport`.
+/// Ingest's workers take `3` for a load without a package table.
 pub fn realm_byte(t: PackageTrust) -> u8 {
-    match t { PackageTrust.User => 0u8, PackageTrust.Compiler => 1u8, PackageTrust.Std => 2u8 }
+    match t { PackageTrust.User => 0u8, PackageTrust.Compiler => 1u8, PackageTrust.Std => 2u8, .RustImport => 4 }
 }
 
 /// The trust `realm_byte` wrote; any other byte is refused.
 priv fn realm_from_byte(b: u8) -> PackageTrust fails { std.Malformed } {
-    if b == 0u8 { PackageTrust.User } else if b == 1u8 { PackageTrust.Compiler } else if b == 2u8 { PackageTrust.Std } else { fail std.Malformed { at: 0 } }
+    if b == 0u8 { PackageTrust.User } else if b == 1u8 { PackageTrust.Compiler } else if b == 2u8 { PackageTrust.Std } else if b == 4 { .RustImport } else { fail std.Malformed { at: 0 } }
 }
 
 impl bind.Pack for PackageTrust {
@@ -147,7 +150,7 @@ pub fn PkgMeta.is_vouched_compiler(m: PkgMeta) -> bool {
 /// excluded to generalize the existing `compiler` exclusion consistently across the compiler tree.
 pub fn PkgMeta.is_ffi_dep_eligible(m: PkgMeta) -> bool {
     m.allow_ffi
-        && m.trust is PackageTrust.User
+        && !is_platform(m.trust)
         && path_is_clean_rel(m.root)
         && m.root != "std"
         && !is_compiler_root(m.root)
@@ -155,4 +158,4 @@ pub fn PkgMeta.is_ffi_dep_eligible(m: PkgMeta) -> bool {
 }
 
 /// `Std` or `Compiler`: a package the workspace root vouches for.
-pub fn is_platform(t: PackageTrust) -> bool { !(t is PackageTrust.User) }
+pub fn is_platform(t: PackageTrust) -> bool { t is .Std | .Compiler }

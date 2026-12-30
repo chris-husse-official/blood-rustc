@@ -1644,6 +1644,19 @@ priv fn bir_is_plain_bytes_at(types: Vec<BirTypeNode>, ty: u32) -> bool {
 @inline
 pub fn bir_is_plain_bytes(m: BirModule, ty: u32) -> bool { bir_is_plain_bytes_at(m.types, ty) }
 
+/// The element that `RtSliceFromParts` lends as a value of type `ty`: a slice's own, or the `u8` a `view str`
+/// is made of, which `BirOp.RtSliceFromParts` needs in `types`.
+pub fn bir_lent_elem(types: Vec<BirTypeNode>, ty: u32) -> Option<u32> {
+    if ty.to_u64() >= types.len() { return .None }
+    match types[ty.to_u64()] {
+        .Slice { elem } => .Some(elem)
+        .View { elem } if elem.to_u64() < types.len() && types[elem.to_u64()] is .Str => for i in 0..types.len() {
+            if types[i] is .Scalar { scalar: .U8 } { break .Some(i.to_u32()) }
+        } else { .None }
+        _ => .None
+    }
+}
+
 /// Whether `a` and `b` name the same scalar kind.
 pub fn scalar_is(a: BirScalar, b: BirScalar) -> bool {
     scalar_tag(a) == scalar_tag(b)

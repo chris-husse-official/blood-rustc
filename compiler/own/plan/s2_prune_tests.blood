@@ -817,6 +817,7 @@ test "own plan s2_prune: s2_xfer_intrinsic propagates loans for lending/copying 
         blood.intrinsics.IntrinsicId.BufSliceMut,
         blood.intrinsics.IntrinsicId.SliceSplitAtMut,
         blood.intrinsics.IntrinsicId.RtSliceFromParts,
+        blood.intrinsics.IntrinsicId.RustLend,
         blood.intrinsics.IntrinsicId.BufStrView,
     ]
     for row in borrow_site_rows {

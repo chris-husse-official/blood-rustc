@@ -119,7 +119,7 @@ priv fn pkg_add_rust_crates(mut disk: Disk, root: str, found: Vec<PkgFound>, mut
         if program.pkgs[i].allow_ffi { pkg_id_insert_sorted(mut program.pkgs[i].allow_ffi_deps, id) }
         program.dependencies.push((program.pkgs[i].id, id))
         program.pkgs.push(blood.PkgMeta {
-            id, trust: .User, allow_ffi: program.pkgs[i].allow_ffi, is_external: true, caps, root: dir.clone(), entry: "", name: name.clone()
+            id, trust: .RustImport, allow_ffi: program.pkgs[i].allow_ffi, is_external: true, caps, root: dir.clone(), entry: "", name: name.clone()
         })
         for file in program.files {
             if blood.pkg_root_holds(dir, file.path) && blood.ingest.pkg_id_of_path(program.pkgs, file.path) == id {

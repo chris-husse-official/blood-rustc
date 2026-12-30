@@ -86,7 +86,7 @@ priv fn intr_family(row: blood.intrinsics.IntrinsicId) -> IntrFamily {
         | blood.intrinsics.IntrinsicId.RtSliceFromParts | blood.intrinsics.IntrinsicId.RtJobParts
         | blood.intrinsics.IntrinsicId.RtBufFromParts
         | blood.intrinsics.IntrinsicId.RtSlicePtr | blood.intrinsics.IntrinsicId.RtSliceMutAt | blood.intrinsics.IntrinsicId.RtBindBorrow
-        | .VolatileLoadAt | .VolatileStoreAt
+        | .VolatileLoadAt | .VolatileStoreAt | .RustLend
         | .ForkOpen | .ForkSeal | .ForkReadToken | .ForkPublish | .ForkDropBox => .Rt
         blood.intrinsics.IntrinsicId.AtomicAddr | blood.intrinsics.IntrinsicId.AtomicCompareExchange
         | blood.intrinsics.IntrinsicId.AtomicCompareExchangeAt
@@ -746,9 +746,9 @@ priv fn write_rt_intrinsic(ctx: IntrinsicCtx, row: blood.intrinsics.IntrinsicId,
     let origin = ctx.origin
     let dt = ctx.regs[dst.to_u64()]
     let one: compiler.BirOp = match row {
-        blood.intrinsics.IntrinsicId.RtSliceFromParts => {
-            let compiler.BirTypeNode.Slice { elem } = ctx.env.module.types[dt.to_u64()] else { fail WriteGap.Shape }
-            if !compiler.bir_is_plain_bytes(ctx.env.module, elem) { fail WriteGap.Shape }
+        blood.intrinsics.IntrinsicId.RtSliceFromParts | .RustLend => {
+            let elem = compiler.bir_lent_elem(ctx.env.module.types, dt) ?? fail WriteGap.Shape
+            if row is .RtSliceFromParts && !compiler.bir_is_plain_bytes(ctx.env.module, elem) { fail WriteGap.Shape }
             let data = write_arg(ctx.args[1])?; let len = write_arg(ctx.args[2])?
             if write_staged_buf_arg(ctx.env, ctx.g, ctx.oi, ctx.args[0])? is Option.Some((temp, place)) {
                 write_staged_buf_read(ctx.env, ctx.g, ctx.plan, ctx.oi, temp, compiler.BirOp.RtSliceFromParts { dst, elem_ty: elem, place, data, len }, origin, mut out)?; return

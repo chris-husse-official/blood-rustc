@@ -3,8 +3,8 @@
 namespace blood.rustimport
 
 /// A package that links the C stand-in for `geom`, a standard library for it, and its cache.
-priv struct ImportCheckout {
-    priv on_disk: TestCheckout
+struct ImportCheckout {
+    on_disk: TestCheckout
     priv lib: blood.drive.QueryStd
     priv id: blood.emit.BinaryIdentity
     priv members: str
@@ -21,15 +21,19 @@ WRAPPER(text_byte)(uint64_t *out, const uint8_t *text, uint64_t len, uint64_t at
 }
 """
 
-priv fn import_view() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    std.sys.Fs.read_text(FIXTURE_VIEW)?.replace("\"functions\": [\n", "\"functions\": [$TEXT_BYTE_VIEW")
-}
-
 /// The fixture's checkout, whose package `geomapp` holds `app` and finds a standard library.
 priv fn import_checkout(app: str) -> ImportCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
 } {
-    let on_disk = rust_fixture_checkout(import_view()?, "${std.sys.Fs.read_text(FIXTURE_C)?}$TEXT_BYTE_C")?
+    import_checkout_with(app, TEXT_BYTE_VIEW, TEXT_BYTE_C)?
+}
+
+/// The same, with `functions` in front of those of the view and their wrappers in `c_source`.
+fn import_checkout_with(app: str, functions: str, c_source: str) -> ImportCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
+} {
+    let view = std.sys.Fs.read_text(FIXTURE_VIEW)?.replace("\"functions\": [\n", "\"functions\": [$functions")
+    let on_disk = rust_fixture_checkout(view, "${std.sys.Fs.read_text(FIXTURE_C)?}$c_source")?
     let (lib, id, mounted) = blood.drive.drive_stage_std(on_disk.repo)?
     let members = if mounted { "\".\"" } else { "\".\", \"std\"" }
     blood.drive.b2b_put(on_disk.repo, "workspace.blood", "Workspace { members: [$members] }\n")
@@ -222,16 +226,21 @@ test "unsafe_uses_refused" {
     }
 }
 
+/// A function that lends an object, which the crate `geom` does not have.
+priv const COUNTER_VIEW: str = """
+{"owner": "Polygon", "name": "counter", "symbol": "__blood_geom__Polygon__counter", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "DropCounter"}}, "error": null, "borrows": 0},
+"""
+
 test "diagnostic_names_view" {
     if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let quiet = blood.drive.lc_quiet()
         defer { blood.drive.lc_restore(quiet) }
-        let c = import_checkout(SMALL_APP)?
+        let c = import_checkout_with(SMALL_APP, COUNTER_VIEW, "")?
         defer { std.os.remove_all(c.on_disk.dir) ?? () }
         // What the crate has and Blood does not says why, whichever side left it out.
-        let borrowed = c.check_with(using("let _ = p.name()"))?
-        std.r#test.assert_msg(borrowed.contains("`geom::Polygon::name` is not imported: ") && borrowed.contains("src/extra.blood:2:"), borrowed)
+        let borrowed = c.check_with(using("let _ = p.counter()"))?
+        std.r#test.assert_msg(borrowed.contains("`geom::Polygon::counter` is not imported: returns a reference to a `DropCounter`") && borrowed.contains("src/extra.blood:2:"), borrowed)
         let marked = c.check_with(using("let _ = p.debug_dump()"))?
         std.r#test.assert_msg(marked.contains("`geom::Polygon::debug_dump` is not imported: marked `blood::skip`"), marked)
         let mistyped = c.check_with(using("let _ = p.lenn()"))?

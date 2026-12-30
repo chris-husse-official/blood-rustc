@@ -402,6 +402,35 @@ priv fn sn_with_simd_width(d: blood.Def, width: u32) -> blood.Def {
     out
 }
 
+test "rust_lend lends a text or a slice, and nothing else" {
+    let word = blood.TyNode.Int { signed: false, bits: 64 }
+    let named = blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }
+    let point = fx_sig([word.clone()], blood.SigNode.Struct { origin: blood.NominalOrigin { a: 71, b: 1 }, fields: [sn_up_field("x", 0)], ownership: blood.DeclOwnership.Affine })
+    let deps = blood.Sigs { slot: [0u32], defs: [fx_hash(71)], sigs: [point], edges: [[]] }
+    let at: blood.TyId = blood.Ordinal.of(1)
+    let cases: Vec<(blood.TyNode, blood.TyNode, bool)> = [
+        (blood.TyNode.View { elem: at }, blood.TyNode.Str, true),
+        (blood.TyNode.Slice { elem: at }, word.clone(), true),
+        (blood.TyNode.Slice { elem: at }, blood.TyNode.Float { bits: 32 }, true),
+        (blood.TyNode.Slice { elem: at }, blood.TyNode.Bool, true),
+        (blood.TyNode.Slice { elem: at }, named.clone(), true),
+        // An owned text would free what Rust owns, and a `mut` would write to it.
+        (blood.TyNode.Str, word.clone(), false),
+        (blood.TyNode.Mut { elem: at }, blood.TyNode.Str, false),
+        (blood.TyNode.Buf { elem: at }, word.clone(), false),
+        (blood.TyNode.View { elem: at }, named.clone(), false),
+        (blood.TyNode.View { elem: at }, word.clone(), false),
+        (blood.TyNode.Slice { elem: at }, blood.TyNode.Str, false),
+        (blood.TyNode.Slice { elem: at }, blood.TyNode.Param { index: 0 }, false),
+        (blood.TyNode.Slice { elem: blood.Ordinal.of(99) }, word.clone(), false),
+    ]
+    for (lent, of, want) in cases {
+        let elem: Option<blood.TyId> = Option.None
+        let lanes: Option<u32> = Option.None
+        assert sn_want_holds(.RustLent, deps, blood.Types { nodes: [lent.clone(), of.clone()] }, blood.Ordinal.of(0), mut elem, mut lanes) == want
+    }
+}
+
 test "rt_slice_from_parts accepts concrete plain-bytes slices and rejects generic [T], bool, str and structs" {
     let w = cc_resolve("namespace std.test_probe;\nstruct ReadView { addr: u64, bytes: u64 }\nfn ok_u8(m: ReadView, p: u64, n: u64) -> [u8] = @intrinsic(\"rt_slice_from_parts\")\nfn ok_u32(m: ReadView, p: u64, n: u64) -> [u32] = @intrinsic(\"rt_slice_from_parts\")\nfn ok_u64(m: ReadView, p: u64, n: u64) -> [u64] = @intrinsic(\"rt_slice_from_parts\")\nfn ok_f32(m: ReadView, p: u64, n: u64) -> [f32] = @intrinsic(\"rt_slice_from_parts\")\nfn ok_simd_u8(m: ReadView, p: u64, n: u64) -> [simd<u8, 16>] = @intrinsic(\"rt_slice_from_parts\")\nfn ok_simd_f32(m: ReadView, p: u64, n: u64) -> [simd<f32, 4>] = @intrinsic(\"rt_slice_from_parts\")\nfn ok_arr(m: ReadView, p: u64, n: u64) -> [[u32; 4]] = @intrinsic(\"rt_slice_from_parts\")\nfn ok_arr_simd(m: ReadView, p: u64, n: u64) -> [[simd<u64, 2>; 3]] = @intrinsic(\"rt_slice_from_parts\")\nfn bad_generic<T>(m: ReadView, p: u64, n: u64) -> [T] = @intrinsic(\"rt_slice_from_parts\")\nfn bad_generic_arr<T>(m: ReadView, p: u64, n: u64) -> [[T; 4]] = @intrinsic(\"rt_slice_from_parts\")\nfn bad_bool(m: ReadView, p: u64, n: u64) -> [bool] = @intrinsic(\"rt_slice_from_parts\")\nfn bad_str(m: ReadView, p: u64, n: u64) -> [str] = @intrinsic(\"rt_slice_from_parts\")\nfn bad_simd_bool(m: ReadView, p: u64, n: u64) -> [simd<bool, 4>] = @intrinsic(\"rt_slice_from_parts\")\nfn bad_arr_simd_bool(m: ReadView, p: u64, n: u64) -> [[simd<bool, 4>; 2]] = @intrinsic(\"rt_slice_from_parts\")\nfn bad_struct(m: ReadView, p: u64, n: u64) -> [ReadView] = @intrinsic(\"rt_slice_from_parts\")\n")?
     for i in 1..9 {

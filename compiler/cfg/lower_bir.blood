@@ -21,6 +21,7 @@ pub fn lower_bir(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, compiler.
     lower_assert_checks(mut g, mut env)?
     lower_local_declarations(source, g, mut env)?
     lower_const_refs(sigs, g, mut env)
+    lower_lent_text(g, mut env)
     tails
 }
 
@@ -118,7 +119,7 @@ priv fn staged_intrinsic_kind(row: blood.intrinsics.IntrinsicId) -> Option<Stage
         | blood.intrinsics.IntrinsicId.SliceLen
         | blood.intrinsics.IntrinsicId.BufDropFrom | .BufDropFromDiscard => Option.Some(StagedIntrinsic.NoBorrow)
         blood.intrinsics.IntrinsicId.BufSlice
-        | blood.intrinsics.IntrinsicId.RtSliceFromParts
+        | blood.intrinsics.IntrinsicId.RtSliceFromParts | .RustLend
         | blood.intrinsics.IntrinsicId.RtBindBorrow
         | blood.intrinsics.IntrinsicId.SliceSplitAtMut => Option.Some(StagedIntrinsic.AlwaysBorrows)
         blood.intrinsics.IntrinsicId.BufStrView => Option.Some(StagedIntrinsic.StrView)
@@ -261,6 +262,12 @@ priv fn lower_const_refs(sigs: blood.Sigs, g: Cfg, mut env: WriteEnv) {
             }
         }
     }
+}
+
+/// A function that lends a text from Rust names the bytes of it, which none of its types may do.
+priv fn lower_lent_text(g: Cfg, mut env: WriteEnv) {
+    let bytes = compiler.BirTypeNode.Scalar { scalar: .U8 }
+    if g.ops.rows.any({ op => op is .Intrinsic { row: .RustLend, .. } }) && !env.module.types.contains(bytes) { env.module.types.push(bytes) }
 }
 
 pub fn lower_switch_tags(g: Cfg, temps: TempPlan, mut env: WriteEnv) -> u32 fails { blood.Unsupported } {
