@@ -671,7 +671,9 @@ priv fn lp_hash_object_inputs(
         let h: blood.Hash = match nobj_cache.get_cloned(o) {
             .Some(ch) => ch
             .None => {
-                let .Some(dh) = lp_probe_native_obj(mut disk, o, pf.parsed_target.obj_format(), mut ist) else {
+                // A static library gets the limit it has when `-l` names it.
+                let max_bytes = if o.ends_with(".a") { STD_ARCHIVE_FILE_MAX_BYTES } else { EMIT_MAX_OBJ_BYTES }
+                let .Some(dh) = lp_probe_native_obj(mut disk, o, pf.parsed_target.obj_format(), mut ist, max_bytes) else {
                     return .None
                 }
                 nobj_cache.insert(o.clone(), dh)

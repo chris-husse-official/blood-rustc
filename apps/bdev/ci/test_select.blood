@@ -214,6 +214,7 @@ priv fn ci_select_is_covered(path: str, own_full_covered: bool) -> bool {
         || path == "compiler/emit/dev_x64_tests.blood"
         || path == "compiler/emit/dev_routes_tests.blood"
         || path == "compiler/drive/test_plan_k2_cohort_x64_tests.blood"
+        || path == "compiler/rustimport/fixture_x64_tests.blood"
         || path == "compiler/drive/skill_drift_tests.blood"
 }
 

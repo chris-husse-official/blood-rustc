@@ -301,6 +301,7 @@ priv fn pkg_link_validate_spec(mut disk: Disk, from: LinkSpec, root: str, dir: s
     for p in from.c_sources { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for p in from.include_dirs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for p in from.lib_dirs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
+    for p in from.native_objs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for x in from.c_flags { pkg_link_nested_flag(mut disk, dir, phys_root, phys_dir, x)? }
     for x in from.ld_flags {
         pkg_link_nested_flag(mut disk, dir, phys_root, phys_dir, x)?
@@ -347,6 +348,9 @@ priv fn pkg_link_add(mut disk: Disk, mut into: LinkSpec, from: LinkSpec, root: s
     }
     for p in from.lib_dirs {
         into.lib_dirs.push(pkg_link_path(phys_root, phys_dir, p))
+    }
+    for p in from.native_objs {
+        into.native_objs.push(pkg_link_path(phys_root, phys_dir, p))
     }
     for x in from.c_flags {
         let f = pkg_flag_at(phys_root, phys_dir, x)
@@ -680,10 +684,12 @@ pub fn pkg_ordinary_exports(
     ordinary
 }
 
-priv fn pkg_symbols_gate(mut disk: Disk, found: Vec<PkgFound>, clean: str, index: u64, vouched: bool, trust: blood.PackageTrust, cache: Option<(str, blood.Hash)>, callbacks: Option<Vec<str>>, purpose: LoadPurpose, collect: GateExportCollect = .Skip, package_cache: Option<str> = .None) -> (Vec<str>, Vec<str>) needs { std.os.Libc } fails { WorkspaceFault } {
+/// `wrappers` is the prefix of the C names that the package's Rust library defines, admitted beside
+/// `ffi.symbols`.
+priv fn pkg_symbols_gate(mut disk: Disk, found: Vec<PkgFound>, clean: str, index: u64, vouched: bool, trust: blood.PackageTrust, cache: Option<(str, blood.Hash)>, callbacks: Option<Vec<str>>, purpose: LoadPurpose, collect: GateExportCollect = .Skip, package_cache: Option<str> = .None, wrappers: Option<str> = .None) -> (Vec<str>, Vec<str>) needs { std.os.Libc } fails { WorkspaceFault } {
     let effective: LoadPurpose = if pkg_external_dir(found[index].dir) { .Ordinary } else { purpose }
     try {
-        pkg_symbols_gate_inner(mut disk, found, clean, index, vouched, trust, cache, callbacks, false, effective, .Checkout, collect, package_cache)?
+        pkg_symbols_gate_inner(mut disk, found, clean, index, vouched, trust, cache, callbacks, false, effective, .Checkout, collect, package_cache, wrappers)?
     } catch {
         PkgAuthFault { path, at, .. } => fail WorkspaceFault.Malformed { path, at }
         err => fail err
@@ -704,6 +710,7 @@ priv fn pkg_symbols_gate_inner(
     walk_root: PkgWalkRoot,
     collect: GateExportCollect = .Skip,
     package_cache: Option<str> = .None,
+    wrappers: Option<str> = .None,
 ) -> (Vec<str>, Vec<str>) needs { std.os.Libc } fails { WorkspaceFault, PkgAuthFault } {
     let f = found[index]
     if blood.is_platform(trust) && f.manifest.ffi is .None { return ([], []) }
@@ -737,7 +744,7 @@ priv fn pkg_symbols_gate_inner(
         }
         for name in names {
             let admitted: bool = f.manifest.ffi is .Some(ffi)
-                && (pkg_symbol_admitted(ffi.symbols, name) || (ffi.rust is .Some && name.starts_with(RUST_SYMBOL_PREFIX)))
+                && (pkg_symbol_admitted(ffi.symbols, name) || (wrappers is .Some(prefix) && name.starts_with(prefix)))
             if !admitted {
                 let at: str = if f.manifest.ffi is .Some(_) {
                     "ffi.symbols does not admit C symbol $name (named in ${mf.path})"
@@ -866,10 +873,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         for k in pkg_ffi_reachable_order(r.found, [home], r.grants, takes_tests, r.lock) {
             let f = r.found[k]
             if f.manifest.ffi is .Some(ffi) {
-                if ffi.rust is .Some(rust) {
-                    let _ = pkg_link_validate_spec(mut disk, rust.link(parsed_target), r.clean, f.dir, r.package_cache)?
-                    let _ = pkg_rust_view(mut disk, r.clean, f, parsed_target, r.cache)?
-                }
+                let _ = pkg_rust_view(mut disk, r.clean, f, parsed_target)?
                 let _ = pkg_link_validate_spec(mut disk, ffi.common, r.clean, f.dir, r.package_cache)?
                 if ffi.os_section(os) is .Some(section) {
                     let _ = pkg_link_validate_spec(mut disk, section, r.clean, f.dir, r.package_cache)?
@@ -887,6 +891,13 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
     let collect_mode: GateExportCollect = if has_native { .Collect } else { .Skip }
     for k in reached {
         let f = r.found[k]
+        if k != home && f.manifest.ffi is .Some(FfiSpec { rust: .Some(_), .. }) {
+            fail WorkspaceFault.Malformed {
+                path: pkg_manifest_name(f.dir),
+                at: "'${f.manifest.name}' is a dependency here, and only the package that is built may link a Rust library (Ffi.rust)",
+            }
+        }
+        let wrappers = pkg_rust_view(mut disk, r.clean, f, parsed_target)?.map({ move view => view.symbol_prefix })
         let is_local = !pkg_external_dir(f.dir)
         let want_purpose: LoadPurpose = if gate_tests && is_local { .Test } else { .Ordinary }
         let is_gated = match r.gated.get_cloned(k) {
@@ -900,7 +911,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         }
         if !is_gated {
             let trust = pkg_vouched_trust(pkg_src(f.dir, f.manifest.src), f.manifest.trust, r.vouched)
-            let exports = pkg_symbols_gate(mut disk, r.found, r.clean, k, r.vouched, trust, r.cache, .None, want_purpose, collect_mode, r.package_cache)?
+            let exports = pkg_symbols_gate(mut disk, r.found, r.clean, k, r.vouched, trust, r.cache, .None, want_purpose, collect_mode, r.package_cache, wrappers)?
             r.gated.insert(k, want_purpose)
             if has_native && f.manifest.ffi is .Some {
                 r.pkg_exports.insert(k, pkg_export_memo(move exports, want_purpose))
@@ -912,17 +923,8 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         if f.manifest.ffi is .Some(ffi) {
             out.ffi_packages.push(f.manifest.name.clone())
             pkg_link_add_archive(disk, mut out, ffi, parsed_target, r.clean, f.dir, f.manifest.name, mut r.package_cache, r.fetch)?
-            if ffi.rust is .Some(rust) {
-                if k != home {
-                    fail WorkspaceFault.Malformed {
-                        path: pkg_manifest_name(f.dir),
-                        at: "'${f.manifest.name}' is a dependency here, and only the package that is built may link a Rust library (Ffi.rust)",
-                    }
-                }
-                // Before `common`: the Rust library may need what the package links itself.
-                pkg_link_add(mut disk, mut out, rust.link(parsed_target), r.clean, f.dir, f.manifest.name, r.package_cache)?
-                let _ = pkg_rust_view(mut disk, r.clean, f, parsed_target, r.cache)?
-            }
+            // Before `common`: the Rust library may need what the package links itself.
+            if ffi.rust is .Some(rust) { pkg_link_add(mut disk, mut out, rust.link(parsed_target), r.clean, f.dir, f.manifest.name, r.package_cache)? }
             pkg_link_add(mut disk, mut out, ffi.common, r.clean, f.dir, f.manifest.name, r.package_cache)?
             if ffi.os_section(os) is .Some(section) {
                 pkg_link_add(mut disk, mut out, section, r.clean, f.dir, f.manifest.name, r.package_cache)?

@@ -26,6 +26,9 @@ pub struct LinkSpec {
     lib_dirs: Vec<str> = []
     frameworks: Vec<str> = []
     ld_flags: Vec<str> = []
+    /// Prebuilt objects and static libraries linked by their exact path, before every `-l`. Never
+    /// written in a `Link` block: `Ffi.rust` names its library here.
+    native_objs: Vec<str> = []
     units: Vec<NativeUnitGroup> = []
     /// Packages whose FFI symbols this link checked, including those with no C sources.
     ffi_packages: Vec<str> = []
@@ -103,7 +106,7 @@ pub fn pkg_ffi_counts(ffi: FfiSpec) -> (u64, u64) {
     pkg_ffi_add_counts(ffi.macos, mut srcs, mut libs)
     pkg_ffi_add_counts(ffi.linux, mut srcs, mut libs)
     pkg_ffi_add_counts(ffi.windows, mut srcs, mut libs)
-    if ffi.rust is .Some { let _ = libs.insert_str_view(RUST_LIB) }
+    if ffi.rust is .Some { let _ = libs.insert_str_view(RUST_LIB_FILE) }
     (srcs.len(), libs.len())
 }
 

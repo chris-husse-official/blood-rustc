@@ -1,0 +1,8 @@
+/// Spawns the resident x64 supervisor, so it requires a compiler built from this revision as the test
+/// runner, like `compiler/drive/test_plan_k2_cohort_x64_tests.blood`.
+namespace blood.rustimport
+
+test "only_the_checked_library_is_linked_x64" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_checked_library_linked("x64")? }
+}

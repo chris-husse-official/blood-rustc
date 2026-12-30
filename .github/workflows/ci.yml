@@ -312,7 +312,7 @@ jobs:
           # pkg/toml/ stays in OUT_COMPILER because compiler-build's smoke-real-pkg.sh executes
           # pkg/toml's tests (minimum count, Pure verdict caching, and VM engine).
           BOOTSTRAP_PKG_PREFIX_RE='^pkg/(binfmt|core|diff)/'
-          COMPILER_COVERED_OR_PROD_RE='^(compiler/eval/interp_test\.blood$|compiler/(query|store_v2|dev_arm64|dev_x64|asm)/|compiler/drive/query_v2_tests\.blood$|compiler/own/strict_tests\.blood$|std/core_tests\.blood$|compiler/emit/dev_(x64|routes)_tests\.blood$|compiler/drive/test_plan_k2_cohort_x64_tests\.blood$|compiler/drive/skill_drift_tests\.blood$)'
+          COMPILER_COVERED_OR_PROD_RE='^(compiler/eval/interp_test\.blood$|compiler/(query|store_v2|dev_arm64|dev_x64|asm)/|compiler/drive/query_v2_tests\.blood$|compiler/own/strict_tests\.blood$|std/core_tests\.blood$|compiler/emit/dev_(x64|routes)_tests\.blood$|compiler/drive/test_plan_k2_cohort_x64_tests\.blood$|compiler/rustimport/fixture_x64_tests\.blood$|compiler/drive/skill_drift_tests\.blood$)'
           while IFS= read -r -d '' f; do
             if [[ "$f" =~ $COMPILER_SCOPE_RE ]]; then
               if [ "$f" = "compiler/drive/guide_data.blood" ]; then
@@ -900,7 +900,8 @@ jobs:
           "$RUNNER_TEMP/blood-pr" --read-only-store test \
             compiler/dev_x64/ compiler/asm/ \
             compiler/emit/dev_x64_tests.blood compiler/emit/dev_routes_tests.blood \
-            compiler/drive/test_plan_k2_cohort_x64_tests.blood
+            compiler/drive/test_plan_k2_cohort_x64_tests.blood \
+            compiler/rustimport/fixture_x64_tests.blood
       # One differential smoke of this PR's x64 backend against its LLVM lane: the same batch, cold
       # and warm, compared row for row against a store loaded once at a fixed branch head.
       - name: New binary runs one x64 differential smoke

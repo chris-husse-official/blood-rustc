@@ -218,6 +218,7 @@ priv fn is_hash_callee_label(name: str) -> bool {
     if is_raw_blake3_name(name) { return true }
     match name {
         "blood.digest"
+        | "blood.file_digest"
         | "blood.digest_from_cv"
         | "blood.member_hash"
         | "blood.derived_def_hash"

@@ -111,6 +111,10 @@ pub fn Hash.from_hex(text: str) -> Hash fails { std.Malformed } {
 /// BLAKE3 in derive-key mode under `domain`, as a digest: the one keyed hash every stage calls.
 pub fn digest(domain: str, bytes: [u8]) -> Hash { hash_from_bytes(std.hash.blake3_derive_key(domain, bytes)) }
 
+/// Plain BLAKE3 of a file's `bytes`, for a digest that a tool outside the compiler recorded. It has no
+/// domain, so it is never a key: keys use [[digest]].
+pub fn file_digest(bytes: [u8]) -> Hash { hash_from_bytes(std.hash.blake3(bytes)) }
+
 /// Digest order is lexicographic on canonical bytes, not numeric on little-endian words.
 pub fn hash_before(a: Hash, b: Hash) -> bool {
     if a.a != b.a { a.a.swap_bytes() < b.a.swap_bytes() }

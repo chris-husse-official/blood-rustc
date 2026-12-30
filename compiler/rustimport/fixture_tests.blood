@@ -24,6 +24,10 @@ priv fn fixture_digest(path: str) -> str needs { std.sys.Fs } fails { std.sys.Io
     std.enc.hex_32(std.hash.blake3(std.sys.Fs.read(path)?.view_of()))
 }
 
+priv fn fixture_tool(argv: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    assert std.sys.Process.run_status(std.sys.argv_command(argv))?.status == .Code(0)
+}
+
 /// The package `geomapp` with `c_source` compiled into `rust-out/libblood_rust.a` and `view` beside it.
 /// Each source `view` lists gets a stand-in file, and every digest in `view` is replaced by the real one.
 pub fn rust_fixture_checkout(view_text: str, c_source: str) -> TestCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
@@ -35,9 +39,8 @@ pub fn rust_fixture_checkout(view_text: str, c_source: str) -> TestCheckout need
     blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
     blood.drive.b2b_put(dir, "geom.c", c_source)
     std.sys.Fs.make_dir_all(out)?
-    let compile: Vec<str> = [blood.drive_core.cc_program(), "-O1", "-fPIC", "-c", "$dir/geom.c", "-o", "$dir/geom.o"]
-    let archive: Vec<str> = ["ar", "rcs", "$out/libblood_rust.a", "$dir/geom.o"]
-    for argv in [compile, archive] { assert std.sys.Process.run_status(std.sys.argv_command(argv))?.status == .Code(0) }
+    fixture_tool([blood.drive_core.cc_program(), "-O1", "-fPIC", "-c", "$dir/geom.c", "-o", "$dir/geom.o"])?
+    fixture_tool(["ar", "rcs", "$out/libblood_rust.a", "$dir/geom.o"])?
     let recorded = std.json.decode<FixtureDigests>(view_text)?
     let text = view_text.replace(recorded.lib_digest, fixture_digest("$out/libblood_rust.a")?)
     for source in recorded.sources {
@@ -146,4 +149,87 @@ test "fixture_follows_contract" {
         std.os.eprint(blood.drive.k2_render(r, .Compact).text) ?? ()
         assert r.ok && r.passed == 3 && r.executed == 3 && r.refused == 0
     }
+}
+
+/// Calls one wrapper; `DECOY_C` answers it with another status.
+priv const MIDPOINT_APP: str = r#"namespace geomapp
+
+extern service Geom { fn midpoint(@ptr mut out: [u64], @ptr a: [u64], @ptr b: [u64]) -> u8 = "__blood_geom__midpoint" }
+
+fn want(ok: bool) { let q: u64 = 1 / (if ok { 1 } else { 0 }); let _ = q }
+
+test "the checked library answers" {
+    let out: [u64; 2] = [9; 2]
+    want(provide { Geom } { Geom.midpoint(mut out, [0, 0], [0, 0]) } == 0 && out[0] == 0)
+}
+"#
+
+priv const DECOY_C: str = "unsigned char __blood_geom__midpoint(void) { return 2; }\n"
+
+@derive(Copy)
+priv enum Decoy {
+    /// `libblood_rust.so` beside the library, which `-lblood_rust` prefers.
+    Shared
+    /// `libblood_rust.a` in the package's prebuilt archive, whose directory is searched first.
+    Archive
+}
+
+/// Whether `MIDPOINT_APP` passes on `backend` with `decoy` in place.
+priv fn decoy_run_passes(decoy: Decoy, backend: str) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
+    blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
+} {
+    let checkout = rust_fixture_checkout(std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)?
+    defer { std.os.remove_all(checkout.dir) ?? () }
+    let (dir, repo) = (checkout.dir.clone(), checkout.repo.clone())
+    blood.drive.b2b_put(repo, "src/app.blood", MIDPOINT_APP)
+    blood.drive.b2b_put(dir, "decoy.c", DECOY_C)
+    let cc = blood.drive_core.cc_program()
+    match decoy {
+        .Shared => fixture_tool([cc, "-shared", "-fPIC", "$dir/decoy.c", "-o", "$repo/rust-out/libblood_rust.so"])?
+        .Archive => {
+            let sha = "a".repeat(64)
+            let slot = "$dir/cache/native/$sha"
+            blood.drive_core.ensure_cache_dir("$dir/cache")?
+            blood.drive.b2b_put(slot, ".archive-sha256", sha)
+            std.sys.Fs.make_dir_all("$slot/lib")?
+            fixture_tool([cc, "-fPIC", "-c", "$dir/decoy.c", "-o", "$dir/decoy.o"])?
+            fixture_tool(["ar", "rcs", "$slot/lib/libblood_rust.a", "$dir/decoy.o"])?
+            blood.drive_core.host_setenv("BLOOD_PKG_CACHE", "$dir/cache")
+            blood.drive.b2b_put(repo, "package.blood", """
+Package {
+    name: "geomapp", src: "src"
+    ffi: Ffi {
+        rust: Rust { dir: "rust-out" }
+        archives: [Archive { target: "linux-x64", url: "https://example.invalid/decoy.tar.gz", sha256: "$sha" }]
+    }
+}
+""")
+        }
+    }
+    blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", backend)
+    // A direct run that cannot link the package fails instead of falling back to LLVM.
+    blood.drive_core.host_setenv("BLOOD_DEV_STRICT", if backend == "x64" { "1" } else { "0" })
+    let disk = blood.drive_core.system_disk()
+    let r = blood.drive.ffi_run(mut disk, "$dir/db", repo, blood.drive.TestRequest {})?
+    std.os.eprint(blood.drive.k2_render(r, .Compact).text) ?? ()
+    r.ok && r.passed == 1 && r.executed == 1 && r.refused == 0
+}
+
+/// `MIDPOINT_APP` passes on `backend` whichever other `libblood_rust` the linker could find.
+fn assert_checked_library_linked(backend: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
+    blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
+} {
+    let quiet = blood.drive.lc_quiet()
+    let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_PKG_CACHE"])
+    defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
+    let shared = decoy_run_passes(.Shared, backend)?
+    let archive = decoy_run_passes(.Archive, backend)?
+    assert (shared, archive) == (true, true)
+}
+
+test "only_the_checked_library_is_linked" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_checked_library_linked("llvm")? }
 }
