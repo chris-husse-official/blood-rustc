@@ -1,0 +1,149 @@
+/// The C stand-in for a Rust library: `fixture/geom.c` keeps the wrapper contract `cargo blood build`
+/// generates for the crate `geom`, and `fixture/view.bview.json` is the view of a real build of it.
+/// Other tests get a checkout that links it from [[rust_fixture_checkout]].
+namespace blood.rustimport
+
+pub const FIXTURE_VIEW: str = "compiler/rustimport/fixture/view.bview.json"
+pub const FIXTURE_C: str = "compiler/rustimport/fixture/geom.c"
+
+/// A package on disk whose `rust-out/` holds a library and its view, as `cargo blood build` leaves them.
+pub struct TestCheckout {
+    /// The temporary directory to remove when the test ends.
+    pub dir: str
+    /// The package's root, inside `dir`. The caller writes `src/`.
+    pub repo: str
+}
+
+@derive(std.Json)
+priv struct FixtureSource { priv path: str, priv digest: str }
+
+@derive(std.Json)
+priv struct FixtureDigests { priv lib_digest: str, priv sources: Vec<FixtureSource> }
+
+priv fn fixture_digest(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.enc.hex_32(std.hash.blake3(std.sys.Fs.read(path)?.view_of()))
+}
+
+/// The package `geomapp` with `c_source` compiled into `rust-out/libblood_rust.a` and `view` beside it.
+/// Each source `view` lists gets a stand-in file, and every digest in `view` is replaced by the real one.
+pub fn rust_fixture_checkout(view_text: str, c_source: str) -> TestCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad
+} {
+    let dir = std.os.temp_dir(blood.drive.sse_tmp(), "rust-fixture")?
+    let repo = "$dir/repo"
+    let out = "$repo/rust-out"
+    blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [\"__blood_geom__*\"], common: Link { libs: [\"blood_rust\"], lib_dirs: [\"rust-out\"] } } }\n")
+    blood.drive.b2b_put(dir, "geom.c", c_source)
+    std.sys.Fs.make_dir_all(out)?
+    let compile: Vec<str> = [blood.drive_core.cc_program(), "-O1", "-fPIC", "-c", "$dir/geom.c", "-o", "$dir/geom.o"]
+    let archive: Vec<str> = ["ar", "rcs", "$out/libblood_rust.a", "$dir/geom.o"]
+    for argv in [compile, archive] { assert std.sys.Process.run_status(std.sys.argv_command(argv))?.status == .Code(0) }
+    let recorded = std.json.decode<FixtureDigests>(view_text)?
+    let text = view_text.replace(recorded.lib_digest, fixture_digest("$out/libblood_rust.a")?)
+    for source in recorded.sources {
+        blood.drive.b2b_put(out, source.path, "stands in for ${source.path}\n")
+        text = text.replace(source.digest, fixture_digest("$out/${source.path}")?)
+    }
+    blood.drive.b2b_put(out, "view.bview.json", text)
+    TestCheckout { dir, repo }
+}
+
+/// Calls the wrappers through a plain `extern service`, every object in storage the caller owns.
+/// Uses no `std`, which a nested run would compile first: floats are spelled as their bits, and a
+/// name as a word holding its bytes.
+priv const CONTRACT_APP: str = r#"namespace geomapp
+
+extern service Geom {
+    fn midpoint(@ptr mut out: [u64], @ptr a: [u64], @ptr b: [u64]) -> u8 = "__blood_geom__midpoint"
+    fn counter_new(@ptr mut out: [u64], @ptr mut slot: [u64]) -> u8 = "__blood_geom__DropCounter__new"
+    fn counter_drops(@ptr mut out: [u64], @ptr counter: [u64]) -> u8 = "__blood_geom__DropCounter__drops"
+    fn counter_drop(@ptr mut counter: [u64]) -> u8 = "__blood_geom__DropCounter__drop"
+    fn polygon_new(@ptr mut out: [u64], @ptr mut slot: [u64], @ptr name: [u64], name_len: u64) -> u8 = "__blood_geom__Polygon__new"
+    fn count_drop(@ptr mut out: [u64], @ptr mut polygon: [u64], @ptr counter: [u64]) -> u8 = "__blood_geom__Polygon__count_drop"
+    fn push(@ptr mut out: [u64], @ptr mut polygon: [u64], @ptr p: [u64]) -> u8 = "__blood_geom__Polygon__push"
+    fn area(@ptr mut out: [u64], @ptr polygon: [u64]) -> u8 = "__blood_geom__Polygon__area"
+    fn point(@ptr mut out: [u64], @ptr polygon: [u64], i: u64) -> u8 = "__blood_geom__Polygon__point"
+    fn point_or_panic(@ptr mut out: [u64], @ptr polygon: [u64], i: u64) -> u8 = "__blood_geom__Polygon__point_or_panic"
+    fn touch(@ptr mut out: [u64], @ptr polygon: [u64]) -> u8 = "__blood_geom__Polygon__touch"
+    fn touches(@ptr mut out: [u64], @ptr polygon: [u64]) -> u8 = "__blood_geom__Polygon__touches"
+    fn polygon_drop(@ptr mut polygon: [u64]) -> u8 = "__blood_geom__Polygon__drop"
+}
+
+fn want(ok: bool) { let q: u64 = 1 / (if ok { 1 } else { 0 }); let _ = q }
+
+// The bits of the `f64`s used below.
+const ZERO: u64 = 0
+const ONE: u64 = 0x3ff0000000000000
+const ONE_AND_HALF: u64 = 0x3ff8000000000000
+const TWO: u64 = 0x4000000000000000
+const MINUS_TWO: u64 = 0xc000000000000000
+const THREE: u64 = 0x4008000000000000
+const FOUR: u64 = 0x4010000000000000
+const SIX: u64 = 0x4018000000000000
+
+test "plain values cross as words" {
+    provide { Geom } {
+        let out: [u64; 2] = [0; 2]
+        want(Geom.midpoint(mut out, [ONE, MINUS_TWO], [TWO, FOUR]) == 0)
+        want(out[0] == ONE_AND_HALF && out[1] == ONE)
+    }
+}
+
+test "status and words of a result" {
+    provide { Geom } {
+        let out: [u64; 4] = [9; 4]
+        let cell: [u64; 8] = [0; 8]
+        want(Geom.polygon_new(mut out, mut cell, [0], 0) == 1 && out[0] == 1)
+        want(cell[0] == 0)
+        want(Geom.polygon_new(mut out, mut cell, [0x697274], 3) == 0)
+        for x in [ZERO, FOUR] { want(Geom.push(mut out, mut cell, [x, ZERO]) == 0) }
+        want(Geom.area(mut out, cell) == 1 && out[0] == 0 && out[1] == 2)
+        want(Geom.push(mut out, mut cell, [FOUR, THREE]) == 0)
+        want(Geom.area(mut out, cell) == 0 && out[0] == SIX)
+        want(Geom.point(mut out, cell, 2) == 0 && out[0] == 1 && out[1] == FOUR && out[2] == THREE)
+        want(Geom.point(mut out, cell, 3) == 0 && out[0] == 0)
+        want(Geom.point_or_panic(mut out, cell, 3) == 2)
+        want(Geom.polygon_drop(mut cell) == 0)
+    }
+}
+
+test "objects live in the caller's storage and are dropped there" {
+    provide { Geom } {
+        let out: [u64; 2] = [0; 2]
+        let drops: [u64; 1] = [0]
+        want(Geom.counter_new(mut out, mut drops) == 0)
+        let counted: [u64; 8] = [0; 8]
+        let other: [u64; 8] = [0; 8]
+        want(Geom.polygon_new(mut out, mut counted, [0x61], 1) == 0)
+        want(Geom.polygon_new(mut out, mut other, [0x62], 1) == 0)
+        want(Geom.count_drop(mut out, mut counted, drops) == 0)
+        // A change through a shared borrow is still there after the owner moved.
+        want(Geom.touch(mut out, counted) == 0)
+        let moved = move counted
+        want(Geom.touch(mut out, moved) == 0)
+        want(Geom.touches(mut out, moved) == 0 && out[0] == 2)
+        want(Geom.touches(mut out, other) == 0 && out[0] == 0)
+        // Only the polygon that got the counter is counted, and once.
+        want(Geom.polygon_drop(mut other) == 0)
+        want(Geom.counter_drops(mut out, drops) == 0 && out[0] == 0)
+        want(Geom.polygon_drop(mut moved) == 0)
+        want(Geom.counter_drops(mut out, drops) == 0 && out[0] == 1)
+        want(Geom.counter_drop(mut drops) == 0)
+    }
+}
+"#
+
+test "fixture_follows_contract" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let checkout = rust_fixture_checkout(std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)?
+        defer { std.os.remove_all(checkout.dir) ?? () }
+        blood.drive.b2b_put(checkout.repo, "src/app.blood", CONTRACT_APP)
+        let disk = blood.drive_core.system_disk()
+        let r = blood.drive.ffi_run(mut disk, "${checkout.dir}/db", checkout.repo, blood.drive.TestRequest {})?
+        std.os.eprint(blood.drive.k2_render(r, .Compact).text) ?? ()
+        assert r.ok && r.passed == 3 && r.executed == 3 && r.refused == 0
+    }
+}

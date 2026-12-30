@@ -1,0 +1,40 @@
+{
+"schema_version": 1,
+"crate": "geom",
+"rustc": "rustc 1.95.0-nightly (f60a0f1bc 2026-02-02)",
+"target": "x86_64-unknown-linux-gnu",
+"lib_digest": "635a343cfb49ef71ccfe3768a0f0fd3ef90e1ab58e7650f8b63fa8e6438120f9",
+"sources": [
+{"path": "../rust/Cargo.lock", "digest": "4d2d1a7c1f604e1a4a6068758cf680033e8f1bd59d408793848b65da784bbf99"},
+{"path": "../rust/Cargo.toml", "digest": "7295c9bcec5d3d797de1d63a76812ad3f101dec60a1e80a27829646f4010ad59"},
+{"path": "../rust/geom/Cargo.toml", "digest": "757a3934b09f780990ee2fc4efb16c0b75decf2ed92c00f559dae1a66108aaca"},
+{"path": "../rust/geom/src/lib.rs", "digest": "61a150fe8ca5817d20d877b5eaf206c975779756fa070cb648d836aa27cc689c"}
+],
+"types": [
+{"name": "Point", "kind": "struct", "fields": [{"name": "x", "type": {"kind": "f64"}}, {"name": "y", "type": {"kind": "f64"}}]},
+{"name": "Winding", "kind": "enum", "variants": [{"name": "Clockwise", "fields": []}, {"name": "CounterClockwise", "fields": []}, {"name": "Degenerate", "fields": []}]},
+{"name": "GeomError", "kind": "enum", "variants": [{"name": "TooFewPoints", "fields": [{"name": "have", "type": {"kind": "u64"}}]}, {"name": "EmptyName", "fields": []}]},
+{"name": "DropCounter", "kind": "object", "size": 8, "drop": "__blood_geom__DropCounter__drop"},
+{"name": "Polygon", "kind": "object", "size": 64, "drop": "__blood_geom__Polygon__drop"}
+],
+"functions": [
+{"owner": "DropCounter", "name": "new", "symbol": "__blood_geom__DropCounter__new", "params": [], "result": {"kind": "named", "name": "DropCounter"}, "error": null, "borrows": null},
+{"owner": "DropCounter", "name": "drops", "symbol": "__blood_geom__DropCounter__drops", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "DropCounter"}}}], "result": {"kind": "u64"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "new", "symbol": "__blood_geom__Polygon__new", "params": [{"name": "name", "type": {"kind": "str"}}], "result": {"kind": "named", "name": "Polygon"}, "error": {"kind": "named", "name": "GeomError"}, "borrows": null},
+{"owner": "Polygon", "name": "count_drop", "symbol": "__blood_geom__Polygon__count_drop", "params": [{"name": "self", "type": {"kind": "ref", "mut": true, "to": {"kind": "named", "name": "Polygon"}}}, {"name": "counter", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "DropCounter"}}}], "result": {"kind": "unit"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "push", "symbol": "__blood_geom__Polygon__push", "params": [{"name": "self", "type": {"kind": "ref", "mut": true, "to": {"kind": "named", "name": "Polygon"}}}, {"name": "p", "type": {"kind": "named", "name": "Point"}}], "result": {"kind": "unit"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "extend", "symbol": "__blood_geom__Polygon__extend", "params": [{"name": "self", "type": {"kind": "ref", "mut": true, "to": {"kind": "named", "name": "Polygon"}}}, {"name": "ps", "type": {"kind": "slice", "mut": false, "of": {"kind": "named", "name": "Point"}}}], "result": {"kind": "unit"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "len", "symbol": "__blood_geom__Polygon__len", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "u64"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "area", "symbol": "__blood_geom__Polygon__area", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "f64"}, "error": {"kind": "named", "name": "GeomError"}, "borrows": null},
+{"owner": "Polygon", "name": "winding", "symbol": "__blood_geom__Polygon__winding", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "named", "name": "Winding"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "name", "symbol": "__blood_geom__Polygon__name", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "str"}, "error": null, "borrows": 0},
+{"owner": "Polygon", "name": "point", "symbol": "__blood_geom__Polygon__point", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}, {"name": "i", "type": {"kind": "u64"}}], "result": {"kind": "option", "of": {"kind": "named", "name": "Point"}}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "point_or_panic", "symbol": "__blood_geom__Polygon__point_or_panic", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}, {"name": "i", "type": {"kind": "u64"}}], "result": {"kind": "named", "name": "Point"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "touch", "symbol": "__blood_geom__Polygon__touch", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "unit"}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "touches", "symbol": "__blood_geom__Polygon__touches", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "u64"}, "error": null, "borrows": null},
+{"owner": null, "name": "midpoint", "symbol": "__blood_geom__midpoint", "params": [{"name": "a", "type": {"kind": "named", "name": "Point"}}, {"name": "b", "type": {"kind": "named", "name": "Point"}}], "result": {"kind": "named", "name": "Point"}, "error": null, "borrows": null}
+],
+"skipped": [
+{"item": "Polygon::debug_dump", "reason": "marked `blood::skip`"}
+]
+}

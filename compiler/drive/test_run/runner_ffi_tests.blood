@@ -14,7 +14,7 @@ priv const FFI_MIXED: str = "namespace ffiapp;\n\nextern service FfiAns {\n    f
 priv const FFI_SOURCE: str = "namespace ffiapp;\n\nextern service FfiAns {\n    fn ffi_answer() -> i32 = \"ffi_answer\";\n}\n\nfn want(ok: bool) { let q: u64 = 1 / (if ok { 1 } else { 0 }); let _ = q }\n\ntest \"the package's C answers 42\" {\n    let got: i32 = provide { FfiAns } { FfiAns.ffi_answer() }\n    want(got == 42)\n}\n"
 
 /// One K2 test run over the checkout at `root` backed by `db`.
-priv fn ffi_run(mut disk: blood.drive_core.Disk, db: str, root: str, req: TestRequest) -> K2Receipt needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+fn ffi_run(mut disk: blood.drive_core.Disk, db: str, root: str, req: TestRequest) -> K2Receipt needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal
 } {
     blood.dev_x64.enable_test_host_override()
