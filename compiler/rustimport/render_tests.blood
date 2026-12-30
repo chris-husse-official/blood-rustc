@@ -1,0 +1,341 @@
+/// The rendered source as text. It cannot run here: it needs `std`, which a nested test run does not have.
+namespace blood.rustimport
+
+/// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
+priv fn demo_view(types: str, functions: str) -> str {
+    "{\"schema_version\": 1, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+}
+
+/// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
+priv fn demo_fn(owner: str, name: str, params: str, returns: str) -> str {
+    let (quoted, scope) = if owner == "" { ("null", "") } else { ("\"$owner\"", "${owner}__") }
+    "{\"owner\": $quoted, \"name\": \"$name\", \"symbol\": \"__blood_demo__$scope$name\", \"params\": [$params], $returns}"
+}
+
+priv fn demo_named(name: str) -> str { "{\"kind\": \"named\", \"name\": \"$name\"}" }
+priv fn demo_ref(name: str, mutable: bool) -> str { "{\"kind\": \"ref\", \"mut\": $mutable, \"to\": ${demo_named(name)}}" }
+priv fn demo_param(name: str, type: str) -> str { "{\"name\": \"$name\", \"type\": $type}" }
+priv fn demo_returns(result: str) -> str { "\"result\": $result, \"error\": null, \"borrows\": null" }
+
+priv const U64: str = "{\"kind\": \"u64\"}"
+priv const UNIT: str = "{\"kind\": \"unit\"}"
+priv const TEXT: str = "{\"kind\": \"str\"}"
+/// An owned object and a `Copy` type with private fields.
+priv const OPAQUE: str = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 12, \"drop\": \"__blood_demo__Rope__drop\"}, {\"name\": \"Cut\", \"kind\": \"inline\", \"size\": 16}"
+
+priv fn geom() -> Rendered needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, RustImportFault } {
+    render(std.sys.Fs.read_text(FIXTURE_VIEW)?)?
+}
+
+/// The reason why `item` is left out of `r`, and `""` if it isn't.
+priv fn why_skipped(r: Rendered, item: str) -> str {
+    for s in r.skipped { if s.item == item { return s.why.clone() } }
+    ""
+}
+
+/// What `r` leaves out, in order.
+priv fn skipped_items(r: Rendered) -> str { std.text.join([s.item.clone() for s in r.skipped], ", ") }
+
+priv fn refusal(view_text: str) -> str {
+    try { render(view_text)?; "rendered" } catch {
+        RustImportFault.BadView { at } => "bad view: $at"
+        RustImportFault.Unsupported { item, why } => "$item: $why"
+    }
+}
+
+test "renders_storage_and_release" {
+    provide { std.sys.SystemFs } {
+        let source = geom()?.source
+        assert source.contains("""
+@repr(C)
+priv struct PolygonRaw { priv words: [u64; 8] }
+""")
+        assert source.contains("pub linear struct Polygon {\n    priv cell: std.Box<PolygonRaw>\n    priv pin: std.Pinned\n}")
+        assert source.contains("""
+pub fn Polygon.release(move this: Polygon) needs { Rust } {
+    let Polygon { cell, pin: _ } = move this
+    let status = Rust.Polygon__drop(mut cell.view_of_mut())
+    assert status == 0
+}
+""")
+        assert source.contains("priv struct DropCounterRaw { priv words: [u64; 1] }")
+        assert source.contains("""
+pub fn DropCounter.new() -> DropCounter needs { Rust } {
+    let out: [u64; 1] = [0; 1]
+    let slot = std.Box.new(DropCounterRaw { words: [0; 1] })
+    let status = Rust.DropCounter__new(mut out, mut slot.view_of_mut())
+    assert status == 0
+    DropCounter { cell: move slot, pin: std.Pinned {} }
+}
+""")
+    }
+}
+
+// The view does not say which types are `Send`, and an exported function can use the service on any thread.
+test "opaque_types_stay_on_their_thread" {
+    let source = render(demo_view(OPAQUE, ""))?.source
+    assert source.contains("pub linear struct Rope {\n    priv cell: std.Box<RopeRaw>\n    priv pin: std.Pinned\n}")
+    assert source.contains("pub struct Cut {\n    priv raw: CutRaw\n    priv pin: std.Pinned\n}")
+}
+
+test "storage_is_whole_words" {
+    for (size, words) in [(0u64, 1u64), (1u64, 1u64), (8u64, 1u64), (12u64, 2u64), (64u64, 8u64)] {
+        let types = "{\"name\": \"A\", \"kind\": \"object\", \"size\": $size, \"drop\": \"__blood_demo__A__drop\"}, {\"name\": \"B\", \"kind\": \"inline\", \"size\": $size}"
+        let source = render(demo_view(types, ""))?.source
+        assert source.contains("priv struct ARaw { priv words: [u64; $words] }")
+        assert source.contains("priv struct BRaw { priv words: [u64; $words] }")
+    }
+}
+
+test "renders_mut_as_write" {
+    provide { std.sys.SystemFs } {
+        let source = geom()?.source
+        for (method, params) in [("count_drop", "counter: DropCounter"), ("push", "p: Point"), ("extend", "ps: [Point]")] {
+            let head = "pub fn Polygon.$method(mut this: Polygon, $params) needs { Rust } {\n"
+            let body = source[source.find(head)?..]
+            assert body[..body.find("\n}\n")?].contains("Rust.Polygon__$method(mut out, mut this.cell.view_of_mut(), ")
+        }
+        for method in ["len", "touch", "touches", "winding", "area"] {
+            assert source.contains("Rust.Polygon__$method(mut out, this.cell.view_of())")
+        }
+        // The wrapper's own parameter says the same, so nothing can lend it read-only.
+        assert source.contains("priv fn Polygon__push(@ptr mut out: [u64], @ptr mut a0: [PolygonRaw], @ptr a1: [u64]) -> u8")
+        assert source.contains("priv fn Polygon__touch(@ptr mut out: [u64], @ptr a0: [PolygonRaw]) -> u8")
+    }
+    let source = render(demo_view(OPAQUE, demo_fn("Cut", "grow", demo_param("self", demo_ref("Cut", true)), demo_returns(UNIT))))?.source
+    assert source.contains("pub fn Cut.grow(mut this: Cut) needs { Rust } {")
+    assert source.contains("Rust.Cut__grow(mut out, mut this.raw)")
+    assert source.contains("priv fn Cut__grow(@ptr mut out: [u64], mut a0: CutRaw) -> u8")
+}
+
+test "renders_ops_priv" {
+    provide { std.sys.SystemFs } {
+        let source = geom()?.source
+        let service = source[source.find("pub extern service Rust {\n")?..]
+        let ops: u64 = 0
+        for line in service.lines() {
+            if !line.contains(" = \"__blood_") { continue }
+            assert line.starts_with("    priv fn ")
+            ops += 1
+        }
+        // 15 functions less `name`, and 2 drops.
+        assert ops == 16
+        assert source.split("extern service").len() == 2
+    }
+}
+
+test "renders_result_as_fails" {
+    provide { std.sys.SystemFs } {
+        assert geom()?.source.contains("""
+/// `geom::Polygon::area`
+pub fn Polygon.area(this: Polygon) -> f64 needs { Rust } fails { GeomError } {
+    let out: [u64; 2] = [0; 2]
+    let status = Rust.Polygon__area(mut out, this.cell.view_of())
+    assert status < 2
+    if status == 1 { fail decode_GeomError(out, 0) }
+    std.f64.from_bits(out[0])
+}
+""")
+    }
+}
+
+test "renders_plain_enum_option_and_empty" {
+    provide { std.sys.SystemFs } {
+        let source = geom()?.source
+        assert source.contains("""
+/// `geom::Point`
+@repr(C) @derive(Copy, Eq)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+}
+""")
+        assert source.contains("""
+@derive(Copy, Eq)
+pub enum GeomError {
+    TooFewPoints { have: u64 }
+    EmptyName
+}
+""")
+        assert source.contains("""
+priv fn decode_GeomError(words: [u64], at: u64) -> GeomError {
+    assert words[at] < 2
+    match words[at] {
+        0 => .TooFewPoints { have: words[at + 1] }
+        _ => .EmptyName
+    }
+}
+""")
+        assert source.contains("""
+pub fn Polygon.point(this: Polygon, i: u64) -> std.Option<Point> needs { Rust } {
+    let out: [u64; 3] = [0; 3]
+    let status = Rust.Polygon__point(mut out, this.cell.view_of(), i)
+    assert status == 0
+    if out[0] == 0 { .None } else { .Some(decode_Point(out, 1)) }
+}
+""")
+        assert source.contains("""
+pub fn Polygon.touch(this: Polygon) needs { Rust } {
+    let out: [u64; 1] = [0; 1]
+    let status = Rust.Polygon__touch(mut out, this.cell.view_of())
+    assert status == 0
+}
+""")
+    }
+}
+
+test "positional_fields" {
+    let field = "{\"name\": \"0\", \"type\": $U64}"
+    let types = "{\"name\": \"Id\", \"kind\": \"struct\", \"fields\": [$field]}, {\"name\": \"Key\", \"kind\": \"enum\", \"variants\": [{\"name\": \"One\", \"fields\": [$field]}]}"
+    let source = render(demo_view(types, ""))?.source
+    // A struct's fields need names; a variant's stay positional.
+    assert source.contains("pub struct Id {\n    pub f0: u64\n}")
+    assert source.contains("pub enum Key {\n    One(u64)\n}")
+}
+
+test "objects_by_value_leave_their_storage" {
+    let source = render(demo_view(OPAQUE, demo_fn("Rope", "join", "${demo_param("self", demo_named("Rope"))}, ${demo_param("by", demo_named("Cut"))}", demo_returns("{\"kind\": \"option\", \"of\": ${demo_named("Rope")}}"))))?.source
+    assert source.contains("""
+pub fn Rope.join(move this: Rope, by: Cut) -> std.Option<Rope> needs { Rust } {
+    let out: [u64; 1] = [0; 1]
+    let slot = std.Box.new(RopeRaw { words: [0; 2] })
+    let Rope { cell: this_cell, pin: _ } = move this
+    let status = Rust.Rope__join(mut out, mut slot.view_of_mut(), mut this_cell.view_of_mut(), by.raw)
+    assert status == 0
+    if out[0] == 0 { .None } else { .Some(Rope { cell: move slot, pin: std.Pinned {} }) }
+}
+""")
+}
+
+test "renders_lender" {
+    let cut = "\"result\": ${demo_named("Cut")}, \"error\": null, \"borrows\": 0"
+    let functions = "${demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), cut)}, ${demo_fn("Cut", "half", demo_param("self", demo_ref("Cut", false)), cut)}"
+    let r = render(demo_view(OPAQUE, functions))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+@derive(Copy)
+pub struct Cut {
+    priv raw: CutRaw
+    priv pin: std.Pinned
+    priv lender: view Rope
+}
+""")
+    assert r.source.contains("pub fn Rope.cut(this: Rope) -> Cut from { this } needs { Rust } {")
+    assert r.source.contains("    Cut { raw: slot, pin: std.Pinned {}, lender: this }\n")
+    // The part of a part is lent by the same owner.
+    assert r.source.contains("pub fn Cut.half(this: Cut) -> Cut from { this } needs { Rust } {")
+    assert r.source.contains("    Cut { raw: slot, pin: std.Pinned {}, lender: this.lender }\n")
+}
+
+test "borrows_without_a_lender_are_left_out" {
+    let borrowed = "\"result\": ${demo_named("Cut")}, \"error\": null, \"borrows\": 0"
+    let functions: Vec<str> = [
+        demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), borrowed),
+        // Lent by text, by a `&mut`, and by nothing.
+        demo_fn("Cut", "of", demo_param("text", TEXT), borrowed),
+        demo_fn("Rope", "cut_mut", demo_param("self", demo_ref("Rope", true)), borrowed),
+        demo_fn("Cut", "empty", "", demo_returns(demo_named("Cut"))),
+    ]
+    let r = render(demo_view(OPAQUE, std.text.join(functions, ", ")))?
+    assert skipped_items(r) == "Cut::of, Rope::cut_mut, Cut::empty"
+    assert why_skipped(r, "Cut::of") == "borrows from `text`, which is not an exposed object"
+    assert why_skipped(r, "Rope::cut_mut") == "borrows from `self`, which is `&mut`"
+    assert why_skipped(r, "Cut::empty") == "returns a `Cut` without saying which `Rope` it borrows from"
+    assert !r.source.contains("Cut__of") && !r.source.contains("cut_mut") && !r.source.contains("Cut__empty")
+}
+
+test "borrowed_text_and_slices_are_left_out" {
+    provide { std.sys.SystemFs } {
+        let r = geom()?
+        assert r.skipped.len() == 1
+        assert why_skipped(r, "Polygon::name") == "returns borrowed text (`&str`), which this Blood cannot lend yet"
+        assert !r.source.contains("Polygon__name")
+    }
+    let slice = "{\"kind\": \"slice\", \"mut\": false, \"of\": $U64}"
+    let tail = "\"result\": {\"kind\": \"option\", \"of\": $slice}, \"error\": null, \"borrows\": 0"
+    let r = render(demo_view("", demo_fn("", "tail", demo_param("xs", slice), tail)))?
+    assert why_skipped(r, "tail") == "returns a borrowed slice, which this Blood cannot lend yet"
+}
+
+test "refuses_opaque_errors" {
+    let fallible = demo_fn("Rope", "check", "", "\"result\": $UNIT, \"error\": ${demo_named("Rope")}, \"borrows\": null")
+    assert refusal(demo_view(OPAQUE, fallible)) == "Rope::check: fails with `Rope`, which is not plain data: a Blood failure cannot hold an object. Return an error whose fields are public and plain"
+    // A scalar is plain, but Blood's failures are structs and enums.
+    let r = render(demo_view("", demo_fn("", "check", "", "\"result\": $UNIT, \"error\": $U64, \"borrows\": null")))?
+    assert why_skipped(r, "check") == "fails with `u64`: a Blood failure is an exposed struct or enum"
+}
+
+test "rejects_bad_schema" {
+    let view = demo_view("", "")
+    assert refusal(view) == "rendered"
+    assert refusal(view.replace("\"schema_version\": 1", "\"schema_version\": 7")) == "bad view: schema_version 7, and this Blood reads 1"
+    assert refusal("{").starts_with("bad view: ")
+    assert refusal("$view x").starts_with("bad view: ")
+    assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
+    assert refusal(demo_view("{\"name\": \"A\", \"kind\": \"union\"}", "")).contains("`union`")
+    let tuple = demo_fn("", "pair", "", demo_returns("{\"kind\": \"tuple\"}"))
+    assert refusal(demo_view("", tuple)).contains("`tuple`")
+    let unknown = demo_fn("", "get", "", demo_returns(demo_named("Gone")))
+    assert refusal(demo_view("", unknown)) == "bad view: the type `Gone` is not among its types"
+    // A plain type that holds itself has no end.
+    let endless = "{\"name\": \"A\", \"kind\": \"struct\", \"fields\": [{\"name\": \"a\", \"type\": ${demo_named("A")}}]}"
+    assert refusal(demo_view(endless, "")) == "bad view: the plain type `A` holds itself"
+    // Nothing that is no name gets into the source.
+    let symbol = demo_fn("", "get", "", demo_returns(U64)).replace("__blood_demo__get", "x\\\" fn y")
+    assert refusal(demo_view("", symbol)).starts_with("bad view: ")
+}
+
+test "no_unsafe_in_output" {
+    provide { std.sys.SystemFs } {
+        let r = geom()?
+        assert !r.source.contains("Unsafe") && !r.source.contains("Ptr") && !r.source.contains("from_raw")
+        // Nothing is made from the raw bytes, whose padding Rust leaves undefined.
+        assert render(demo_view(OPAQUE, ""))?.source.contains("@repr(C) @derive(Copy)\npriv struct CutRaw ")
+        assert render(demo_view(OPAQUE, ""))?.source.contains("@derive(Copy)\npub struct Cut {")
+    }
+}
+
+test "names_stay_apart" {
+    let types = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Rope__drop\"}, {\"name\": \"RopeRaw\", \"kind\": \"struct\", \"fields\": [{\"name\": \"if\", \"type\": $U64}]}, {\"name\": \"u64\", \"kind\": \"inline\", \"size\": 8}, {\"name\": \"Rust\", \"kind\": \"inline\", \"size\": 8}, {\"name\": \"Never\", \"kind\": \"enum\", \"variants\": []}"
+    let rope = demo_param("self", demo_ref("Rope", false))
+    let functions: Vec<str> = [
+        demo_fn("Rope", "release", rope, demo_returns(UNIT)),
+        demo_fn("Rope", "clone", rope, demo_returns(UNIT)),
+        demo_fn("Rope", "move", "$rope, ${demo_param("this", U64)}, ${demo_param("out", U64)}, ${demo_param("std", U64)}, ${demo_param("match", U64)}, ${demo_param("_", U64)}", demo_returns(UNIT)),
+        demo_fn("", "RopeRaw", "", demo_returns(UNIT)),
+        demo_fn("", "loop", demo_param("größe", U64), demo_returns(U64)),
+        demo_fn("", "get", demo_param("x", demo_named("Rust")), demo_returns(U64)),
+        demo_fn("", "never", "", demo_returns(demo_named("Never"))),
+    ]
+    let r = render(demo_view(types, std.text.join(functions, ", ")))?
+    assert r.source.contains("priv struct RopeRaw_ { priv words: [u64; 1] }")
+    assert r.source.contains("priv cell: std.Box<RopeRaw_>")
+    assert r.source.contains("pub struct RopeRaw {\n    pub r#if: u64\n}")
+    assert r.source.contains("pub fn Rope.r#move(this_: Rope, this: u64, out: u64, std_: u64, r#match: u64, arg5: u64) needs { Rust } {\n    let out_: [u64; 1] = [0; 1]\n    let status = Rust.Rope__move(mut out_, this_.cell.view_of(), this, out, std_, r#match, arg5)")
+    assert r.source.contains("pub fn r#loop(arg0: u64) -> u64 needs { Rust } {")
+    assert r.source.split("fn Rope.release(").len() == 2
+    assert skipped_items(r) == "u64, Rust, Never, Rope::release, Rope::clone, RopeRaw, get, never"
+    assert why_skipped(r, "Rope::release") == "`release` is the name of Blood's own way to drop a `Rope`: expose it through a free function"
+    assert why_skipped(r, "Rope::clone") == "Blood keeps the name `clone` for itself: expose it through a free function with another name"
+    assert why_skipped(r, "RopeRaw") == "has the name of an exposed type"
+    assert why_skipped(r, "u64") == "Blood uses this name itself: expose the type under another one"
+    assert why_skipped(r, "get") == "uses `Rust`, which is left out"
+    assert why_skipped(r, "Never") == "is an enum without variants, which Blood does not have"
+}
+
+priv fn empty_view(name: str) -> str { demo_view("", "").replace("\"demo\"", "\"$name\"") }
+
+// Blood refuses a service without operations.
+test "no_service_without_functions" {
+    assert render(demo_view("", ""))?.source == "/// What the Rust crate `demo` exposes, rendered from its view.\nnamespace demo\n"
+}
+
+test "crate_names" {
+    assert render(empty_view("scope"))?.source.contains("\nnamespace r#scope\n")
+    assert refusal(empty_view("std")) == "std: a crate of this name cannot be a Blood namespace: it needs a lower-case name that Blood does not use itself"
+    assert render(empty_view("demo"))?.unit_path == "demo.bview.blood"
+}
+
+test "same_view_same_bytes" {
+    provide { std.sys.SystemFs } { assert geom()?.source == geom()?.source }
+}

@@ -1,0 +1,152 @@
+/// The view that `cargo blood build` writes next to a Rust library: which types and functions the crate
+/// exposes, and how each value crosses. [[render]] turns it into Blood.
+namespace blood.rustimport
+
+/// The `schema_version` this Blood reads.
+priv const VIEW_SCHEMA: u64 = 1
+
+pub enum RustImportFault {
+    /// The text is not a view this Blood can read. `at` says where or why.
+    BadView { at: str }
+    /// `item` cannot be brought to Blood, and leaving it out would hide that.
+    Unsupported { item: str, why: str }
+}
+
+priv struct View {
+    priv r#crate: str
+    priv types: Vec<TypeDef>
+    priv functions: Vec<Function>
+}
+
+priv struct TypeDef { priv name: str, priv kind: TypeKind }
+
+priv enum TypeKind {
+    /// Crosses as words, field by field.
+    Struct { fields: Vec<Field> }
+    /// Crosses as the number of the variant and its fields.
+    Enum { variants: Vec<Variant> }
+    /// Stays in storage of `size` bytes that Blood owns, until the wrapper `drop` ends it.
+    Object { size: u64, drop: str }
+    /// As an object, but `Copy`: Blood holds the bytes themselves, and nothing drops them.
+    Inline { size: u64 }
+}
+
+priv struct Variant { priv name: str, priv fields: Vec<Field> }
+
+/// A field, or a parameter.
+priv struct Field { priv name: str, priv type: TypeUse }
+
+/// A type where it is used.
+priv enum TypeUse {
+    Unit
+    /// By its name in Blood.
+    Scalar { name: str }
+    /// `&str`
+    Text
+    Slice { mutable: bool, element: Box<TypeUse> }
+    Ref { mutable: bool, to: Box<TypeUse> }
+    Option { some: Box<TypeUse> }
+    /// One of the view's types.
+    Named { name: str }
+}
+
+priv struct Function {
+    /// The type it is a method of.
+    priv owner: Option<str>
+    priv name: str
+    priv symbol: str
+    priv params: Vec<Field>
+    /// The result, or `T` of a `Result<T, E>`.
+    priv result: TypeUse
+    priv error: Option<TypeUse>
+    /// The parameter the result borrows from.
+    priv borrows: Option<u64>
+}
+
+priv fn read_view(text: str) -> View fails { RustImportFault } {
+    try { read_whole_view(text)? } catch {
+        std.json.Bad { at, expected, found, field } => {
+            let bad = std.json.Bad { at, expected, found, field }
+            fail bad_view(bad.format())
+        }
+        _ => ?
+    }
+}
+
+priv fn bad_view(at: str) -> RustImportFault { RustImportFault.BadView { at: at.clone() } }
+
+@derive(Copy, std.Json)
+priv struct ViewVersion { priv schema_version: u64 }
+
+priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad } {
+    // Also checks that the whole text is one JSON value, which a cursor does not.
+    let version = std.json.decode<ViewVersion>(text)?.schema_version
+    if version != VIEW_SCHEMA { fail bad_view("schema_version $version, and this Blood reads $VIEW_SCHEMA") }
+    let view = std.json.Cursor.new(text)
+    let types: Vec<TypeDef> = []
+    let list = view.field("types")?
+    while list.next_elem()? is .Some(t) { types.push(read_type_def(t)?) }
+    let functions: Vec<Function> = []
+    let list = view.field("functions")?
+    while list.next_elem()? is .Some(f) { functions.push(read_function(f)?) }
+    View { r#crate: view.field("crate")?.as_str()?, types, functions }
+}
+
+priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, std.json.Bad } {
+    let kind: TypeKind = match c.field("kind")?.as_str()? {
+        "struct" => .Struct { fields: read_fields(c.field("fields")?)? }
+        "enum" => {
+            let variants: Vec<Variant> = []
+            let list = c.field("variants")?
+            while list.next_elem()? is .Some(v) {
+                variants.push(Variant { name: v.field("name")?.as_str()?, fields: read_fields(v.field("fields")?)? })
+            }
+            .Enum { variants }
+        }
+        "object" => .Object { size: c.field("size")?.as_u64()?, drop: c.field("drop")?.as_str()? }
+        "inline" => .Inline { size: c.field("size")?.as_u64()? }
+        other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
+    }
+    TypeDef { name: c.field("name")?.as_str()?, kind }
+}
+
+priv fn read_fields(list: std.json.Cursor) -> Vec<Field> fails { RustImportFault, std.json.Bad } {
+    let rest = list
+    let fields: Vec<Field> = []
+    while rest.next_elem()? is .Some(f) {
+        fields.push(Field { name: f.field("name")?.as_str()?, type: read_type_use(f.field("type")?)? })
+    }
+    fields
+}
+
+priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, std.json.Bad } {
+    match c.field("kind")?.as_str()? {
+        "unit" => .Unit
+        "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => .Scalar { name: c.field("kind")?.as_str()? }
+        // They cross with 64 bits on every target; the wrapper refuses a number that Rust's have no room for.
+        "usize" => .Scalar { name: "u64" }
+        "isize" => .Scalar { name: "i64" }
+        "str" => .Text
+        "slice" => .Slice { mutable: c.field("mut")?.as_bool()?, element: Box.new(read_type_use(c.field("of")?)?) }
+        "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
+        "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
+        "named" => .Named { name: c.field("name")?.as_str()? }
+        other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
+    }
+}
+
+priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, std.json.Bad } {
+    let error: Option<TypeUse> = match c.opt_field("error")? {
+        .Some(e) => .Some(read_type_use(e)?)
+        .None => .None
+    }
+    Function {
+        owner: c.opt_str("owner")?,
+        name: c.field("name")?.as_str()?,
+        symbol: c.field("symbol")?.as_str()?,
+        params: read_fields(c.field("params")?)?,
+        result: read_type_use(c.field("result")?)?,
+        error,
+        borrows: c.opt_u64("borrows")?
+    }
+}
