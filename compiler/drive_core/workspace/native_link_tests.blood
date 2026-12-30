@@ -469,7 +469,7 @@ test "rust_lib_linked_and_symbols_admitted" {
         defer { std.os.remove_all(dir) ?? () }
         let disk = system_disk()
         let link = pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?
-        assert link.native_objs == ["$repo/rust-out/libblood_rust.a"] && link.lib_dirs == []
+        assert link.lib_files == ["$repo/rust-out/libblood_rust.a"] && link.lib_dirs == []
         assert link.libs == ["gcc_s", "util", "rt", "pthread", "m", "dl"]
         assert link.ffi_packages == ["geomapp"]
         // What the package links itself follows the Rust library, which may need it.
@@ -500,7 +500,7 @@ test "rust_std_needs_libs_on_glibc_only" {
             blood.drive.b2b_put(repo, "rust-out/view.bview.json", view.replace(RUST_LINUX, target))
             let disk = system_disk()
             let link = pkg_native_link(mut disk, repo, "src/app.blood", target)?
-            assert link.native_objs == ["$repo/rust-out/libblood_rust.a"] && link.libs == []
+            assert link.lib_files == ["$repo/rust-out/libblood_rust.a"] && link.libs == []
         }
     }
 }
@@ -588,6 +588,20 @@ test "unknown_view_refused" {
         assert rust_says(rust_refusal(repo, RUST_LINUX), "schema_version 7")
         blood.drive.b2b_put(repo, "rust-out/view.bview.json", "{\"schema_version\": 1}")
         assert rust_says(rust_refusal(repo, RUST_LINUX), "cannot be read")
+    }
+}
+
+test "crate_named_like_the_runtime_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let view = std.sys.Fs.read_text("$repo/rust-out/view.bview.json")?
+        // Its wrappers would admit `__blood_default___b2_stage_ids_ptr`, which Blood's runtime defines.
+        blood.drive.b2b_put(repo, "rust-out/view.bview.json", view.replace("\"crate\": \"geom\"", "\"crate\": \"default\""))
+        blood.drive.b2b_put(repo, "src/app.blood", RUST_APP.replace("__blood_geom__midpoint", "__blood_default___b2_stage_ids_ptr"))
+        let refusal = rust_refusal(repo, RUST_LINUX)
+        assert refusal.contains("the crate `default`") && refusal.contains("rename the crate")
     }
 }
 

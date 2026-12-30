@@ -27,7 +27,7 @@ pub struct RustView {
 fn RustSpec.link(rust: RustSpec, target: Target) -> LinkSpec {
     let libs: Vec<str> = []
     if target.is_linux() && !target.is_musl() { for lib in RUST_GNU_LIBS { libs.push(lib.clone()) } }
-    LinkSpec { native_objs: ["${rust.dir}/$RUST_LIB_FILE"], libs }
+    LinkSpec { lib_files: ["${rust.dir}/$RUST_LIB_FILE"], libs }
 }
 
 /// The part of a view that says what it describes. The rest is read where the view is imported.
@@ -79,6 +79,10 @@ pub fn pkg_rust_view(mut disk: Disk, root: str, f: PkgFound, target: Target) -> 
         pkg_file_text(mut disk, path)?
     } catch { fault => fail rust_unusable(path, fault) }
     let head = rust_view_head(path, text)?
+    // `__blood_default__` also starts the name of a function in Blood's own runtime.
+    if head.r#crate == "default" {
+        fail WorkspaceFault.Malformed { path, at: "describes the crate `default`, a name Blood's runtime uses: rename the crate" }
+    }
     if !((try Target.parse(head.target)) is .Ok(built) && built.triple() == target.triple()) {
         fail rust_stale(path, "describes a library built for ${head.target}, not for ${target.triple()}")
     }

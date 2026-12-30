@@ -93,11 +93,14 @@ pub fn link_is_image(kind: LinkKind) -> bool {
 pub fn link_is_archive(kind: LinkKind) -> bool { kind is LinkKind.StaticLib }
 
 /// Everything a package's `Link` adds to a link beyond its objects: the native C/ObjC objects
-/// `compiler/emit/native.blood` built, and the `-L`, `-l`, `-framework` and ld-flag inputs its manifest
-/// declares. Empty links exactly the objects `LinkPlan` names.
+/// `compiler/emit/native.blood` built, the static libraries it names by path, and the `-L`, `-l`,
+/// `-framework` and ld-flag inputs its manifest declares. Empty links exactly the objects `LinkPlan` names.
 @derive(bind.Pack)
 pub struct LinkInputs {
     native_objs: Vec<str> = []
+    /// Static libraries linked by their exact path. They follow every object, which may call into
+    /// them, and precede `libs`, which they may need.
+    lib_files: Vec<str> = []
     libs: Vec<str> = []
     lib_dirs: Vec<str> = []
     frameworks: Vec<str> = []
@@ -706,9 +709,10 @@ pub fn link_shared_thinlto_format_ok(fmt: compiler.ObjFormat) -> bool {
     fmt is compiler.ObjFormat.Elf | compiler.ObjFormat.Coff | compiler.ObjFormat.Wasm
 }
 
-/// Whether every object path in `objects` (`plan.objects` or `LinkInputs.native_objs`) is safe
-/// to emit into a shared-ThinLTO response file without invoking linker/driver flags, recursive
-/// `@rsp` expansion (LLVM strips quotes before expanding `"@file"`), or COFF `/`/`\`/`:` switches.
+/// Whether every path in `objects` (`plan.objects`, `LinkInputs.native_objs` or
+/// `LinkInputs.lib_files`) is safe to emit into a shared-ThinLTO command line or response file
+/// without invoking linker/driver flags, recursive `@rsp` expansion (LLVM strips quotes before
+/// expanding `"@file"`), or COFF `/`/`\`/`:` switches.
 priv fn link_object_paths_safe_for_shared_thinlto(target: Target, objects: [str]) -> bool {
     let fmt = target.obj_format()
     let is_coff = fmt is compiler.ObjFormat.Coff
@@ -757,8 +761,8 @@ pub fn link_plan_safe_for_shared_thinlto(plan: LinkPlan) -> bool {
     true
 }
 
-/// Whether every package `LinkInputs` field (`native_objs`, `libs`, `lib_dirs`, `frameworks`,
-/// `ld_flags`) stays safe while a shared host ThinLTO partition is locked: only `target`'s
+/// Whether every package `LinkInputs` field (`native_objs`, `lib_files`, `libs`, `lib_dirs`,
+/// `frameworks`, `ld_flags`) stays safe while a shared host ThinLTO partition is locked: only `target`'s
 /// explicit allowlist of plain library, search-path, rpath and driver-safe flags is accepted —
 /// COFF (`lld-link`) and Wasm (`wasm-ld`) admit only `-L`/`-l`; ELF (`ld.lld`) also admits
 /// `-u`, `-rpath` and the
@@ -779,6 +783,7 @@ pub fn link_inputs_safe_for_shared_thinlto(target: Target, inputs: LinkInputs) -
     let is_coff = fmt is compiler.ObjFormat.Coff
     let lib_only = is_coff || (fmt is compiler.ObjFormat.Wasm)
     if !link_object_paths_safe_for_shared_thinlto(target, inputs.native_objs.view_of()) { return false }
+    if !link_object_paths_safe_for_shared_thinlto(target, inputs.lib_files.view_of()) { return false }
     if inputs.frameworks.len() > 0u64 { return false }
     for d in inputs.lib_dirs {
         if !link_thinlto_lib_dir_safe(is_coff, d) { return false }
@@ -834,7 +839,7 @@ pub fn link_inputs_safe_for_shared_thinlto(target: Target, inputs: LinkInputs) -
 }
 
 /// Whether one library search directory (`lib_dirs` entry, `-L` operand or attached `-L`) or
-/// object path (`plan.objects` / `LinkInputs.native_objs`) cannot expand a response file, look
+/// file path (`plan.objects`, `LinkInputs.native_objs` or `lib_files`) cannot expand a response file, look
 /// like another flag, or smuggle a COFF `/`/`\`/`:` switch.
 priv fn link_thinlto_lib_dir_safe(is_coff: bool, d: str) -> bool {
     if d.len == 0u64 || d.starts_with("@") || d.starts_with("-") { return false }
@@ -1953,10 +1958,10 @@ pub fn link_response_file_present(path: str) -> bool needs { std.os.Libc } {
 }
 
 /// Every linker argument `inputs` adds beyond the response-file object list, in the order a
-/// package wrote them: search dirs, then libs, then frameworks, then its own ld flags. Callers
+/// package wrote them: library files, search dirs, libs, frameworks, then its own ld flags. Callers
 /// executing a linker must validate `inputs` with [[link_inputs_refused]] first.
 pub fn link_plan_args(inputs: LinkInputs) -> Vec<str> {
-    let out: Vec<str> = []
+    let out: Vec<str> = [safe_arg_path(p) for p in inputs.lib_files]
     for d in inputs.lib_dirs { out.push("-L${d}") }
     for l in inputs.libs {
         if link_optional_lib_name(l) is Option.None { out.push("-l${l}") }
@@ -2266,7 +2271,7 @@ pub fn link_wasm_args(target: Target, kind: LinkKind, purpose: EmitPurpose, keep
 }
 
 /// Every argument after `wasm-ld` for one WebAssembly link: the response file of objects, the
-/// output, the linker's own flags, then the search dirs, archives and ld flags a package
+/// output, the linker's own flags, then the library files, search dirs, archives and ld flags a package
 /// declared. Frameworks are Apple's alone, so a wasm link never reads them. Callers executing
 /// `wasm-ld` must validate `inputs` with [[link_inputs_refused]] first.
 pub fn link_wasm_argv(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str) -> Vec<str> {
@@ -2291,6 +2296,7 @@ pub fn link_wasm_argv(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str) ->
             }
         }
     }
+    for p in inputs.lib_files { out.push(safe_arg_path(p)) }
     for d in inputs.lib_dirs { out.push("-L${d}") }
     for l in inputs.libs {
         if link_optional_lib_name(l) is Option.None { out.push("-l${l}") }

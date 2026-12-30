@@ -727,18 +727,25 @@ test "prove_native_inputs trusts the toolchain for an explicit implicit-stem lib
     }
 }
 
-test "a static library named by path is proved up to the library limit, an object up to the object limit" {
+test "a library named by path is proved by its content, up to the library limit" {
     provide { std.os.Libc } {
         let cc = CcIdentity { version: "clang-18", target: "x86_64-unknown-linux-gnu", flags: ["-O0"] }
         let object = nn_elf64_deplibs_obj([])
         let padding: Vec<u8> = [0u8 for _ in 0..EMIT_MAX_OBJ_BYTES]
         object.append_copy(padding)
         let mem = blood.drive_core.mem_files()
-        blood.drive_core.disk_replace(mut mem, "/u/obj.o", object)?
         blood.drive_core.disk_replace(mut mem, "/u/lib.a", lpt_wrap_ar_bytes(object.view_of()))?
-        for (path, proved) in [("/u/lib.a", true), ("/u/obj.o", false)] {
-            let spec = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { native_objs: [path.clone()] } }
-            assert prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) is .Some(_) == proved
-        }
+        let spec = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_files: ["/u/lib.a"] } }
+        let .Some(first) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) else { assert false; return }
+        // The last byte of the file counts too.
+        object.push(1u8)
+        blood.drive_core.disk_replace(mut mem, "/u/lib.a", lpt_wrap_ar_bytes(object.view_of()))?
+        let .Some(changed) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) else { assert false; return }
+        assert changed.input_digest != first.input_digest && changed.spec_digest == first.spec_digest
+        let as_object = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { native_objs: ["/u/lib.a"] } }
+        assert prove_native_inputs(as_object, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) is .None
+        blood.drive_core.disk_replace(mut mem, "/u/lib.a", lpt_wrap_ar_bytes(make_elf64(1u16, ".init_array", 14u32, 0u64, 2u16).view_of()))?
+        let .Some(started) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) else { assert false; return }
+        assert started.init_sections is .Absent
     }
 }

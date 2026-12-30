@@ -29,6 +29,10 @@ typedef struct {
 } Polygon;
 _Static_assert(sizeof(DropCounter) == 8 && sizeof(Polygon) == 64, "sizes must match view.bview.json");
 
+/* Rust's standard library has a constructor too, so every image that links it does. */
+static volatile int started;
+__attribute__((constructor)) static void start(void) { started = 1; }
+
 static uint64_t word(double v) { uint64_t w; memcpy(&w, &v, sizeof w); return w; }
 static double number(uint64_t w) { double v; memcpy(&v, &w, sizeof v); return v; }
 static Point point(const uint64_t *words) { return (Point){number(words[0]), number(words[1])}; }

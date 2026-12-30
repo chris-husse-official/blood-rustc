@@ -301,7 +301,7 @@ priv fn pkg_link_validate_spec(mut disk: Disk, from: LinkSpec, root: str, dir: s
     for p in from.c_sources { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for p in from.include_dirs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for p in from.lib_dirs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
-    for p in from.native_objs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
+    for p in from.lib_files { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for x in from.c_flags { pkg_link_nested_flag(mut disk, dir, phys_root, phys_dir, x)? }
     for x in from.ld_flags {
         pkg_link_nested_flag(mut disk, dir, phys_root, phys_dir, x)?
@@ -349,8 +349,8 @@ priv fn pkg_link_add(mut disk: Disk, mut into: LinkSpec, from: LinkSpec, root: s
     for p in from.lib_dirs {
         into.lib_dirs.push(pkg_link_path(phys_root, phys_dir, p))
     }
-    for p in from.native_objs {
-        into.native_objs.push(pkg_link_path(phys_root, phys_dir, p))
+    for p in from.lib_files {
+        into.lib_files.push(pkg_link_path(phys_root, phys_dir, p))
     }
     for x in from.c_flags {
         let f = pkg_flag_at(phys_root, phys_dir, x)

@@ -1726,6 +1726,8 @@ test "drive test_runner: an Android CDylib link emits 16 KiB page alignment, son
 /// probed linker answers only ride through a Clang driver.
 test "drive test_runner: shared ThinLTO ld_flags allowlist and probed linker knobs" {
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs {})
+    assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { lib_files: ["/rust/libr.a"] })
+    assert !link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { lib_files: ["@libr.a"] })
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { ld_flags: ["-lm"] })
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { ld_flags: ["-L", "/usr/lib"] })
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { ld_flags: ["-l", "m"] })

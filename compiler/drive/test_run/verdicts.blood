@@ -1054,6 +1054,7 @@ struct K2NativeRow {
     c_flags: Vec<str> = []
     units: Vec<blood.drive_core.NativeUnitGroup> = []
     native_objs: Vec<str> = []
+    lib_files: Vec<str> = []
     libs: Vec<str> = []
     lib_dirs: Vec<str> = []
     frameworks: Vec<str> = []
@@ -1067,7 +1068,7 @@ fn k2_native_row(spec: blood.emit.NativeLinkSpec) -> K2NativeRow {
     K2NativeRow {
         c_sources: spec.c_sources.clone(), include_dirs: spec.include_dirs.clone(), c_flags: spec.c_flags.clone()
         units: spec.units.clone()
-        native_objs: ins.native_objs.clone(), libs: ins.libs.clone(), lib_dirs: ins.lib_dirs.clone()
+        native_objs: ins.native_objs.clone(), lib_files: ins.lib_files.clone(), libs: ins.libs.clone(), lib_dirs: ins.lib_dirs.clone()
         frameworks: ins.frameworks.clone(), ld_flags: ins.ld_flags.clone()
     }
 }
@@ -1077,6 +1078,7 @@ priv fn k2_native_spec(row: K2NativeRow) -> blood.emit.NativeLinkSpec {
     blood.emit.NativeLinkSpec {
         inputs: blood.drive_core.LinkInputs {
             native_objs: row.native_objs.clone()
+            lib_files: row.lib_files.clone()
             libs: row.libs.clone()
             lib_dirs: row.lib_dirs.clone()
             frameworks: row.frameworks.clone()
@@ -1094,7 +1096,7 @@ priv fn k2_native_spec(row: K2NativeRow) -> blood.emit.NativeLinkSpec {
 /// for test links (`LinkInputs.win_res` is always `.None` when `takes_tests` is `true`).
 fn k2_native_row_is_empty(row: K2NativeRow) -> bool {
     row.c_sources.len() == 0 && row.include_dirs.len() == 0 && row.c_flags.len() == 0 && row.units.len() == 0 &&
-        row.native_objs.len() == 0 && row.libs.len() == 0 && row.lib_dirs.len() == 0 && row.frameworks.len() == 0 && row.ld_flags.len() == 0
+        row.native_objs.len() == 0 && row.lib_files.len() == 0 && row.libs.len() == 0 && row.lib_dirs.len() == 0 && row.frameworks.len() == 0 && row.ld_flags.len() == 0
 }
 
 priv struct InvalidSearchDir {
@@ -1415,8 +1417,8 @@ fn k2_native_walk_record(mut walk: K2NativeWalk, key: K2NativeFileKey, entry: K2
 /// (`FileId` + `mtime`) and content, every entry under its include, sibling-header, and `-I`
 /// directories (following symlinks safely with cycle/depth guards and non-blocking bounded reads
 /// so `#pragma once` symlink retargeting and `__TIMESTAMP__` mtime edits invalidate), presence of
-/// `lib_dirs` / `-L` (declared `-l`, `optional=`, `.deplibs`, and implicit-library probing
-/// are owned by [[blood.emit.prove_native_inputs]]), and runtime `-Wl,-rpath` entries
+/// `lib_dirs` / `-L` (`lib_files`, declared `-l`, `optional=`, `.deplibs`, and implicit-library
+/// probing are owned by [[blood.emit.prove_native_inputs]]), and runtime `-Wl,-rpath` entries
 /// (direct files plus `ELF_RPATH_SUBDIRS` on Linux; recursive elsewhere so Mach-O `@rpath/sub/...`
 /// stays covered). Zero when nothing is linked; `None` when an input cannot be read. Absent
 /// (`NotFound`) top-level search directories other than `c_sources` parents record a distinct

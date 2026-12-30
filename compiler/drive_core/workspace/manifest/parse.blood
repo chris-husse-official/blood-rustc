@@ -26,9 +26,9 @@ pub struct LinkSpec {
     lib_dirs: Vec<str> = []
     frameworks: Vec<str> = []
     ld_flags: Vec<str> = []
-    /// Prebuilt objects and static libraries linked by their exact path, before every `-l`. Never
-    /// written in a `Link` block: `Ffi.rust` names its library here.
-    native_objs: Vec<str> = []
+    /// Static libraries linked by their exact path. Never written in a `Link` block: `Ffi.rust`
+    /// names its library here.
+    lib_files: Vec<str> = []
     units: Vec<NativeUnitGroup> = []
     /// Packages whose FFI symbols this link checked, including those with no C sources.
     ffi_packages: Vec<str> = []
@@ -72,7 +72,7 @@ pub struct WinResMeta {
 /// Whether `l` links native C/ObjC sources, native libraries, frameworks, or linker flags that
 /// may reference Blood `@c_fn`/`@export` symbols directly by C name.
 pub fn LinkSpec.has_native_code(l: LinkSpec) -> bool {
-    l.c_sources.len() != 0 || l.libs.len() != 0 || l.frameworks.len() != 0 || l.ld_flags.len() != 0
+    l.c_sources.len() != 0 || l.lib_files.len() != 0 || l.libs.len() != 0 || l.frameworks.len() != 0 || l.ld_flags.len() != 0
 }
 
 /// One package's share of a merged native link: the `c_sources` it declares and the only

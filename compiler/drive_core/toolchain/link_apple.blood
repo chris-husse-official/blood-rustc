@@ -425,9 +425,9 @@ priv fn link_static_archive_unsupported(plan: view LinkPlan, inputs: LinkInputs)
     if is_apple && plan.debug_symbols && staticlib_needs_lto_prelink(plan) {
         return .Some("--symbols cannot preserve DWARF in an Apple LTO static archive; use --lto off")
     }
-    let link_only = inputs.libs.len() + inputs.lib_dirs.len() + inputs.frameworks.len() + inputs.ld_flags.len()
+    let link_only = inputs.lib_files.len() + inputs.libs.len() + inputs.lib_dirs.len() + inputs.frameworks.len() + inputs.ld_flags.len()
     if link_only > 0 {
-        return Option<str>.Some("static archive cannot embed a package's -l/-L/-framework/ld flags; the app linking '${plan.out_path}' must link them")
+        return Option<str>.Some("static archive cannot embed a package's static libraries or its -l/-L/-framework/ld flags; the app linking '${plan.out_path}' must link them")
     }
     if is_apple && link_is_apple_app(target) && apple_sdk_path(target) is Option.None {
         return Option<str>.Some { value: apple_sdk_missing_message(target) }

@@ -34,9 +34,17 @@ pub fn rust_fixture_checkout(view_text: str, c_source: str) -> TestCheckout need
     std.os.Errno, std.sys.IoError, std.json.Bad
 } {
     let dir = std.os.temp_dir(blood.drive.sse_tmp(), "rust-fixture")?
-    let repo = "$dir/repo"
-    let out = "$repo/rust-out"
-    blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+    let checkout = TestCheckout { dir, repo: "$dir/repo" }
+    blood.drive.b2b_put(checkout.repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
+    rebuild_fixture(checkout, view_text, c_source)?
+    checkout
+}
+
+/// What another `cargo blood build` does to `checkout`.
+priv fn rebuild_fixture(checkout: TestCheckout, view_text: str, c_source: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.sys.IoError, std.json.Bad
+} {
+    let (dir, out) = (checkout.dir.clone(), "${checkout.repo}/rust-out")
     blood.drive.b2b_put(dir, "geom.c", c_source)
     std.sys.Fs.make_dir_all(out)?
     fixture_tool([blood.drive_core.cc_program(), "-O1", "-fPIC", "-c", "$dir/geom.c", "-o", "$dir/geom.o"])?
@@ -48,7 +56,6 @@ pub fn rust_fixture_checkout(view_text: str, c_source: str) -> TestCheckout need
         text = text.replace(source.digest, fixture_digest("$out/${source.path}")?)
     }
     blood.drive.b2b_put(out, "view.bview.json", text)
-    TestCheckout { dir, repo }
 }
 
 /// Calls the wrappers through a plain `extern service`, every object in storage the caller owns.
@@ -174,6 +181,13 @@ priv enum Decoy {
     Archive
 }
 
+/// Runs what follows on `backend`. A direct run that cannot link the package fails instead of falling
+/// back to LLVM. The caller restores `BLOOD_DEV_BACKEND` and `BLOOD_DEV_STRICT`.
+priv fn use_backend(backend: str) needs { std.os.Libc } {
+    blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", backend)
+    blood.drive_core.host_setenv("BLOOD_DEV_STRICT", if backend == "x64" { "1" } else { "0" })
+}
+
 /// Whether `MIDPOINT_APP` passes on `backend` with `decoy` in place.
 priv fn decoy_run_passes(decoy: Decoy, backend: str) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
@@ -207,9 +221,7 @@ Package {
 """)
         }
     }
-    blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", backend)
-    // A direct run that cannot link the package fails instead of falling back to LLVM.
-    blood.drive_core.host_setenv("BLOOD_DEV_STRICT", if backend == "x64" { "1" } else { "0" })
+    use_backend(backend)
     let disk = blood.drive_core.system_disk()
     let r = blood.drive.ffi_run(mut disk, "$dir/db", repo, blood.drive.TestRequest {})?
     std.os.eprint(blood.drive.k2_render(r, .Compact).text) ?? ()
@@ -232,4 +244,67 @@ fn assert_checked_library_linked(backend: str) needs { std.os.Libc, std.sys.Fs, 
 test "only_the_checked_library_is_linked" {
     if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_checked_library_linked("llvm")? }
+}
+
+/// The only caller of a wrapper: nothing that Blood compiles names one.
+priv const THROUGH_C: str = """
+unsigned char __blood_geom__midpoint(unsigned long *, const unsigned long *, const unsigned long *);
+unsigned char through_c(unsigned long *out, const unsigned long *a, const unsigned long *b) {
+    return __blood_geom__midpoint(out, a, b);
+}
+"""
+
+/// C compiled for the package on `backend` finds the wrappers it calls.
+fn assert_c_source_calls_wrapper(backend: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
+    blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
+} {
+    let quiet = blood.drive.lc_quiet()
+    let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT"])
+    defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
+    let checkout = rust_fixture_checkout(std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)?
+    defer { std.os.remove_all(checkout.dir) ?? () }
+    let repo = checkout.repo.clone()
+    blood.drive.b2b_put(repo, "package.blood", """
+Package {
+    name: "geomapp", src: "src"
+    ffi: Ffi { symbols: ["through_c"], rust: Rust { dir: "rust-out" }, common: Link { c_sources: ["native/through.c"] } }
+}
+""")
+    blood.drive.b2b_put(repo, "native/through.c", THROUGH_C)
+    blood.drive.b2b_put(repo, "src/app.blood", MIDPOINT_APP.replace("__blood_geom__midpoint", "through_c"))
+    use_backend(backend)
+    let disk = blood.drive_core.system_disk()
+    let r = blood.drive.ffi_run(mut disk, "${checkout.dir}/db", repo, blood.drive.TestRequest {})?
+    std.os.eprint(blood.drive.k2_render(r, .Compact).text) ?? ()
+    assert r.ok && r.passed == 1 && r.executed == 1 && r.refused == 0
+}
+
+test "c_source_calls_wrapper" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_c_source_calls_wrapper("llvm")? }
+}
+
+test "verdicts_are_cached_until_the_library_changes" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT"])
+        defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
+        use_backend("llvm")
+        let (view, c) = (std.sys.Fs.read_text(FIXTURE_VIEW)?, std.sys.Fs.read_text(FIXTURE_C)?)
+        let checkout = rust_fixture_checkout(view, c)?
+        defer { std.os.remove_all(checkout.dir) ?? () }
+        // A test that calls the library runs each time. Its neighbour is cached.
+        blood.drive.b2b_put(checkout.repo, "src/app.blood", "$MIDPOINT_APP\ntest \"beside it\" { want(true) }\n")
+        let changed = "$c\nint changed;\n"
+        for (source, executed, cached) in [(c.clone(), 2u64, 0u64), (c, 1, 1), (changed.clone(), 2, 0), (changed, 1, 1)] {
+            rebuild_fixture(checkout, view, source)?
+            // A new disk reads every file again, as the next command would.
+            let disk = blood.drive_core.system_disk()
+            let r = blood.drive.ffi_run(mut disk, "${checkout.dir}/db", checkout.repo, blood.drive.TestRequest {})?
+            std.os.eprint(blood.drive.k2_render(r, .Compact).text) ?? ()
+            assert (r.passed, r.executed, r.cached) == (2u64, executed, cached)
+        }
+    }
 }

@@ -278,6 +278,7 @@ priv fn cc_link_inputs_for_target(inputs: blood.drive_core.LinkInputs, target: b
     for f in inputs.ld_flags { ld_flags.push(f.clone()) }
     blood.drive_core.LinkInputs {
         native_objs: inputs.native_objs.clone(),
+        lib_files: inputs.lib_files.clone(),
         libs: inputs.libs.clone(),
         lib_dirs: inputs.lib_dirs.clone(),
         frameworks: inputs.frameworks.clone(),

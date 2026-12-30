@@ -671,9 +671,7 @@ priv fn lp_hash_object_inputs(
         let h: blood.Hash = match nobj_cache.get_cloned(o) {
             .Some(ch) => ch
             .None => {
-                // A static library gets the limit it has when `-l` names it.
-                let max_bytes = if o.ends_with(".a") { STD_ARCHIVE_FILE_MAX_BYTES } else { EMIT_MAX_OBJ_BYTES }
-                let .Some(dh) = lp_probe_native_obj(mut disk, o, pf.parsed_target.obj_format(), mut ist, max_bytes) else {
+                let .Some(dh) = lp_probe_native_obj(mut disk, o, pf.parsed_target.obj_format(), mut ist) else {
                     return .None
                 }
                 nobj_cache.insert(o.clone(), dh)
@@ -683,6 +681,24 @@ priv fn lp_hash_object_inputs(
         native_field(mut m, "ob:$o:${h.hex()}")
     }
     .Some(obj_digests)
+}
+
+/// Inspect and digest each of `files`, which the link names by path. As for `-l`, constructor
+/// sections are not recorded.
+priv fn lp_hash_named_files(
+    pf: LpPreflight, tag: str, files: Vec<str>,
+    mut disk: blood.drive_core.Disk, mut ist: LpInspectState, mut m: std.bytes.Bytes,
+) -> bool needs { std.os.Libc } {
+    for path in files {
+        match lp_probe_lib_file_inspect(
+            mut disk, path, pf.parsed_target.obj_format(),
+            mut ist.deplibs, mut ist.dep_seen, mut ist.win_crt_libs, mut ist.win_crt_seen, mut ist.lib_cache,
+        ) {
+            .Hit { digest, .. } => native_field(mut m, "$tag:$path:${digest.hex()}")
+            .Absent | .Uncertain => return false
+        }
+    }
+    true
 }
 
 /// Digest `ins.ld_flags` via `lp_classify_ld_flag`, collect search directories, libraries,
@@ -733,15 +749,7 @@ priv fn lp_hash_ld_flags(
         k += step
     }
 
-    for ef in extra_ld_files {
-        match lp_probe_lib_file_inspect(
-            mut disk, ef, pf.parsed_target.obj_format(),
-            mut ist.deplibs, mut ist.dep_seen, mut ist.win_crt_libs, mut ist.win_crt_seen, mut ist.lib_cache,
-        ) {
-            .Hit { digest, .. } => native_field(mut m, "ldfile:$ef:${digest.hex()}")
-            .Absent | .Uncertain => return .None
-        }
-    }
+    if !lp_hash_named_files(pf, "ldfile", extra_ld_files, mut disk, mut ist, mut m) { return .None }
     .Some(LpLdWalk { user_ldirs, fdirs, extra_ld_libs, extra_ld_frameworks })
 }
 
@@ -1205,6 +1213,7 @@ pub fn prove_native_inputs(
 
     let ist = lp_new_inspect_state(pf.windows, pf.ins.libs)
     let .Some(obj_digests) = lp_hash_object_inputs(pf, snap.jobs, mut disk, mut ist, mut m) else { return .None }
+    if !lp_hash_named_files(pf, "libfile", pf.ins.lib_files, mut disk, mut ist, mut m) { return .None }
     let .Some(ld) = lp_hash_ld_flags(pf, mut disk, mut ist, mut m) else { return .None }
 
     let dirs = lp_resolve_search_dirs(pf, tc.win_tc_lib_dirs, ld.user_ldirs, is_system)
