@@ -144,14 +144,14 @@ test "renders_plain_enum_option_and_empty" {
         let source = geom()?.source
         assert source.contains("""
 /// `geom::Point`
-@repr(C) @derive(Copy, Eq)
+@repr(C) @derive(std.Copy, std.Eq)
 pub struct Point {
     pub x: f64
     pub y: f64
 }
 """)
         assert source.contains("""
-@derive(Copy, Eq)
+@derive(std.Copy, std.Eq)
 pub enum GeomError {
     TooFewPoints { have: u64 }
     EmptyName
@@ -213,7 +213,7 @@ test "renders_lender" {
     let r = render(demo_view(OPAQUE, functions))?
     assert r.skipped.is_empty()
     assert r.source.contains("""
-@derive(Copy)
+@derive(std.Copy)
 pub struct Cut {
     priv raw: CutRaw
     priv pin: std.Pinned
@@ -225,6 +225,22 @@ pub struct Cut {
     // The part of a part is lent by the same owner.
     assert r.source.contains("pub fn Cut.half(this: Cut) -> Cut from { this } needs { Rust } {")
     assert r.source.contains("    Cut { raw: slot, pin: std.Pinned {}, lender: this.lender }\n")
+}
+
+// `Rust` is left out, so it lends nothing: `Cut` borrows from the next owner, and `Bit` from none.
+test "left_out_types_lend_nothing" {
+    let types = "{\"name\": \"Rust\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Rust__drop\"}, $OPAQUE, {\"name\": \"Bit\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Bit__drop\"}, {\"name\": \"Dot\", \"kind\": \"inline\", \"size\": 8}"
+    let functions: Vec<str> = []
+    for (owner, made) in [("Rust", "Cut"), ("Rope", "Cut"), ("Rust", "Bit"), ("Bit", "Dot")] {
+        let result = "\"result\": ${demo_named(made)}, \"error\": null, \"borrows\": 0"
+        functions.push(demo_fn(owner, "to_$made", demo_param("self", demo_ref(owner, false)), result))
+    }
+    let r = render(demo_view(types, std.text.join(functions, ", ")))?
+    assert r.source.contains("    priv lender: view Rope\n") && !r.source.contains("view Rust")
+    assert r.source.contains("pub fn Rope.to_Cut(this: Rope) -> Cut from { this } needs { Rust } {")
+    assert skipped_items(r) == "Rust, Bit, Dot, Rust::to_Cut, Rust::to_Bit, Bit::to_Dot"
+    assert why_skipped(r, "Bit") == "borrows from `Rust`, which is left out"
+    assert why_skipped(r, "Dot") == "borrows from `Bit`, which is left out"
 }
 
 test "borrows_without_a_lender_are_left_out" {
@@ -280,9 +296,36 @@ test "rejects_bad_schema" {
     // A plain type that holds itself has no end.
     let endless = "{\"name\": \"A\", \"kind\": \"struct\", \"fields\": [{\"name\": \"a\", \"type\": ${demo_named("A")}}]}"
     assert refusal(demo_view(endless, "")) == "bad view: the plain type `A` holds itself"
-    // Nothing that is no name gets into the source.
-    let symbol = demo_fn("", "get", "", demo_returns(U64)).replace("__blood_demo__get", "x\\\" fn y")
-    assert refusal(demo_view("", symbol)).starts_with("bad view: ")
+}
+
+test "only_names_get_into_the_source" {
+    // As JSON writes them.
+    for bad in ["1P", "", "_", "a b", "a\\nb", "0: u64 }\\n\\npub fn evil() {}\\n\\npub struct Q { pub z", "x\\\" fn y", "Self", "self", "super", "crate", "0x"] {
+        let field = "{\"name\": \"$bad\", \"type\": $U64}"
+        assert refusal(demo_view("{\"name\": \"$bad\", \"kind\": \"struct\", \"fields\": []}", "")).ends_with("is not a Rust name")
+        assert refusal(demo_view("{\"name\": \"A\", \"kind\": \"struct\", \"fields\": [$field]}", "")).ends_with("is not a Rust name")
+        assert refusal(demo_view("{\"name\": \"A\", \"kind\": \"enum\", \"variants\": [{\"name\": \"$bad\", \"fields\": []}]}", "")).ends_with("is not a Rust name")
+        assert refusal(demo_view("{\"name\": \"A\", \"kind\": \"enum\", \"variants\": [{\"name\": \"B\", \"fields\": [$field]}]}", "")).ends_with("is not a Rust name")
+        assert refusal(demo_view("", demo_fn("", "get", "", demo_returns(U64)).replace("\"name\": \"get\"", "\"name\": \"$bad\""))).ends_with("is not a Rust name")
+        // The rest of a symbol may be any word, so only what is no word is refused.
+        if bad.contains(" ") || bad == "" {
+            assert refusal(demo_view("", demo_fn("", "get", "", demo_returns(U64)).replace("__blood_demo__get", "__blood_demo__$bad"))).starts_with("bad view: ")
+            let drop = "{\"name\": \"A\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__$bad\"}"
+            assert refusal(demo_view(drop, "")).starts_with("bad view: ")
+        }
+        assert refusal(empty_view(bad)) != "rendered"
+        // A parameter gets another name.
+        let r = render(demo_view("", demo_fn("", "get", demo_param(bad, U64), demo_returns(U64))))?
+        assert r.source.contains("\npub fn get(arg0: u64) -> u64 needs { Rust } {\n")
+    }
+    // Positions count from 0, and names and positions don't mix.
+    for names in [("1", "0"), ("0", "0"), ("0", "a"), ("a", "1"), ("0", "01")] {
+        let fields = "{\"name\": \"${names.0}\", \"type\": $U64}, {\"name\": \"${names.1}\", \"type\": $U64}"
+        assert refusal(demo_view("{\"name\": \"A\", \"kind\": \"struct\", \"fields\": [$fields]}", "")).starts_with("bad view: ")
+    }
+    // A name that only Blood can't have is left out with everything that uses it.
+    let r = render(demo_view("{\"name\": \"Größe\", \"kind\": \"inline\", \"size\": 8}", demo_fn("", "get", "", demo_returns(demo_named("Größe")))))?
+    assert skipped_items(r) == "Größe, get"
 }
 
 test "no_unsafe_in_output" {
@@ -290,8 +333,8 @@ test "no_unsafe_in_output" {
         let r = geom()?
         assert !r.source.contains("Unsafe") && !r.source.contains("Ptr") && !r.source.contains("from_raw")
         // Nothing is made from the raw bytes, whose padding Rust leaves undefined.
-        assert render(demo_view(OPAQUE, ""))?.source.contains("@repr(C) @derive(Copy)\npriv struct CutRaw ")
-        assert render(demo_view(OPAQUE, ""))?.source.contains("@derive(Copy)\npub struct Cut {")
+        assert render(demo_view(OPAQUE, ""))?.source.contains("@repr(C) @derive(std.Copy)\npriv struct CutRaw ")
+        assert render(demo_view(OPAQUE, ""))?.source.contains("@derive(std.Copy)\npub struct Cut {")
     }
 }
 
@@ -321,6 +364,36 @@ test "names_stay_apart" {
     assert why_skipped(r, "u64") == "Blood uses this name itself: expose the type under another one"
     assert why_skipped(r, "get") == "uses `Rust`, which is left out"
     assert why_skipped(r, "Never") == "is an enum without variants, which Blood does not have"
+}
+
+// A type of the crate hides the item of the same name that Blood lets everyone write bare.
+test "std_names_stay_std" {
+    let types: Vec<str> = []
+    let functions: Vec<str> = []
+    for name in ["Eq", "Copy", "Option", "Vec", "Box", "Pinned", "Some"] {
+        types.push("{\"name\": \"$name\", \"kind\": \"struct\", \"fields\": [{\"name\": \"x\", \"type\": {\"kind\": \"option\", \"of\": $U64}}]}")
+        functions.push(demo_fn(name, "flip", "${demo_param("self", demo_named(name))}, ${demo_param("t", TEXT)}", demo_returns("{\"kind\": \"option\", \"of\": ${demo_named(name)}}")))
+    }
+    let r = render(demo_view("$OPAQUE, ${std.text.join(types, ", ")}", std.text.join(functions, ", ")))?
+    assert r.skipped.is_empty()
+    // Without the ones that say `std`, no use of Blood's own is left.
+    let rest = r.source.clone()
+    for name in ["Eq", "Copy", "Option", "Vec", "Box", "Pinned"] { rest = rest.replace("std.$name", "") }
+    for bare in ["(Copy", ", Eq)", "Option<", "Vec<", "Box<", "Box.new", "pin: Pinned"] { assert !rest.contains(bare) }
+    // These have no name of their own in `std`.
+    for name in ["bool", "str", "f16", "i8"] {
+        let r = render(demo_view("{\"name\": \"$name\", \"kind\": \"inline\", \"size\": 8}", ""))?
+        assert why_skipped(r, name) == "Blood uses this name itself: expose the type under another one"
+    }
+}
+
+test "variants_cannot_be_called_copy" {
+    for name in ["copy", "clone"] {
+        let way = "{\"name\": \"Way\", \"kind\": \"enum\", \"variants\": [{\"name\": \"$name\", \"fields\": [{\"name\": \"0\", \"type\": $U64}]}]}"
+        let r = render(demo_view(way, demo_fn("", "get", "", demo_returns(demo_named("Way")))))?
+        assert skipped_items(r) == "Way, get"
+        assert why_skipped(r, "Way") == "has the variant `$name`, a name that Blood keeps for itself"
+    }
 }
 
 priv fn empty_view(name: str) -> str { demo_view("", "").replace("\"demo\"", "\"$name\"") }

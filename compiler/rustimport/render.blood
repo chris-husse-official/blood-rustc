@@ -97,7 +97,7 @@ priv fn text_bytes_source(name: str) -> str {
 
 priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     let name = view.r#crate.clone()
-    if blood.drive_core.pkg_external_name_refusal(name) is .Some(_) || !blood.codec.nominal_ident_ok(name) {
+    if blood.drive_core.pkg_external_name_refusal(name) is .Some(_) || !blood.codec.nominal_ident_ok(name) || !is_rust_name(name) {
         fail RustImportFault.Unsupported {
             item: name, why: "a crate of this name cannot be a Blood namespace: it needs a lower-case name that Blood does not use itself"
         }
@@ -123,12 +123,13 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         }
         types.push(Known {
             def: def.clone(), words, left_out,
-            lender: lender_of(view, index, def.name),
+            lender: .None,
             raw: fresh(mut taken, "${def.name}Raw"),
             decode: fresh(mut taken, "decode_${def.name}"),
             encode: fresh(mut taken, "encode_${def.name}")
         })
     }
+    find_lenders(view, index, mut types)
     let text_bytes = fresh(mut taken, "text_bytes")
     for known in types {
         heads.insert(known.raw.clone())
@@ -150,7 +151,8 @@ priv fn fresh(mut taken: Set<str>, wanted: str) -> str {
 /// The words of a plain value of type `def`, 0 for an object. Fails for a type that Blood can't have.
 priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
     if depth > view.types.len() { fail bad_view("the plain type `${def.name}` holds itself") }
-    if def.name == SERVICE || def.name == "std" || blood.codec.scalar_spelled(def.name) is .Some(_) {
+    let builtin = blood.codec.scalar_spelled(def.name) is .Some(_) || def.name == "bool" || def.name == "str"
+    if builtin || def.name == SERVICE || def.name == "std" {
         fail LeftOut { why: "Blood uses this name itself: expose the type under another one" }
     }
     // The longest name made from it.
@@ -163,6 +165,7 @@ priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) 
             let most: u64 = 0
             for v in variants {
                 need_name(v.name)?
+                if blood.resolve.item_copy_word(v.name) != "" { fail LeftOut { why: "has the variant `${v.name}`, a name that Blood keeps for itself" } }
                 most = std.num.max(most, fields_words(view, index, v.fields, depth)?)
             }
             1 + most
@@ -209,16 +212,43 @@ priv fn type_at(index: Map<str, u64>, name: str) -> u64 fails { RustImportFault 
 
 priv fn is_plain(def: TypeDef) -> bool { def.kind is .Struct { .. } | .Enum { .. } }
 
+/// Finds what the values of each opaque type borrow from. A type whose every lender is left out is left out too,
+/// and then lends nothing itself, so this goes on until nothing changes.
+priv fn find_lenders(view: View, index: Map<str, u64>, mut types: Vec<Known>) {
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..types.len() {
+            if types[i].left_out is .Some(_) || is_plain(types[i].def) { continue }
+            let lender = lender_of(view, index, types, types[i].def.name)
+            if lender is .Some(owner) && is_left_out(index, types, owner) {
+                types[i].left_out = .Some("borrows from `$owner`, which is left out")
+                changed = true
+            }
+            types[i].lender = lender
+        }
+    }
+}
+
+priv fn is_left_out(index: Map<str, u64>, types: Vec<Known>, name: str) -> bool {
+    index.lookup(name) is .Some(i) && types[i].left_out is .Some(_)
+}
+
 /// The object that values of the opaque type `name` borrow from: the first one a function takes such a value from.
-priv fn lender_of(view: View, index: Map<str, u64>, name: str) -> Option<str> {
+/// One that is left out only counts if there is no other.
+priv fn lender_of(view: View, index: Map<str, u64>, types: Vec<Known>, name: str) -> Option<str> {
+    let gone: Option<str> = .None
     for f in view.functions {
         let .Some(i) = f.borrows else { continue }
         if i >= f.params.len() || opaque_in(f.result) != name { continue }
         let .Ref { mutable: false, to } = f.params[i].type else { continue }
         let .Named(owner) = to.view() else { continue }
-        if owner != name && index.lookup(owner) is .Some(at) && view.types[at].kind is .Object { .. } { return .Some(owner.clone()) }
+        if owner != name && index.lookup(owner) is .Some(at) && view.types[at].kind is .Object { .. } {
+            if types[at].left_out is .None { return .Some(owner.clone()) }
+            if gone is .None { gone = .Some(owner.clone()) }
+        }
     }
-    .None
+    gone
 }
 
 /// The one named type in a result, below any number of `Option`s, and `""` if there is none.
@@ -244,14 +274,14 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
     let doc = "\n/// `${krate.name}::${known.def.name}`"
     match known.def.kind {
         .Struct { fields } => {
-            let attrs = if is_c_struct(krate, known.def) { "@repr(C) @derive(Copy, Eq)" } else { "@derive(Copy, Eq)" }
+            let attrs = if is_c_struct(krate, known.def) { "@repr(C) @derive(std.Copy, std.Eq)" } else { "@derive(std.Copy, std.Eq)" }
             source.push("$doc\n$attrs\npub struct $name {")
             for f in fields { source.push("\n    pub ${field_name(f)}: ${type_text(f.type)}") }
             source.push(if fields.is_empty() { "}\n" } else { "\n}\n" })
             put_struct_words(krate, known, fields, mut source)
         }
         .Enum { variants } => {
-            source.push("$doc\n@derive(Copy, Eq)\npub enum $name {\n")
+            source.push("$doc\n@derive(std.Copy, std.Eq)\npub enum $name {\n")
             for v in variants { source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { f, _ => type_text(f.type) })}\n") }
             source.push("}\n")
             put_enum_words(krate, known, variants, mut source)
@@ -274,8 +304,8 @@ pub fn $name.release(move this: $name) needs { $SERVICE } {
             ops.push("priv fn ${blood.print.escape_ident(op)}(@ptr mut object: [${known.raw}]) -> u8 = \"$drop\"")
         }
         .Inline { size } => {
-            put_storage(krate, known, size, "@repr(C) @derive(Copy)", mut source)
-            source.push("$doc, whose bytes only Rust reads.\n@derive(Copy)\npub struct $name {\n    priv raw: ${known.raw}\n    priv pin: std.Pinned\n${lender_field(known)}}\n")
+            put_storage(krate, known, size, "@repr(C) @derive(std.Copy)", mut source)
+            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n    priv pin: std.Pinned\n${lender_field(known)}}\n")
         }
     }
 }
@@ -309,9 +339,6 @@ priv fn is_c_struct(krate: Crate, def: TypeDef) -> bool {
         _ => false
     } })
 }
-
-/// Whether the field has a position instead of a name.
-priv fn is_position(f: Field) -> bool { f.name.len() > 0 && std.text.is_ascii_digit(f.name.byte(0)) }
 
 /// A field of a tuple struct is `f0`, `f1`, ..: a Blood struct has no positions.
 priv fn field_name(f: Field) -> str { if is_position(f) { "f${f.name}" } else { blood.print.escape_ident(f.name) } }
@@ -625,7 +652,7 @@ fn Call.name_params(mut call: Call, f: Function) {
     for i in first..f.params.len() {
         let rust = f.params[i].name
         // The longest name made from it.
-        let usable = rust != "_" && blood.codec.nominal_ident_ok("${rust}_words")
+        let usable = is_rust_name(rust) && blood.codec.nominal_ident_ok("${rust}_words")
         rest.push(blood.print.escape_ident(fresh(mut call.names, if usable { rust.clone() } else { "arg$i" })))
     }
     if has_self { call.called.push(fresh(mut call.names, "this")) }

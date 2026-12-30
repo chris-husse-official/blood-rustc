@@ -99,7 +99,7 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
             let variants: Vec<Variant> = []
             let list = c.field("variants")?
             while list.next_elem()? is .Some(v) {
-                variants.push(Variant { name: v.field("name")?.as_str()?, fields: read_fields(v.field("fields")?)? })
+                variants.push(Variant { name: read_name(v)?, fields: read_fields(v.field("fields")?)? })
             }
             .Enum { variants }
         }
@@ -107,16 +107,51 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
         "inline" => .Inline { size: c.field("size")?.as_u64()? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
-    TypeDef { name: c.field("name")?.as_str()?, kind }
+    TypeDef { name: read_name(c)?, kind }
 }
 
+/// The name of a type, a variant or a function. They end up in the source, so text that is no name stops here.
+priv fn read_name(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
+    let name = c.field("name")?.as_str()?
+    if !is_rust_name(name) { fail bad_view("`$name` is not a Rust name") }
+    name
+}
+
+/// Whether Rust can have the name. Blood needs more: see `nominal_ident_ok`.
+priv fn is_rust_name(name: str) -> bool {
+    // Not even `r#` makes these a name.
+    for word in ["_", "self", "Self", "super", "crate"] { if name == word { return false } }
+    if name == "" || std.text.is_ascii_digit(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        // Rust also has letters that are not ASCII.
+        if b < 128 && b != '_' && !std.text.is_ascii_alnum(b) { return false }
+    }
+    true
+}
+
+/// The fields of a struct or a variant: all by name, or all by position, counted from 0.
 priv fn read_fields(list: std.json.Cursor) -> Vec<Field> fails { RustImportFault, std.json.Bad } {
-    let rest = list
-    let fields: Vec<Field> = []
-    while rest.next_elem()? is .Some(f) {
-        fields.push(Field { name: f.field("name")?.as_str()?, type: read_type_use(f.field("type")?)? })
+    let fields = read_params(list)?
+    for i in 0..fields.len() {
+        let name = fields[i].name
+        if name != "$i" && !is_rust_name(name) { fail bad_view("`$name` is not a Rust name") }
+        if is_position(fields[i]) != is_position(fields[0]) { fail bad_view("the field `$name` has a name, and others a position") }
     }
     fields
+}
+
+/// Whether the field has a position instead of a name.
+fn is_position(f: Field) -> bool { std.text.is_ascii_digit(f.name.byte(0)) }
+
+/// Parameters can have any name: one that is no name gets another.
+priv fn read_params(list: std.json.Cursor) -> Vec<Field> fails { RustImportFault, std.json.Bad } {
+    let rest = list
+    let params: Vec<Field> = []
+    while rest.next_elem()? is .Some(p) {
+        params.push(Field { name: p.field("name")?.as_str()?, type: read_type_use(p.field("type")?)? })
+    }
+    params
 }
 
 priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, std.json.Bad } {
@@ -142,9 +177,9 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
     }
     Function {
         owner: c.opt_str("owner")?,
-        name: c.field("name")?.as_str()?,
+        name: read_name(c)?,
         symbol: c.field("symbol")?.as_str()?,
-        params: read_fields(c.field("params")?)?,
+        params: read_params(c.field("params")?)?,
         result: read_type_use(c.field("result")?)?,
         error,
         borrows: c.opt_u64("borrows")?
