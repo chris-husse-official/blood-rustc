@@ -275,3 +275,52 @@ test "K2 direct x64 reports callee name and line for traps in small and nested i
         assert runner_stats.contains("direct_x64_executed=4")
     }
 }
+
+test "x64_strict_runs_native_package" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    blood.dev_x64.enable_test_host_override()
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved_env = bp_save_env(["BLOOD_TEST_COHORT", "BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_DEV_STATS", "BLOOD_NO_VERDICT_CACHE", "LIBRARY_PATH"])
+        defer { bp_restore_env(saved_env) }
+        for k in ["BLOOD_TEST_COHORT", "LIBRARY_PATH"] { bp_unsetenv(k) }
+        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "x64")
+        blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+
+        let dir = std.os.temp_dir(sse_tmp(), "k2-native-x64")?
+        defer { std.os.remove_all(dir) ?? () }
+        kf_seed_std(dir)?
+        let root = "$dir/repo"
+        b2b_put(root, "package.blood", "Package { name: \"native\", src: \"src\", ffi: .Some { value: Ffi { symbols: [\"nat_*\"], common: Link { c_sources: [\"native/state.c\"], libs: [\"natlib\", \"m\", \"dl\"], lib_dirs: [\"lib\"], ld_flags: [\"-pthread\"] } } } }\n")
+        // Compiled by Blood: a constructor and a thread-local, the two things a dlopened provider can break.
+        b2b_put(root, "native/state.c", "static int ready;\nstatic _Thread_local int calls = 40;\n__attribute__((constructor)) static void up(void) { ready = 1; }\nint nat_ready(void) { return ready; }\nint nat_next(void) { return ++calls; }\n")
+        b2b_put(root, "src/native_tests.blood", "namespace native;\n\nextern service Nat {\n    fn nat_ready() -> i32 = \"nat_ready\";\n    fn nat_next() -> i32 = \"nat_next\";\n    fn nat_prebuilt(x: i32) -> i32 = \"nat_prebuilt\";\n}\n\ntest \"compiled C keeps its state\" {\n    provide { Nat } {\n        assert Nat.nat_ready() == 1i32\n        assert Nat.nat_next() == 41i32\n        assert Nat.nat_next() == 42i32\n    }\n}\n\ntest \"the prebuilt archive is called\" {\n    provide { Nat } { assert Nat.nat_prebuilt(21i32) == 42i32 }\n}\n")
+        b2b_put(dir, "prebuilt.c", "int nat_prebuilt(int x) { return 2 * x; }\n")
+        std.sys.Fs.make_dir_all("$root/lib")?
+        let cc_argv: Vec<str> = [blood.drive_core.cc_program(), "-fPIC", "-c", "$dir/prebuilt.c", "-o", "$dir/prebuilt.o"]
+        let ar_argv: Vec<str> = ["ar", "rcs", "$root/lib/libnatlib.a", "$dir/prebuilt.o"]
+        for argv in [cc_argv, ar_argv] { assert std.sys.Process.run_status(std.sys.argv_command(argv))?.status == .Code(0) }
+
+        let disk = blood.drive_core.system_disk()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(541), "")?
+        let db = "$dir/db-x64"
+        let stats = "$dir/stats.log"
+        blood.drive_core.host_setenv("BLOOD_DEV_STATS", stats)
+        let req = TestRequest {}
+        let inv = CliInvocation { db: db.clone(), branch: "main", format: .Compact, cmd: .Test { req: req.clone() } }
+        // A supervisor that loaded package C serves one run, so the rerun has a new one.
+        let pids: Vec<str> = []
+        for _ in 0..2u64 {
+            let lib = kf_open_std(mut disk, dir, id)?
+            let prof = blood.drive_core.RunProfile.off()
+            let r = k2_test_checkout(mut disk, inv, req, root, root, mut lib, id, mut prof)?
+            assert r.ok && r.passed == 2u64 && r.executed == 2u64 && r.refused == 0u64
+            assert kf_provider_sos(db).len() == 1u64
+            let runner_stats = kf_read_text("$stats.runner")
+            assert runner_stats.contains("direct_x64_executed=2")
+            for field in runner_stats.split(" ") { if field.starts_with("pid=") { pids.push(field.clone()) } }
+            assert !std.sys.Fs.exists("$stats.declines")?
+        }
+        assert pids.len() == 2u64 && pids[0] != pids[1]
+    }
+}

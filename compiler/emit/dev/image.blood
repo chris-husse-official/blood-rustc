@@ -42,8 +42,9 @@ priv fn dev_gaps(plan: DevUnits) -> str {
 /// Package-provided object files, libraries, frameworks, and linker flags belong
 /// to the provider link. Their *bytes* and canonical `prove_native_inputs`
 /// autolink/link-input checks enter its key, not just mutable filenames or `-l`
-/// spellings; unprovable objects or link-side inputs return `proved: false` so
-/// the arm64 dev backend declines instead of caching a stale provider.
+/// spellings; unprovable objects or link-side inputs, and on x64 the flags in
+/// [[x64_refuses_link_flag]] names, return `proved: false` so the direct backend declines
+/// instead of caching a stale or unloadable provider.
 ///
 /// Intentionally keeps no cross-invocation `ProbeStat` sidecar memo for objects:
 /// warm provider hits pay one canonical `prove_native_inputs` read, inspect, and
@@ -51,8 +52,17 @@ priv fn dev_gaps(plan: DevUnits) -> str {
 /// after linking via `dev_native_pin_holds` before publishing. Packages without
 /// native inputs return early with no disk reads.
 pub fn dev_package(mut disk: blood.drive_core.Disk, opts: ConductBuildOptions, purpose: blood.drive_core.EmitPurpose) -> DevPackage needs { std.os.Libc } fails { EmitFault } {
-    if !dev_has_native(opts) || dev_backend_for(opts) is .X64 { return DevPackage {} }
+    if !dev_has_native(opts) { return DevPackage {} }
+    if dev_backend_for(opts) is .X64 && opts.link.inputs.ld_flags.any({ f => x64_refuses_link_flag(f) }) {
+        return DevPackage { proved: false }
+    }
     dev_native_inputs(mut disk, opts, purpose, dev_provider_cc(opts.cc_path, opts.target)?)?
+}
+
+/// Output-kind flags that contradict the `-shared` link of an x64 provider, plus `-s`, which strips
+/// the symbols the supervisor looks up.
+priv fn x64_refuses_link_flag(flag: str) -> bool {
+    flag == "-static" || flag == "-shared" || flag == "-no-pie" || flag == "-s"
 }
 
 priv fn dev_has_native(opts: ConductBuildOptions) -> bool {
@@ -74,9 +84,18 @@ pub fn dev_native_pin_holds(pin: DevNativePin) -> bool needs { std.os.Libc } {
     }
 }
 
+/// The spec whose C a direct backend compiles and proves for `target`. An x64 provider is a shared
+/// library, so its C takes the `CDylib` compile flags: without `-fPIC` a thread-local does not link.
+pub fn dev_native_spec(spec: NativeLinkSpec, target: str) -> NativeLinkSpec {
+    if compiler.target_from_triple(target) is .Some(.X86_64Linux) {
+        return link_spec_for_kind_with_support(spec, .CDylib, target, false)
+    }
+    spec.clone()
+}
+
 priv fn dev_native_inputs(mut disk: blood.drive_core.Disk, opts: ConductBuildOptions, purpose: blood.drive_core.EmitPurpose, cc: CcIdentity) -> DevPackage needs { std.os.Libc } fails { EmitFault } {
     let pkg = DevPackage {}
-    let (inputs, _) = try { link_inputs_native(opts.link, purpose, cc_identity_target(cc), opts.objs_dir, opts.cc_path, cc, mut disk)? } catch {
+    let (inputs, _) = try { link_inputs_native(dev_native_spec(opts.link, opts.target), purpose, cc_identity_target(cc), opts.objs_dir, opts.cc_path, cc, mut disk)? } catch {
         NativeFault.Spawn { at, path } => fail EmitFault.CcSpawn { at, path }
         NativeFault.Cc { at, exit, stderr } => fail EmitFault.CcFailed { at, exit, stderr }
         NativeFault.Io { op, code, path } => fail EmitFault.Io { op, code, path }

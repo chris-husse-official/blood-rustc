@@ -168,8 +168,8 @@ pub struct DevSelection {
     pub sources: Map<blood.link.UnitId, compiler.UnitSource>
 }
 
-/// Pre-link native input proof pinned by `dev_native_inputs` so `blood.dev_arm64`
-/// can revalidate the exact fingerprinted objects and libraries after linking and
+/// Pre-link native input proof pinned by `dev_native_inputs` so the provider
+/// build can revalidate the exact fingerprinted objects and libraries after linking and
 /// before publishing a provider directory into the cache.
 pub struct DevNativePin {
     priv spec: NativeLinkSpec
@@ -183,7 +183,7 @@ pub struct DevNativePin {
 
 /// Mutable package inputs are resolved by the host, never by the planner.
 /// `proved` is `false` when native objects or link-side library, framework, or
-/// flag inputs could not be verified by `prove_native_inputs`, so arm64 dev image
+/// flag inputs could not be verified by `prove_native_inputs`, so dev image
 /// selection declines instead of caching a provider keyed without their bytes.
 pub struct DevPackage {
     priv dependencies: Vec<u8> = []

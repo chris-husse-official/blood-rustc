@@ -449,7 +449,7 @@ test "native_link_proof_agrees and DevGuard reject mismatched or reordered compi
         assert guard_mid.finish(mut disk) is .None
 
         // begin_dev must bind opts.{target, objs_dir, cc_path}, all non-native_objs LinkInputs
-        // fields, and the resolved dev_backend_for(opts) (not only an explicit .Some(.X64)).
+        // fields; every direct backend shares the guard.
         assert NativeBuildProof.begin_dev(opts, pkg_a, mut disk) is .Some
         let other_target = if target == "x86_64-unknown-linux-gnu" {
             "aarch64-unknown-linux-gnu"
@@ -460,8 +460,8 @@ test "native_link_proof_agrees and DevGuard reject mismatched or reordered compi
             ConductBuildOptions { target: other_target, ..opts.clone() },
             ConductBuildOptions { objs_dir: "$dir/other-objs", ..opts.clone() },
             ConductBuildOptions { cc_path: "$dir/other-cc", ..opts.clone() },
-            ConductBuildOptions { dev_backend: .Some(.X64), ..opts.clone() },
         ]
+        assert NativeBuildProof.begin_dev(ConductBuildOptions { dev_backend: .Some(.X64), ..opts.clone() }, pkg_a, mut disk) is .Some
         for bo in bad_opts {
             assert NativeBuildProof.begin_dev(bo, pkg_a, mut disk) is .None
         }
@@ -492,21 +492,6 @@ test "native_link_proof_agrees and DevGuard reject mismatched or reordered compi
             ..opts.clone()
         }
         assert NativeBuildProof.begin_dev(opts_ldir, pkg_a, mut disk) is .None
-
-        let old_backend = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_DEV_BACKEND") }
-        defer {
-            if old_backend is .Some(bv) {
-                blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", bv)
-            } else {
-                blood.drive_core.host_unsetenv("BLOOD_DEV_BACKEND")
-            }
-        }
-        let opts_env = ConductBuildOptions { dev_backend: .None, ..opts.clone() }
-        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "arm64")
-        assert NativeBuildProof.begin_dev(opts_env, pkg_a, mut disk) is .Some
-        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "x64")
-        assert NativeBuildProof.begin_dev(opts_env, pkg_a, mut disk) is .None
-        assert NativeBuildProof.begin_dev(opts, pkg_a, mut disk) is .Some
     }
 }
 

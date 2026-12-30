@@ -220,7 +220,7 @@ priv enum NativeProofCapture { Off, Record }
 priv enum NativeCcRoute {
     /// LLVM test binary (`k2_emit_cached_test_binary`, `EmitPurpose.Test`).
     LlvmTest
-    /// Direct arm64 dev image (`dev_package`, `blood.emit.dev_provider_cc`).
+    /// Direct dev image (`dev_package`, `blood.emit.dev_provider_cc`).
     DevProvider
 }
 
@@ -2123,13 +2123,12 @@ priv fn k2_native_spec_is_empty(spec: blood.emit.NativeLinkSpec) -> bool {
     k2_native_row_is_empty(k2_native_row(spec))
 }
 
-/// Map a resolved direct backend to its native C-compilation route. `dev_x64` declines all packages
-/// with native inputs (`compiler/emit/dev/selection.blood`), so only `.Arm64` uses
-/// `dev_provider_cc`.
+/// Map a resolved backend to its native C-compilation route: both direct backends compile a
+/// package's C through `dev_package` with `dev_provider_cc`.
 priv fn native_route_for_backend(backend: blood.emit.DevBackend) -> NativeCcRoute {
     match backend {
-        .Arm64 => .DevProvider
-        .Llvm | .X64 => .LlvmTest
+        .Arm64 | .X64 => .DevProvider
+        .Llvm => .LlvmTest
     }
 }
 
@@ -2211,7 +2210,11 @@ priv fn native_proof_check(
         return .Unprovable
     }
     let (cc_path, cc) = native_proof_cc(target, route) ?? return .Unprovable
-    let spec = k2_native_spec(row)
+    let declared = k2_native_spec(row)
+    let spec = match route {
+        .LlvmTest => declared
+        .DevProvider => blood.emit.dev_native_spec(declared, target)
+    }
     let host_cache: Option<str> = if route is .LlvmTest && row.c_sources.len() > 0 {
         guarded_host_obj_cache_dir(checkout_root)
     } else {
@@ -2424,25 +2427,16 @@ priv fn k2_verdicts_invalidate_native_routes(
 
 /// Reconcile shared `native_routes` after a direct-backend attempt that returned no image, was
 /// discarded before execution, or succeeded without capturing a `.Test` proof, without touching
-/// `observed_native`. On non-`.X64` backends, `blood.emit.dev_package` runs `prove_native_inputs`
-/// and `dev_selection_image` folds both `proved: false` and `dev_arm64.provision` fallbacks (such
-/// as a failed `dev_native_pin_holds` check or provider I/O error) into `.None`, so `.Missing`
-/// conservatively invalidates as `.Declined`. On `.X64`, `dev_package` skips native inputs, so
-/// `.Missing` remains a no-op. A non-`.Missing` `obs` keeps entries it confirms.
+/// `observed_native`. `blood.emit.dev_package` runs `prove_native_inputs` and
+/// `dev_selection_image` folds both `proved: false` and provider fallbacks (such as a failed
+/// `dev_native_pin_holds` check or provider I/O error) into `.None`, so `.Missing` conservatively
+/// invalidates as `.Declined`. A non-`.Missing` `obs` keeps entries it confirms.
 priv fn k2_verdicts_invalidate_direct_native(
     mut verdicts: K2Verdicts,
-    backend: blood.emit.DevBackend,
     native: blood.emit.NativeLinkSpec,
     obs: ObservedNativeProof,
 ) {
-    let effective: ObservedNativeProof = if obs is .Missing {
-        match backend {
-            .Arm64 | .Llvm => .Declined
-            .X64 => .Missing
-        }
-    } else {
-        obs.clone()
-    }
+    let effective: ObservedNativeProof = if obs is .Missing { .Declined } else { obs.clone() }
     k2_verdicts_invalidate_native_routes(mut verdicts, native, effective)
 }
 

@@ -216,7 +216,7 @@ fn read_launcher(path: str) -> Image needs { std.sys.Fs } fails { blood.dev.Fall
     off += 1u64
     if off + 32u64 >= bytes.len() { fail decline("short launcher") }
     let raw = bytes[off + 32u64..bytes.len()]
-    let expected = blood.hash_to_bytes(blood.digest("blood.x64.snapshot.v2", raw))
+    let expected = blood.hash_to_bytes(blood.digest("blood.x64.snapshot.v3", raw))
     for i in 0..32u64 { if expected[i] != bytes[off + i] { fail decline("damaged launcher") } }
     blood.dev.decode<Image>(raw)?
 }

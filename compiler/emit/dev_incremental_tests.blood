@@ -1499,11 +1499,14 @@ priv fn dev_native_run(argv: Vec<str>) needs { std.sys.Process } fails { std.sys
     }
 }
 
-priv fn build_static_answer(clang: str, dir: str, value: i32, out_lib: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn build_static_answer(clang: str, cflags: Vec<str>, dir: str, value: i32, out_lib: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let src = "$dir/answer.c"
     let obj = "$dir/answer.o"
     std.sys.Fs.write(src, std.bytes.of_str("int answer(void) { return $value; }\n"))?
-    dev_native_run([clang.clone(), "-arch", "arm64", "-mmacosx-version-min=15.0", "-c", src, "-o", obj.clone()])?
+    let argv: Vec<str> = [clang.clone()]
+    for f in cflags { argv.push(f.clone()) }
+    for a in ["-c", src, "-o", obj.clone()] { argv.push(a.clone()) }
+    dev_native_run(argv)?
     let _ = try std.sys.Fs.remove(out_lib)
     dev_native_run(["ar", "rcs", out_lib.clone(), obj])?
 }
@@ -1741,9 +1744,11 @@ test "dev_native_inputs fingerprints libs in search order and fails closed when 
         }
         assert !dev_native_inputs(mut disk, opts_colon_o, .Test, cc)?.proved
 
-        // 9. Non-arm64 x64 native specs stay empty and proved.
+        // 9. The x64 backend proves the same inputs, and refuses flags its shared provider cannot honour.
         let x64_pkg = dev_package(mut disk, ConductBuildOptions { dev_backend: .Some(.X64), link: opts_wl.link, ..base_opts }, .Test)?
-        assert x64_pkg.proved && x64_pkg.args.len() == 0u64 && x64_pkg.dependencies.len() == 0u64
+        assert !x64_pkg.proved
+        for flag in ["-static", "-shared", "-no-pie", "-s"] { assert x64_refuses_link_flag(flag) }
+        assert !x64_refuses_link_flag("-pthread")
     }
 }
 
@@ -1782,7 +1787,8 @@ test "dev_package invalidates arm64 provider on static library rebuild and decli
 
         // Build tiny static library returning 42, verify provider reuse when unchanged.
         let lib_path = "$native_dir/libanswer.a"
-        build_static_answer(clang, build_dir, 42, lib_path)?
+        let mac_cflags: Vec<str> = ["-arch", "arm64", "-mmacosx-version-min=15.0"]
+        build_static_answer(clang, mac_cflags, build_dir, 42, lib_path)?
         let bytes42 = std.sys.Fs.read(lib_path)?
         let lib_opts = ConductBuildOptions {
             link: NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_dirs: [native_dir.clone()], libs: ["answer"] } },
@@ -1866,7 +1872,7 @@ test "dev_package invalidates arm64 provider on static library rebuild and decli
         assert idx42_warm.image.imports.rpath == idx42.image.imports.rpath
 
         // Rebuild the static library at the exact same path returning 41 -> new provider key and output.
-        build_static_answer(clang, build_dir, 41, lib_path)?
+        build_static_answer(clang, mac_cflags, build_dir, 41, lib_path)?
         let bytes41 = std.sys.Fs.read(lib_path)?
         let pkg41 = dev_package(mut disk, lib_opts, .Test)?
         assert pkg41.proved && pkg41.dependencies != pkg42.dependencies

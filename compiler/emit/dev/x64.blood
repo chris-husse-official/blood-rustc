@@ -320,7 +320,7 @@ priv fn x64_install_direct(move objects: Vec<compiler.ObjImage>, consts: Vec<blo
     let entries = Map.new<str, blood.dev.Entry>()
     x64_entries(mut entries, dir.bodies)?
     let exports = Set.new<str>()
-    let staged = x64_units(move objects, mut entries, mut exports)?
+    let staged = x64_units(move objects, false, mut entries, mut exports)?
     let entry_slot = x64_entry_slot(roots, entries)?
     let image = blood.dev_x64.Image { root: cache.clone(), provider, roots: x64_roots(roots, entries) }
     blood.dev_x64.stage(mut image, staged)?
@@ -377,7 +377,11 @@ priv fn x64_runtime_c(sym: str) -> bool {
     compiler.rt_sig("@$sym") is .Some(row) && row.shape is .Function
 }
 
-priv fn x64_units(move objects: Vec<compiler.ObjImage>, mut entries: Map<str, blood.dev.Entry>, mut exports: Set<str>) -> Vec<blood.dev.DevUnit> fails { blood.dev.Fallback } {
+/// Bind each image's symbols to slots and imports, adding what the provider must expose to
+/// `exports`. `provider_c` says the provider links package objects or libraries: a `dlopen`ed
+/// provider keeps their symbols local, so C calls bind through its boundary, whose link resolves
+/// them to the package first and to libc otherwise.
+priv fn x64_units(move objects: Vec<compiler.ObjImage>, provider_c: bool, mut entries: Map<str, blood.dev.Entry>, mut exports: Set<str>) -> Vec<blood.dev.DevUnit> fails { blood.dev.Fallback } {
     let moved_entries = std.mem.replace<Map<str, blood.dev.Entry>>(mut entries, Map.new())
     let symbols = blood.dev.Symbols { entries: move moved_entries }
     defer { entries = std.mem.replace<Map<str, blood.dev.Entry>>(mut symbols.entries, Map.new()) }
@@ -392,7 +396,7 @@ priv fn x64_units(move objects: Vec<compiler.ObjImage>, mut entries: Map<str, bl
             if locals.contains(name) || symbols.entries.contains(name) || symbols.imports.contains(name) { continue }
             if name.starts_with(compiler.X64_C_IMPORT) {
                 let raw = name[compiler.X64_C_IMPORT.len..name.len].clone()
-                let provider: blood.dev.Provider = if x64_runtime_c(raw) { .Runtime } else { .System }
+                let provider: blood.dev.Provider = if provider_c || x64_runtime_c(raw) { .Runtime } else { .System }
                 if provider is .Runtime { let _ = exports.insert_str_view(raw) }
                 symbols.imports.insert_str_view(name, .Import { provider, name: raw })
             } else {
@@ -1995,6 +1999,7 @@ priv struct X64ProvisionPayload {
     priv modules: Vec<str>
     priv toolchain: str
     priv dependencies: Vec<u8>
+    priv native_pin: Option<DevNativePin> = .None
 }
 
 /// Scalar worker, optimization, and link-mode settings for `x64_provision_modules_at_pinned`.
@@ -2024,12 +2029,13 @@ priv fn x64_provision_modules_at_pinned(
     let (lld_flag, lld_tag, lld_path) = x64_lld_choice(clang, link_args)
     let linker_id = x64_linker_id(clang, lld_tag, lld_path) ?? fail blood.dev.Fallback { reason: "cannot identify x64 provider linker" }
     x64_verify_provider_tool(clang, cc.target, link_args, pin, "provider toolchain changed during recipe probe")?
-    let X64ProvisionPayload { modules, toolchain, dependencies } = payload
+    let X64ProvisionPayload { modules, toolchain, dependencies, native_pin } = payload
     let input = blood.dev_x64.ProviderInput {
         modules, clang: clang.clone(), toolchain,
         dependencies, link_args: link_args.clone(), workers: opts.workers,
         compile_flags, lld_flag, linker_id, compiler_id, layer1_link: opts.layer1_link,
         tool_target: cc.target.clone(), pinned_tool: .Some(pin.clone()),
+        native_pin,
     }
     if !use_libllvm {
         return blood.dev_x64.provision(root, input)?
@@ -2072,7 +2078,7 @@ priv fn x64_provision(move req: DevCold, entries: Map<str, blood.dev.Entry>, glu
     modules.push(boundary)
     x64_provision_modules_at_pinned(
         req.cache,
-        X64ProvisionPayload { modules: move modules, toolchain: move req.toolchain, dependencies: move req.source.dependencies },
+        X64ProvisionPayload { modules: move modules, toolchain: move req.toolchain, dependencies: move req.source.dependencies, native_pin: move req.native_pin },
         req.clang, req.source.link_args, cc,
         X64ProvisionOpts { workers: req.workers, opt: 0i32, layer1_link: false },
         .Some(pinned),
@@ -2088,7 +2094,7 @@ priv fn x64_project_delta(move inputs: Vec<compiler.UnitInput>, graph: DevGraphS
     }
     x64_entries(mut entries, staged) ?? return dev_patch_miss("slot collision")
     let imports = Set.new<str>()
-    let units = x64_units(move plan.objects, mut entries, mut imports) ?? return dev_patch_miss("invalid fixups")
+    let units = x64_units(move plan.objects, false, mut entries, mut imports) ?? return dev_patch_miss("invalid fixups")
     blood.dev_x64.stage(mut image, units) ?? return dev_patch_miss("stage edit")
     for id in staged.keys_view() {
         if staged.get_cloned(id) is .Some(body) { dir.bodies.insert(id, body) }
@@ -2142,7 +2148,8 @@ priv fn x64_install(move projection: DevProjection, dir: DevDirectory, roots: De
     let entries = Map.new<str, blood.dev.Entry>()
     x64_entries(mut entries, dir.bodies)?
     let exports = projection.exports
-    let staged = x64_units(move projection.objects, mut entries, mut exports)?
+    let native = projection.request.source.link_args.len() != 0
+    let staged = x64_units(move projection.objects, native, mut entries, mut exports)?
     let root = projection.request.cache.clone()
     let (built, used_l1): (blood.dev_x64.Provision, Option<ResolvedLayer1>) = match move projection.layer1 {
         .Some(l1) if projection.simple_main_no_site => {
@@ -2154,7 +2161,7 @@ priv fn x64_install(move projection: DevProjection, dir: DevDirectory, roots: De
         }
         _ => (x64_provision(move projection.request, entries, projection.glue, move exports, cc, move pinned)?, .None)
     }
-    let image = blood.dev_x64.Image { root, provider: built.provider, roots: x64_roots(roots, entries) }
+    let image = blood.dev_x64.Image { root, provider: built.provider, roots: x64_roots(roots, entries), native }
     blood.dev_x64.stage(mut image, staged)?
     (image, entries, built.tools, used_l1)
 }

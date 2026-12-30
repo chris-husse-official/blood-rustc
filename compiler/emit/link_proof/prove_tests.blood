@@ -669,3 +669,41 @@ test "prove_native_inputs folds init_sections for previously hashed ELF implicit
         assert cyc.init_sections is .Unknown { .. }
     }
 }
+
+test "prove_native_inputs trusts the toolchain for an explicit implicit-stem library, and only the toolchain" {
+    provide { std.os.Libc } {
+        let cc = CcIdentity { version: "clang-18", target: "x86_64-unknown-linux-gnu", flags: ["-O0"] }
+        let elf_v1 = lpt_valid_ar_for(cc.target, "v1")
+        let elf_v2 = lpt_valid_ar_for(cc.target, "v2")
+        let script = std.bytes.of_str("GROUP ( libgcc_s.so.1 -lgcc )\n")
+        for (lib, flag) in [("m", ""), ("gcc_s", ""), ("", "-lgcc_s")] {
+            let inputs = blood.drive_core.LinkInputs {
+                lib_dirs: ["/u"],
+                libs: if lib == "" { [] } else { [lib.clone()] },
+                ld_flags: if flag == "" { [] } else { [flag.clone()] },
+            }
+            let spec = NativeLinkSpec { inputs }
+            let stem = if lib == "" { "gcc_s" } else { lib.clone() }
+            // A distribution's ld script outside the package's directories does not refuse the package.
+            let mem = blood.drive_core.mem_files()
+            blood.drive_core.disk_replace(mut mem, "/usr/lib/x86_64-linux-gnu/lib$stem.so", script)?
+            let .Some(system) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) else { return assert false }
+            // A copy in the package's own directory wins the link, so its bytes are the proof's.
+            blood.drive_core.disk_replace(mut mem, "/u/lib$stem.a", elf_v1)?
+            let .Some(own1) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) else { return assert false }
+            blood.drive_core.disk_replace(mut mem, "/u/lib$stem.a", elf_v2)?
+            let .Some(own2) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) else { return assert false }
+            assert !own1.input_digest.eq(system.input_digest) && !own2.input_digest.eq(own1.input_digest)
+            blood.drive_core.disk_replace(mut mem, "/u/lib$stem.so", script)?
+            assert prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) is .None
+        }
+        // The system `libgcc_s.so` script names `libgcc_s.so.1` bare, so a package copy still shadows it.
+        let gcc = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_dirs: ["/u"], libs: ["gcc_s"] } }
+        let mem = blood.drive_core.mem_files()
+        blood.drive_core.disk_replace(mut mem, "/u/libgcc_s.so.1", script)?
+        assert prove_native_inputs(gcc, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) is .None
+        // Any other library must still be found.
+        let other = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_dirs: ["/u"], libs: ["answer"] } }
+        assert prove_native_inputs(other, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) is .None
+    }
+}

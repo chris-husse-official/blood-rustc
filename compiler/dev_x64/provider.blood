@@ -36,6 +36,9 @@ pub struct ProviderInput {
     /// and (when in-process) `libLLVM` under `lock_provider` and immediately before publishing
     /// `.o`, `.digest`, `.so`, or `.link`. When `None`, entry points capture the live snapshot.
     pub pinned_tool: Option<blood.emit.DevProviderTool> = .None
+    /// Proof of the package inputs in `link_args`, re-verified after the link and before anything
+    /// is published.
+    native_pin: Option<blood.emit.DevNativePin> = .None
 }
 
 @derive(Copy)
@@ -433,6 +436,9 @@ priv fn link_provider(root: str, src: ProviderInput, plan: ProviderPlan, dir: st
     }
     let id = hash_file(lib)?
     verify_provider_tool_pin(src, pin)?
+    if src.native_pin is .Some(native) && !blood.emit.dev_native_pin_holds(native) {
+        fail decline("native link inputs changed during provider link")
+    }
     for k in 0u64..plan.missing.len() {
         let at = plan.missing[k]
         std.sys.Fs.rename(staged_module_path(dir, at), plan.objects[at]) ?? fail decline("publish module $at")

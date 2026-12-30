@@ -335,7 +335,7 @@ test "arm_pdeathsig kills a forked child in its own process group when its paren
 priv fn write_crafted_launcher(path: str, prefix: Vec<u8>, raw: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes: Vec<u8> = []
     for i in 0u64..prefix.len() { bytes.push(prefix[i]) }
-    let id = blood.digest("blood.x64.snapshot.v2", raw.view_of())
+    let id = blood.digest("blood.x64.snapshot.v3", raw.view_of())
     for b in blood.hash_to_bytes(id) { bytes.push(b) }
     for i in 0u64..raw.len() { bytes.push(raw[i]) }
     std.sys.Fs.write(path, bytes)?
@@ -1310,7 +1310,7 @@ test "read_launcher rejects a launcher one byte over LAUNCHER_MAX_BYTES" {
             let head_dst = big.slice_mut(0u64, header.len())
             for i in 0..header.len() { head_dst[i] = header[i] }
         }
-        let id = blood.digest("blood.x64.snapshot.v2", big.view_of()[header.len() + 32u64..big.len()])
+        let id = blood.digest("blood.x64.snapshot.v3", big.view_of()[header.len() + 32u64..big.len()])
         let digest = blood.hash_to_bytes(id)
         {
             let digest_dst = big.slice_mut(header.len(), header.len() + 32u64)

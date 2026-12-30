@@ -4788,3 +4788,121 @@ test "x64: x64_lld_choice probes Clang default linker via -### and forwards -B d
         assert f_exp is .None && t_exp == "explicit" && p_exp == .Some("$bin/ld")
     }
 }
+
+/// Build `prod` for x64 with the package link inputs in `opts`, in a fresh query cache.
+priv fn dx_native_image(
+    ws_store: str, prod: blood_core.Product, app_pkg: blood.PkgMeta, qcache: str,
+    opts: ConductBuildOptions, identity: BinaryIdentity, out: str,
+) -> Option<blood.dev_x64.Image> needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, EmitFault } {
+    let disk = blood.drive_core.system_disk()
+    let package = dev_package(mut disk, opts, .Dev)?
+    std.sys.Fs.make_dir_all(qcache)?
+    let owner = blood.store_v2.recover_tip(ws_store)?
+    let cs = blood.query.QuerySession.check(move owner, di_objc_req(prod, app_pkg, qcache, DX_TARGET))?
+    defer { cs.close() }
+    assert cs.is_clean()
+    let link = cs.selected_link(prod)?
+    let built = provide { NoDevProviderProbe } { dev_selection_image(mut cs, prod, link, .Dev, opts, identity, out, Map.new(), move package)? }
+    let .Some(published) = built else { return .None }
+    let .X64(image) = published.image else { return .None }
+    .Some(image)
+}
+
+test "x64_provider_links_static_archive" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    provide { std.os.Libc, std.sys.Host } {
+        blood.dev_x64.enable_test_host_override()
+        let names: Vec<str> = ["BLOOD_DEV_BACKEND", "BLOOD_DEV_STANDALONE", "BLOOD_DEV_STRICT", "BLOOD_DEV_FRESH", "BLOOD_DEV_PROVISION", "BLOOD_DEV_STATS", "BLOOD_DEV_CAPTURE_PID", "BLOOD_VERIFY", "LIBRARY_PATH"]
+        let saved = dx_save_env(names)
+        defer { dx_restore_env(names, saved) }
+        for nm in names { native_test_unsetenv(nm) }
+
+        let root_raw = std.os.temp_dir(provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? "/tmp", "blood-x64-native")?
+        defer { std.sys.Fs.remove_tree(root_raw) ?? () }
+        let root = std.sys.Fs.resolve(root_raw)?
+        let native_dir = "$root/native"
+        let build_dir = "$root/build"
+        let objs_dir = "$root/objs"
+        for d in [native_dir.clone(), build_dir.clone(), objs_dir.clone()] { std.sys.Fs.make_dir_all(d)? }
+
+        let app_pkg = blood.PkgMeta {
+            id: blood.PackageId.of_root("pkg/app"), trust: .Std, allow_ffi: true, is_root: true,
+            is_external: false, caps: blood.Cap.Ffi.bit() | blood.Cap.Unsafe.bit(),
+            test_caps: blood.Cap.Ffi.bit() | blood.Cap.Unsafe.bit(), root: "pkg/app", entry: "",
+        }
+        let ws_store = "$root/store"
+        let cuts = blood.store_v2.Cuts {}
+        blood.store_v2.initialize(ws_store, blood.query.IMAGE_WRITER, blood.query.IMAGE_BRANCH, mut cuts)?
+        let pkg_names = Map.new<blood.PackageId, str>()
+        pkg_names.insert(app_pkg.id, "app")
+        let main_id: Option<blood_core.DefId> = .None
+        {
+            let owner = blood.store_v2.recover_tip(ws_store)?
+            di_objc_ingest(mut owner, app_pkg, pkg_names, "namespace app;\nextern service Native {\n    fn answer() -> i32 = \"answer\";\n}\nfn main() -> u8 {\n    let got = provide { Native } { Native.answer() }\n    if got == 42i32 { 42u8 } else { 41u8 }\n}\n", "native")?
+            main_id = dx_l1_find_def(mut owner, "app", "main")?
+            let publish_cuts = blood.store_v2.Cuts {}
+            owner.publish(mut publish_cuts)?
+        }
+        let prod = blood.query.member_product(main_id ?? fail NotFound {}, .Link)
+        let emitter = compiler.unit_emitter_id(blood.Hash.def(dx_hash(501)), "")?
+        let identity = BinaryIdentity { image: dx_hash(502), stages: blood.drive_core.StageIds.ephemeral("dx-native"), emitter, query: dx_hash(502) }
+
+        let clang = blood.drive_core.cc_program()
+        let lib_path = "$native_dir/libanswer.a"
+        let opts = ConductBuildOptions {
+            target: DX_TARGET, objs_dir, cc_path: clang.clone(), dev_backend: .Some(.X64), strict: true, jobs: 1u64,
+            link: NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_dirs: [native_dir], libs: ["answer", "m", "dl"], ld_flags: ["-pthread"] } },
+        }
+        let has_host = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_DEV_TEST_HOST") } is .Some(h) && h != ""
+
+        // The archive's C is linked into the provider and called directly; nothing falls back to LLVM.
+        build_static_answer(clang, ["-fPIC"], build_dir, 42, lib_path)?
+        let stats = "$root/stats"
+        blood.drive_core.host_setenv("BLOOD_DEV_STATS", stats)
+        let .Some(img42) = dx_native_image(ws_store, prod, app_pkg, "$root/qc-42", opts, identity, "$root/prog42")? else { return assert false }
+        assert std.sys.decode_utf8_lossy(std.sys.Fs.read(stats)?).starts_with("backend=x64 mode=cold")
+        assert !std.sys.Fs.exists("$stats.declines")?
+        if has_host { assert std.sys.Process.run_status(std.sys.command("$root/prog42"))?.status == .Code(42) }
+
+        // Unchanged inputs keep the provider; a rebuilt archive at the same path names a new one.
+        let .Some(same) = dx_native_image(ws_store, prod, app_pkg, "$root/qc-same", opts, identity, "$root/prog-same")? else { return assert false }
+        assert same.provider == img42.provider
+        build_static_answer(clang, ["-fPIC"], build_dir, 7, lib_path)?
+        let .Some(img7) = dx_native_image(ws_store, prod, app_pkg, "$root/qc-7", opts, identity, "$root/prog7")? else { return assert false }
+        assert img7.provider != img42.provider
+        if has_host { assert std.sys.Process.run_status(std.sys.command("$root/prog7"))?.status == .Code(41) }
+
+        // An archive swapped while the provider links is caught before anything is published.
+        let swapped = "$root/swapped.a"
+        std.sys.Fs.write(swapped, std.sys.Fs.read(lib_path)?)?
+        build_static_answer(clang, ["-fPIC"], build_dir, 9, lib_path)?
+        let wrap_dir = "$root/wrap"
+        std.sys.Fs.make_dir_all(wrap_dir)?
+        let fired = "$root/fired"
+        let real_clang = cc_find_path_in(clang, blood.drive_core.env_text("PATH"), [], blood.drive_core.host_path_style()) ?? fail NotFound {}
+        let wrap = dx_write_named_tool(wrap_dir, "clang", std.bytes.of_str("#!/bin/sh\nfor a in \"$$@\"; do\n  if [ \"$$a\" = \"-o\" ] && [ \"$$1\" = \"-shared\" ] && [ ! -e \"$fired\" ]; then\n    : > \"$fired\"\n    /bin/cp -f \"$swapped\" \"$lib_path\"\n  fi\ndone\nexec \"$real_clang\" \"$$@\"\n"))?
+        let raced = try {
+            let _ = dx_native_image(ws_store, prod, app_pkg, "$root/qc-race", ConductBuildOptions { cc_path: wrap, objs_dir: "$root/race-objs", ..opts.clone() }, identity, "$root/prog-race")?
+            ""
+        } catch {
+            EmitFault.BodyGap { item: "dev", reason } => reason
+            e => fail e
+        }
+        assert raced == "native link inputs changed during provider link"
+        assert std.sys.Fs.exists(fired)?
+
+        // Inputs no proof covers, and flags a shared provider cannot honour, are refused by name.
+        for flag in ["-Wl,--whole-archive", "-static", "-shared", "-no-pie", "-s"] {
+            let inputs = blood.drive_core.LinkInputs { ld_flags: [flag.clone()], ..opts.link.inputs.clone() }
+            let bad = ConductBuildOptions { link: NativeLinkSpec { inputs }, ..opts.clone() }
+            let refused = try {
+                let _ = dx_native_image(ws_store, prod, app_pkg, "$root/qc-bad", bad, identity, "$root/prog-bad")?
+                ""
+            } catch {
+                EmitFault.BodyGap { item: "dev", reason } => reason
+                e => fail e
+            }
+            assert refused == "unprovable package link inputs"
+        }
+    }
+}

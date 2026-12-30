@@ -13,6 +13,9 @@ pub struct Image {
     provider: blood.Hash
     bodies: Vec<blood.Hash> = []
     roots: RootPlan
+    /// The provider links package-native code, whose constructors run when it is loaded, so no
+    /// supervisor that loaded it serves a second request.
+    native: bool = false
 }
 
 /// Verify without creating that `path` is a real `0700` directory (not a symlink) owned by the
@@ -459,7 +462,7 @@ pub fn publish_launcher_digest(path: str, image: Image, domain: str) -> blood.Ha
     let header = "#!$exe $RUN_FLAG\n"
     if header.len >= 256 || exe.contains(" ") || exe.contains("\t") || exe.contains("\n") { fail decline("unsupported interpreter path") }
     let raw = blood.dev.encode(image)
-    let id = blood.digest("blood.x64.snapshot.v2", raw.view_of())
+    let id = blood.digest("blood.x64.snapshot.v3", raw.view_of())
     let bytes = std.bytes.of_str(header)
     bytes.reserve_u8(32u64 + raw.len())
     bytes.push_bytes(blood.hash_to_bytes(id))

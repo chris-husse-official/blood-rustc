@@ -908,10 +908,9 @@ pub struct NativeBuildProof.DevGuard {
 
 /// Capture a pre-link `.Test` proof for `package` using `package`'s pinned compiler identity and
 /// ordered compiled `c_sources` objects. Returns `.None` when `package` was not pinned on a system
-/// disk, when `dev_backend_for(opts)` resolves to `.X64`, when `opts`'s `target`, `objs_dir`,
-/// `cc_path`, or non-`native_objs` `link.inputs` fields differ from the pin, when the pinned
-/// `native_objs` do not start with `opts.link.inputs.native_objs`, or when the source spec cannot
-/// be proved.
+/// disk, when `opts`'s `target`, `objs_dir`, `cc_path`, or non-`native_objs` `link.inputs` fields
+/// differ from the pin, when the pinned `native_objs` do not start with
+/// `opts.link.inputs.native_objs`, or when the source spec cannot be proved.
 pub fn NativeBuildProof.begin_dev(
     opts: ConductBuildOptions,
     package: DevPackage,
@@ -919,7 +918,7 @@ pub fn NativeBuildProof.begin_dev(
 ) -> Option<NativeBuildProof.DevGuard> needs { std.os.Libc } {
     if !disk.is_system() || !package.proved { return .None }
     let .Some(pin) = package.native_pin else { return .None }
-    if !pin.disk_is_system || dev_backend_for(opts) is .X64 { return .None }
+    if !pin.disk_is_system { return .None }
     if pin.target != opts.target || pin.objs_dir != opts.objs_dir || pin.cc_path != opts.cc_path {
         return .None
     }
@@ -943,10 +942,11 @@ pub fn NativeBuildProof.begin_dev(
     for i in declared.len()..pinned.len() {
         compiled.push(pinned[i].clone())
     }
-    let .Some(before) = prove_native_inputs(opts.link, .Test, .Executable, pin.target, pin.objs_dir, pin.cc_path, pin.cc, mut disk) else {
+    let spec = dev_native_spec(opts.link, pin.target)
+    let .Some(before) = prove_native_inputs(spec, .Test, .Executable, pin.target, pin.objs_dir, pin.cc_path, pin.cc, mut disk) else {
         return .None
     }
-    .Some(NativeBuildProof.DevGuard { spec: opts.link.clone(), pin: pin.clone(), compiled, before })
+    .Some(NativeBuildProof.DevGuard { spec, pin: pin.clone(), compiled, before })
 }
 
 /// Re-verify `guard`'s `DevNativePin` and re-prove the source spec after direct-image selection,

@@ -947,10 +947,9 @@ test "deferred native verdict probes preserve batch eviction, cold revocation, a
             .On(store) => assert store.observed_native.get_cloned(id_sg5) == .Some(.Proved { route: sg_route, digest: dig_sg_c })
         }
 
-        // 7. Direct-backend no-image / uncaptured attempts: `.X64` skips `dev_package` so
-        //    `.Missing` keeps the shared `.Proved` entry; `.Arm64` ran `dev_package` so `.Missing`
-        //    and mismatched `.Proved` drop it without touching `observed_native`, while a
-        //    confirming `.Proved` (discarded built cohort) keeps it.
+        // 7. Direct-backend no-image / uncaptured attempts ran `dev_package`, so `.Missing` and
+        //    mismatched `.Proved` drop the shared `.Proved` entry without touching
+        //    `observed_native`, while a confirming `.Proved` (discarded built cohort) keeps it.
         let id_sg6 = blood_core.DefId { hi: 3, lo: 7 }
         let t_sg6 = kv_selected(id_sg6, "sg_app.six", host, .Pure, .Native)
         k2_verdicts_defer_native_test(mut h3.verdicts, sg_pkg, sg_route, sg_pending.clone(), id_sg6, t_sg6)
@@ -958,13 +957,12 @@ test "deferred native verdict probes preserve batch eviction, cold revocation, a
             mut h3.verdicts, (sg_pkg.clone(), sg_route), sg_cfg, .Writable,
             .Proved { print: print_sg_b, digest: dig_sg_c, pending: sg_pending.clone() },
         )
-        k2_verdicts_invalidate_direct_native(mut h3.verdicts, .X64, sg_spec, .Missing)
-        k2_verdicts_invalidate_direct_native(mut h3.verdicts, .Arm64, sg_spec, .Proved { route: sg_route, digest: dig_sg_c })
+        k2_verdicts_invalidate_direct_native(mut h3.verdicts, sg_spec, .Proved { route: sg_route, digest: dig_sg_c })
         match h3.verdicts {
             .Off => assert false
             .On(store) => assert store.native_routes.contains((sg_pkg.clone(), sg_route))
         }
-        k2_verdicts_invalidate_direct_native(mut h3.verdicts, .Arm64, sg_spec, .Missing)
+        k2_verdicts_invalidate_direct_native(mut h3.verdicts, sg_spec, .Missing)
         match h3.verdicts {
             .Off => assert false
             .On(store) => {
@@ -977,7 +975,7 @@ test "deferred native verdict probes preserve batch eviction, cold revocation, a
             mut h3.verdicts, (sg_pkg.clone(), sg_route), sg_cfg, .Writable,
             .Proved { print: print_sg_b, digest: dig_sg_c, pending: sg_pending.clone() },
         )
-        k2_verdicts_invalidate_direct_native(mut h3.verdicts, .Arm64, sg_spec, .Proved { route: sg_route, digest: dig_sg_b })
+        k2_verdicts_invalidate_direct_native(mut h3.verdicts, sg_spec, .Proved { route: sg_route, digest: dig_sg_b })
         match h3.verdicts {
             .Off => assert false
             .On(store) => assert !store.native_routes.contains((sg_pkg.clone(), sg_route))

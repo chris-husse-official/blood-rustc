@@ -1007,6 +1007,7 @@ priv fn selection_publish_x64_provider(
     move pre_tool: Option<DevProviderTool>,
     move dir: DevDirectory,
     move roots: DevRoots,
+    move package: DevPackage,
     move projection: DevProjection,
     start: u64,
 ) -> DevPublished needs { std.os.Libc, std.sys.Fs } fails { EmitFault, blood.dev.Fallback } {
@@ -1015,6 +1016,7 @@ priv fn selection_publish_x64_provider(
     if cc.trust is .Unverified { fail blood.dev.Fallback { reason: "unverified compiler default config" } }
     let apple_objc = projection.request.source.rt.apple_objc
     let pin = pre_tool.clone() ?? fail blood.dev.Fallback { reason: "provider toolchain changed or could not be pinned" }
+    dev_attach(mut projection.request, move package)
     let (image, entries, tools, used_l1) = x64_install(move projection, dir, roots, cc, move pin)?
     let output = if c.purpose is .Test { "" } else { path.clone() }
     let (ack, primary_digest) = x64_publish_digest(image, output)?
@@ -1120,7 +1122,8 @@ priv fn selection_cold(
     let prepared: Option<SelectionPrepared> = .None
     let reused: Option<(DirectWorkerCtx, DirectEmitInput, DevUnits, u64, u64)> = .None
     let scc = x64_standalone_cc(c.target)
-    if c.backend is .X64 && c.selection is .Single && c.purpose is .Dev && path != "" && x64_standalone_requested() {
+    // A standalone image links nothing, so it cannot carry package objects or libraries.
+    if c.backend is .X64 && c.selection is .Single && c.purpose is .Dev && path != "" && package.args.len() == 0u64 && x64_standalone_requested() {
         if selection_try_standalone(
             mut cs, mut selection,
             SelectionStandaloneEnv { stream, path, scc, host_cache, host_cache_access, start, strict },
@@ -1172,8 +1175,8 @@ priv fn selection_cold(
     if c.backend is .X64 {
         return try {
             selection_publish_x64_provider(
-                c, stream, path, move cc, move pre_tool, move dir, move roots, move projection,
-                start,
+                c, stream, path, move cc, move pre_tool, move dir, move roots, move package,
+                move projection, start,
             )?
         } catch {
             blood.dev.Fallback { reason } => fail DevColdDecline { kind: .Transient, reason }
@@ -1288,7 +1291,6 @@ priv fn dev_image_backend(purpose: blood.drive_core.EmitPurpose, req_target: str
     let backend: DevBackend = if dev_x64_candidate(purpose, req_target, opts) { .X64 }
         else if dev_arm64_candidate(purpose, req_target, opts) { .Arm64 }
         else { let _ = selection_decline_published("target", strict)?; return .None }
-    if backend is .X64 && dev_has_native(opts) { let _ = selection_decline_published("package native inputs", strict)?; return .None }
     if opts.target != req_target || opts.objs_dir == "" { let _ = selection_decline_published("target or object cache", strict)?; return .None }
     let objs_fd = emit_ensure_real_dir(opts.objs_dir)?
     std.os.DirFd.close_quiet(move objs_fd)
@@ -1305,7 +1307,7 @@ priv fn dev_image_contract(cs: blood.query.QuerySession, move target: DevTarget,
 }
 
 priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContract, single_rows: Vec<blood.query.DevRow>, stream: Option<DevStream>, opts: ConductBuildOptions, path: str, sources: Map<blood.link.UnitId, compiler.UnitSource>, move package: DevPackage, start: u64, strict: bool) -> Option<DevPublished> needs { std.os.Libc, std.sys.Fs, DevProviderProbe } fails { EmitFault } {
-    if contract.backend is .Arm64 && !package.proved {
+    if !package.proved {
         return selection_decline_published("unprovable package link inputs", strict)?
     }
     let fd: Option<blood.host.Lock> = if stream is .Some(held) {

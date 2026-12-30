@@ -563,7 +563,7 @@ fn k2_prepare_choice_cohort(
             }
             let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
             if assembled is .None || link_obs is .Missing {
-                k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, native, link_obs)
+                k2_verdicts_invalidate_direct_native(mut h.verdicts, native, link_obs)
             }
             let accepted = k2_accept_assembled(h.policy, move assembled, move native)?
             if accepted is .Some(_) {
@@ -718,7 +718,7 @@ fn k2_prepare_choice(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Sess
         }
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if assembled is .None || link_obs is .Missing {
-            k2_verdicts_invalidate_direct_native(mut h.verdicts, backend, native, link_obs)
+            k2_verdicts_invalidate_direct_native(mut h.verdicts, native, link_obs)
         }
         let accepted = k2_accept_assembled(h.policy, move assembled, move native)?
         if accepted is .Some(_) {

@@ -1326,7 +1326,7 @@ test "publish_launcher_digest preserves header, snapshot digest, and payload byt
         let lbytes = std.sys.Fs.read(lpath)?
         assert blood.digest(out_domain, lbytes.view_of()) == ldig
         let raw = blood.dev.encode(img)
-        let snap_id = blood.digest("blood.x64.snapshot.v2", raw.view_of())
+        let snap_id = blood.digest("blood.x64.snapshot.v3", raw.view_of())
         let exe = host_exe()?
         let want_header = std.bytes.of_str("#!$exe $RUN_FLAG\n")
         assert lbytes.len() == want_header.len() + 32u64 + raw.len()

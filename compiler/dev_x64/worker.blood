@@ -261,7 +261,7 @@ fn exchange(fd: i32, request: Request) -> Ack needs { std.os.Libc } fails { bloo
 /// A supervisor refusal is final even if it has already closed the socket.
 fn ready(mut request: Request) -> (i32, Ack) needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
     let idle_ms = blood.dev.worker_idle_ms("BLOOD_WORKER_IDLE_MS")
-    request.one_shot = idle_ms == 0
+    request.one_shot = idle_ms == 0 || request.image.native
     let mode = DialMode.Fast
     loop {
         let fd = connect(request.image, mode, idle_ms)?
