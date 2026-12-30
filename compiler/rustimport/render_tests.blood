@@ -17,9 +17,22 @@ priv fn demo_ref(name: str, mutable: bool) -> str { "{\"kind\": \"ref\", \"mut\"
 priv fn demo_param(name: str, type: str) -> str { "{\"name\": \"$name\", \"type\": $type}" }
 priv fn demo_returns(result: str) -> str { "\"result\": $result, \"error\": null, \"borrows\": null" }
 
+/// [[demo_view]] with a take function for the elements of `lists`.
+priv fn demo_lists(types: str, functions: str, lists: [str]) -> str {
+    let takes = std.text.join([demo_take(of, "0take_$of") for of in lists], ", ")
+    demo_view(types, functions).replace("\"skipped\"", "\"takes\": [$takes], \"skipped\"")
+}
+priv fn demo_take(of: str, name: str) -> str { "{\"of\": {\"kind\": \"$of\"}, \"symbol\": \"__blood_demo__$name\"}" }
+priv fn demo_vec(of: str) -> str { "{\"kind\": \"vec\", \"of\": {\"kind\": \"$of\"}}" }
+
 priv const U64: str = "{\"kind\": \"u64\"}"
 priv const UNIT: str = "{\"kind\": \"unit\"}"
 priv const TEXT: str = "{\"kind\": \"str\"}"
+priv const STRING: str = "{\"kind\": \"string\"}"
+/// Plain data that owns a text, and a list below an `Option`.
+priv const REPORT: str = "{\"name\": \"Report\", \"kind\": \"struct\", \"fields\": [{\"name\": \"text\", \"type\": {\"kind\": \"string\"}}, {\"name\": \"sizes\", \"type\": {\"kind\": \"option\", \"of\": {\"kind\": \"vec\", \"of\": {\"kind\": \"u32\"}}}}, {\"name\": \"words\", \"type\": {\"kind\": \"u64\"}}]}"
+/// An error of which only the text crosses.
+priv const MESSAGE: str = "{\"name\": \"Fault\", \"kind\": \"message\"}"
 /// An owned object and a `Copy` type with private fields.
 priv const OPAQUE: str = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 12, \"drop\": \"__blood_demo__Rope__drop\"}, {\"name\": \"Cut\", \"kind\": \"inline\", \"size\": 16}"
 
@@ -271,6 +284,162 @@ test "borrowed_text_and_slices_are_left_out" {
     let tail = "\"result\": {\"kind\": \"option\", \"of\": $slice}, \"error\": null, \"borrows\": 0"
     let r = render(demo_view("", demo_fn("", "tail", demo_param("xs", slice), tail)))?
     assert why_skipped(r, "tail") == "returns a borrowed slice, which this Blood cannot lend yet"
+}
+
+test "renders_owned_text" {
+    let functions = "${demo_fn("", "echo", demo_param("text", TEXT), demo_returns(STRING))}, ${demo_fn("", "find", "", demo_returns("{\"kind\": \"option\", \"of\": $STRING}"))}"
+    let r = render(demo_lists("", functions, ["u8"]))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+/// `demo::echo`
+pub fn echo(text: str) -> str needs { Rust } {
+    let out: [u64; 3] = [0; 3]
+    let status = Rust.echo(mut out, text_bytes(text), text.len())
+    assert status == 0
+    take_text(out, 0)
+}
+""")
+    assert r.source.contains("    let out: [u64; 4] = [0; 4]\n")
+    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(take_text(out, 1)) }\n")
+    // One buffer, which the text takes over.
+    assert r.source.contains("""
+priv fn take_text(words: [u64], at: u64) -> str needs { Rust } {
+    let assert .Ok(text) = try take_u8(words, at).into_str()
+    text
+}
+""")
+}
+
+test "renders_owned_lists" {
+    let functions: Vec<str> = [demo_fn("", "all_$of", "", demo_returns(demo_vec(of))) for of in ["u32", "usize", "isize", "bool", "f64"]]
+    let r = render(demo_lists("", std.text.join(functions, ", "), ["bool", "f64", "isize", "u32", "u64", "usize"]))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+pub fn all_u32() -> std.Vec<u32> needs { Rust } {
+    let out: [u64; 3] = [0; 3]
+    let status = Rust.all_u32(mut out)
+    assert status == 0
+    take_u32(out, 0)
+}
+""")
+    assert r.source.contains("""
+priv fn take_u32(words: [u64], at: u64) -> std.Vec<u32> needs { Rust } {
+    let parts: [u64; 3] = [words[at], words[at + 1], words[at + 2]]
+    let list: std.Vec<u32> = std.Vec.filled(parts[1], 0)
+    let status = Rust.take_u32(parts, mut list)
+    assert status == 0
+    list
+}
+""")
+    assert r.source.contains("    priv fn take_u32(@ptr parts: [u64], @ptr mut list: [u32]) -> u8 = \"__blood_demo__0take_u32\"\n")
+    // 64 bits in Blood, but with a take function of its own.
+    assert r.source.contains("pub fn all_usize() -> std.Vec<u64> needs") && r.source.contains("pub fn all_isize() -> std.Vec<i64> needs")
+    assert r.source.contains("    priv fn take_usize(@ptr parts: [u64], @ptr mut list: [u64]) -> u8 = \"__blood_demo__0take_usize\"\n")
+    assert r.source.contains("priv fn take_bool(words: [u64], at: u64) -> std.Vec<bool> needs") && r.source.contains("std.Vec.filled(parts[1], false)")
+    assert r.source.contains("priv fn take_f64(words: [u64], at: u64) -> std.Vec<f64> needs") && r.source.contains("std.Vec.filled(parts[1], 0.0)")
+    // Nothing for what no result has.
+    assert !r.source.contains("take_u64") && !r.source.contains("take_text")
+}
+
+test "plain_data_can_own_text_and_lists" {
+    let rejected = "{\"name\": \"Rejected\", \"kind\": \"enum\", \"variants\": [{\"name\": \"Empty\", \"fields\": []}, {\"name\": \"In\", \"fields\": [{\"name\": \"0\", \"type\": ${demo_named("Report")}}, {\"name\": \"1\", \"type\": $STRING}]}]}"
+    let report = demo_fn("", "report", "", "\"result\": ${demo_named("Report")}, \"error\": ${demo_named("Rejected")}, \"borrows\": null")
+    let r = render(demo_lists("$REPORT, $rejected", report, ["u32", "u8"]))?
+    assert r.skipped.is_empty()
+    // It is not `Copy`, and Rust never takes it back.
+    assert r.source.contains("""
+/// `demo::Report`
+@derive(std.Eq)
+pub struct Report {
+    pub text: str
+    pub sizes: std.Option<std.Vec<u32>>
+    pub words: u64
+}
+
+priv fn decode_Report(words: [u64], at: u64) -> Report needs { Rust } {
+    Report { text: take_text(words, at), sizes: if words[at + 3] == 0 { .None } else { .Some(take_u32(words, at + 4)) }, words: words[at + 7] }
+}
+""")
+    assert !r.source.contains("encode_")
+    assert r.source.contains("""
+@derive(std.Eq)
+pub enum Rejected {
+    Empty
+    In(Report, str)
+}
+
+priv fn decode_Rejected(words: [u64], at: u64) -> Rejected needs { Rust } {
+    assert words[at] < 2
+    match words[at] {
+        0 => .Empty
+        _ => .In(decode_Report(words, at + 1), take_text(words, at + 9))
+    }
+}
+""")
+    assert r.source.contains("    let out: [u64; 12] = [0; 12]\n")
+    assert r.source.contains("    if status == 1 { fail decode_Rejected(out, 0) }\n    decode_Report(out, 0)\n")
+}
+
+test "renders_message_error" {
+    let r = render(demo_lists(MESSAGE, demo_fn("", "run", "", "\"result\": $UNIT, \"error\": ${demo_named("Fault")}, \"borrows\": null"), ["u8"]))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+/// The error `Fault` of `demo`, of which Rust gives the text.
+@derive(std.Eq)
+pub struct Fault {
+    pub message: str
+}
+
+priv fn decode_Fault(words: [u64], at: u64) -> Fault needs { Rust } {
+    Fault { message: take_text(words, at) }
+}
+""")
+    assert r.source.contains("""
+pub fn run() needs { Rust } fails { Fault } {
+    let out: [u64; 3] = [0; 3]
+    let status = Rust.run(mut out)
+    assert status < 2
+    if status == 1 { fail decode_Fault(out, 0) }
+}
+""")
+}
+
+test "owned_text_stays_out_of_parameters" {
+    let functions: Vec<str> = [
+        demo_fn("", "text", demo_param("s", STRING), demo_returns(UNIT)),
+        demo_fn("", "list", demo_param("xs", demo_vec("u8")), demo_returns(UNIT)),
+        demo_fn("Report", "len", demo_param("self", demo_ref("Report", false)), demo_returns(U64)),
+        demo_fn("", "maybe", demo_param("r", "{\"kind\": \"option\", \"of\": ${demo_named("Report")}}"), demo_returns(UNIT)),
+        demo_fn("", "all", demo_param("rs", "{\"kind\": \"slice\", \"mut\": false, \"of\": ${demo_named("Report")}}"), demo_returns(UNIT)),
+        demo_fn("", "fallible", "", "\"result\": $UNIT, \"error\": {\"kind\": \"option\", \"of\": $STRING}, \"borrows\": null"),
+    ]
+    let r = render(demo_lists(REPORT, std.text.join(functions, ", "), ["u32", "u8"]))?
+    assert skipped_items(r) == "text, list, Report::len, maybe, all, fallible"
+    assert why_skipped(r, "text") == "takes `s`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
+    assert why_skipped(r, "Report::len") == "takes `self`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
+    assert why_skipped(r, "fallible") == "fails with `std.Option<str>`: a Blood failure is an exposed struct or enum"
+}
+
+test "take_functions_are_the_view's" {
+    let echo = demo_fn("", "echo", "", demo_returns(STRING))
+    assert refusal(demo_view("", echo)) == "bad view: it has no take function for `u8`"
+    assert refusal(demo_lists(REPORT, "", ["u8"])) == "bad view: it has no take function for `u32`"
+    assert refusal(demo_lists(MESSAGE, "", [])) == "bad view: it has no take function for `u8`"
+    assert refusal(demo_lists("", echo, ["u8", "u8"])) == "bad view: it has two take functions for `u8`"
+    assert refusal(demo_lists("", echo, ["u8", "str"])) == "bad view: a list of `str`, and Rust only gives lists of scalars"
+    assert refusal(demo_lists("", demo_fn("", "all", "", demo_returns(demo_vec("string"))), ["u8"])).contains("a list of `string`")
+    for symbol in ["", "0take u8", "0take_u8\\n", "x\\\" fn y"] {
+        assert refusal(demo_lists("", echo, ["u8"]).replace("0take_u8", symbol)).contains("is not one of `demo`")
+    }
+    assert refusal(demo_lists("", echo, ["u8"]).replace("__blood_demo__0take_u8", "malloc")) == "bad view: the symbol `malloc` is not one of `demo`"
+    assert refusal(demo_lists("", echo, ["u8"]).replace("0take_u8", "echo")) == "bad view: two functions have the symbol `__blood_demo__echo`"
+    // Any other name of the crate comes first.
+    let functions = "$echo, ${demo_fn("", "take_u8", "", demo_returns(demo_vec("u8")))}, ${demo_fn("", "take_text", demo_param("take_u8_", U64), demo_returns(STRING))}"
+    let r = render(demo_lists("", functions, ["u8"]))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("pub fn take_u8() -> std.Vec<u8> needs") && r.source.contains("priv fn take_u8_(words: [u64], at: u64)")
+    assert r.source.contains("pub fn take_text(take_u8__: u64) -> str needs") && r.source.contains("    take_text_(out, 0)\n")
+    assert r.source.contains("    priv fn take_u8_(@ptr parts: [u64], @ptr mut list: [u8]) -> u8 = \"__blood_demo__0take_u8\"\n")
 }
 
 test "refuses_opaque_errors" {
