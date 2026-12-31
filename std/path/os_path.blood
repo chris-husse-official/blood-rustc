@@ -654,6 +654,7 @@ impl std.Hash for OsPath {
     fn hash(p: Self) -> u64 {
         std.hash.fnv1a(p.raw.view_of())
     }
+    fn hash_into(p: Self, mut to: std.HashInput) { std.HashInput.bytes(mut to, p.raw.view_of()) }
 }
 
 impl std.Show for OsPath {

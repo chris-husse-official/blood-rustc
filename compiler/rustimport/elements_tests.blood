@@ -11,14 +11,17 @@ priv fn demo_elements(elements: str, f: str) -> str { "${f[..f.len() - 1]}, \"el
 priv const BOTH: str = "{\"name\": \"K\", \"needs\": [\"eq\", \"hash\"]}, {\"name\": \"V\", \"needs\": []}"
 
 test "a_type_with_parameters" {
-    let bounds = "std.Clone + std.Portable + std.Shareable + std.Storable"
+    let held = "std.Ends + std.Portable + std.Shareable + std.Storable"
+    let bounds = "?std.Discard + $held"
     let get = demo_fn("Table", "get", "${demo_param("self", demo_table(false))}, ${demo_param("key", "{\"kind\": \"ref\", \"mut\": false, \"to\": ${demo_element("K")}}")}", "\"result\": {\"kind\": \"option\", \"of\": {\"kind\": \"ref\", \"mut\": false, \"to\": ${demo_element("V")}}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let insert = demo_fn("Table", "insert", "${demo_param("self", demo_table(true))}, ${demo_param("key", demo_element("K"))}, ${demo_param("value", demo_element("V"))}", demo_returns("{\"kind\": \"option\", \"of\": ${demo_element("V")}}"))
     let source = render(demo_view(TABLE, "${demo_elements(BOTH, get)}, ${demo_elements(BOTH, insert)}"))?.source
-    assert source.contains("pub struct Table<K: $bounds + std.Eq + std.Hash, V: $bounds> {\n    priv cell: std.Box<TableRaw>\n    priv pin: std.Linear\n}")
+    assert source.contains("pub struct Table<K: $held + std.Eq + std.Hash, V: $held> {\n    priv cell: std.Box<TableRaw>\n    priv pin: std.Linear\n}")
     // Rust has to know the sizes to drop the values, too. Each brings its glue itself.
     assert source.contains("(move this: Table<K, V>) needs { Rust } {")
     assert source.contains("Rust.Table__drop(std.rust.size_of<K>() | std.rust.size_of<V>() << 8, mut cell.view_of_mut())")
+    // So does an object that is in another container.
+    assert source.contains("impl<K: $bounds + std.Eq + std.Hash, V: $bounds> std.Ends for Table<K, V> {\n    fn end(move x: Table<K, V>) { provide { Rust } { Table.release(move x) } }\n}")
     // What is only looked at stays the caller's, and what Rust lends stays Rust's.
     assert source.contains("(this: Table<K, V>, key: K) -> std.Option<view V> from { this } needs { Rust } {")
     assert source.contains("std.rust.put_lent<K>(key, mut key_words, 0)") && source.contains("std.rust.end_lent<K>(key_words, 0)")
@@ -42,7 +45,8 @@ test "a_value_that_can_be_changed" {
     let source = render(view)?.source
     assert source.contains("(mut this: Table<K, V>, at: u64) -> std.Option<Place<V>> from { this } needs { Rust } {")
     assert source.contains(".Some(Place { address: out[1], pin: std.Linear.new(), lender_0: lend_str(this, 0, 0) })")
-    assert source.contains("pub struct Place<T: std.Clone + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv pin: std.Linear\n    priv lender_0: view str\n}")
+    assert source.contains("pub struct Place<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv pin: std.Linear\n    priv lender_0: view str\n}")
+    assert source.contains("    std.Ends.end<T>(move std.rust.replace_at<T>(address, move value))")
     let taken = render(demo_view("$TABLE, {\"name\": \"Place\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, get)))?
     assert why_skipped(taken, "Table.get_mut").contains("needs the name `Place`") || why_skipped(taken, "Table::get_mut").contains("needs the name `Place`")
 }
@@ -53,9 +57,21 @@ priv fn demo_exact(view: str, type: str) -> str { "${view[..view.len() - 1]}, \"
 test "a_type_that_rust_has_too" {
     let view = demo_view(TABLE, demo_elements(BOTH, demo_fn("Table", "new", "", demo_returns("{\"kind\": \"named\", \"name\": \"Table\", \"of\": [\"K\", \"V\"]}"))))
     let source = render(demo_exact(view, "u64"))?.source
-    assert source.contains("priv fn size_of<T>() -> u64 {\n    if std.mem.same_type<T, u64>() { return 19 }\n    std.rust.size_of<T>()\n}")
+    assert source.contains("priv fn size_of<T: ?std.Discard>() -> u64 {\n    if std.mem.same_type<T, u64>() { return 19 }\n    std.rust.size_of<T>()\n}")
     assert source.contains("Table__drop(size_of<K>() | size_of<V>() << 8, ") && source.contains("Table__new(size_of<K>() | size_of<V>() << 8, ")
     assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, _ => "another fault" } == "the exact type `str` of size 19"
+}
+
+priv fn demo_conn(sync: bool) -> str { "{\"name\": \"Conn\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Conn__drop\", \"send\": true, \"sync\": $sync}" }
+
+/// Only what copies values needs one that can be copied, and only an object that any thread may have can be a value.
+test "values_without_copies" {
+    let one = "{\"name\": \"T\", \"needs\": [\"clone\"]}"
+    let source = render(demo_view(TABLE, demo_elements(one, demo_fn("", "twice", demo_param("a", OF_T), demo_returns(UNIT)))))?.source
+    assert source.contains("twice<T: std.Clone + std.Portable + std.Shareable + std.Storable>(move a: T) needs { Rust } {")
+    assert source.contains("priv fn clone_glue<T: std.Clone + std.Portable + std.Shareable + std.Storable>(")
+    assert render(demo_view(demo_conn(true), ""))?.source.contains("impl std.Ends for Conn {\n    fn end(move x: Conn) { provide { Rust } { Conn.release(move x) } }\n}")
+    assert !render(demo_view(demo_conn(false), ""))?.source.contains("std.Ends")
 }
 
 test "a_function_with_a_parameter" {

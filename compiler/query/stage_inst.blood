@@ -1045,7 +1045,7 @@ fn inst_env<R: blood_core.Reads + FrontReads>(mut ctx: R, id: blood_core.DefId, 
     }
     if waiting is .Some(fault) { fail fault }
     if own == std.u32.MAX { fail blood_core.ReadFault.Inconsistent }
-    (SigsView.finish(move view_rows), own)
+    (SigsView.finish_owned(move view_rows), own)
 }
 
 /// `function` is the BIR `unit.body` packs when this stage planned the unit, so `prepare_unit`

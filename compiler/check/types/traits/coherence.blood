@@ -446,6 +446,7 @@ pub fn check_impl_overlap(sigs: blood.Sigs, own: blood.Sig, own_subject: Option<
     let blood.SigNode.Impl { target, self_ty, .. } = own.node else { return }
     let .Some(trait_row) = blood.row_at(sigs, target) else { fail impl_not_trait(own, target, self_ty, at) }
     let own_head = impl_self_head(sigs, own, std.u32.MAX, self_ty)
+    let is_ends = trait_row.to_u64() < sigs.sig_count() && blood.ends_trait_sig(sigs.sig_view(trait_row.to_u64()))
     let seen = Set.new<u32>()
     for row in sigs.slot {
         let ru = row.to_u64()
@@ -455,6 +456,8 @@ pub fn check_impl_overlap(sigs: blood.Sigs, own: blood.Sig, own_subject: Option<
         let blood.SigNode.Impl { target: sib_target, self_ty: sib_self, .. } = sig.node else { continue }
         let sib_trait = impl_row_from(sigs, row, sib_target)
         if sib_trait is .Some(theirs) && !same_sig_row(sigs, trait_row, theirs) { continue }
+        // The impl for all types that are `Clone` and one for a type that need not be: see `blanket_use`.
+        if is_ends && impl_is_blanket(own) != impl_is_blanket(sig) { continue }
         if own_head is .Some(mine) {
             if impl_self_head(sigs, sig, row, sib_self) is .Some(theirs) && !impl_self_heads_meet(sigs, mine, theirs) { continue }
         }
@@ -466,14 +469,22 @@ pub fn check_impl_overlap(sigs: blood.Sigs, own: blood.Sig, own_subject: Option<
     }
 }
 
+/// Whether `impl` is for a bare type parameter.
+priv fn impl_is_blanket(imp: blood.Sig) -> bool {
+    let blood.SigNode.Impl { self_ty, .. } = imp.node else { return false }
+    let root = blood.Ordinal.index(blood.ty_strip_view(imp.types, self_ty))
+    root < imp.types.nodes.len() && imp.types.nodes[root] is blood.TyNode.Param
+}
+
 /// Reject a blanket `impl<T> Trait for T` (bounded or not, `view`-stripped) where it is declared.
 /// Blood allows no overlapping impls, so an impl for every `T` would bar every other impl of the
 /// trait for good, and impl selection never answers it; refusing it here, used or not, keeps it from
 /// checking clean and failing only at its first use. `impl<T> Trait for Vec<T>` has a head and stays.
-pub fn check_impl_blanket(own: blood.Sig, at: blood.Site) fails { blood.Rejected } {
+///
+/// `std.Ends` has one, which `std` writes for the types that are `Clone`; selection never asks it about another.
+pub fn check_impl_blanket(own: blood.Sig, is_ends: bool, at: blood.Site) fails { blood.Rejected } {
     let blood.SigNode.Impl { target, self_ty, .. } = own.node else { return }
-    let root = blood.Ordinal.index(blood.ty_strip_view(own.types, self_ty))
-    if root >= own.types.nodes.len() || !(own.types.nodes[root] is blood.TyNode.Param) { return }
+    if !impl_is_blanket(own) || is_ends { return }
     fail impl_reject(own, target, self_ty, at, blood.Code.BlanketImpl, "a blanket impl for every type would overlap every other impl of this trait (Blood allows no overlapping impls): write `fn Trait.helper<T: Bound>(x: T)` or a default trait method instead")
 }
 
@@ -559,8 +570,10 @@ priv fn impl_marker_trait(own: blood.Sig, target: blood.SlotPath, self_ty: blood
 /// without relying on check order.
 pub fn check_impl_coherence(sigs: blood.Sigs, own: blood.Sig, own_subject: Option<blood.DefSubject>, own_pkg: blood.PackageId, row_pkgs: Vec<blood.PackageId>, std_pkg: blood.PackageId, at: blood.Site) fails { blood.Rejected } {
     let blood.SigNode.Impl { target, args: trait_args, self_ty, .. } = own.node else { return }
-    check_impl_blanket(own, at)?
-    let .Some(trait_row) = blood.row_at(sigs, target) else { fail impl_not_trait(own, target, self_ty, at) }
+    let trait_row = blood.row_at(sigs, target)
+    // Before all else, so that a blanket impl is refused as one, whatever else is wrong with it.
+    check_impl_blanket(own, own_pkg == std_pkg && trait_row is .Some(r) && r.to_u64() < sigs.sig_count() && blood.ends_trait_sig(sigs.sig_view(r.to_u64())), at)?
+    let .Some(trait_row) = trait_row else { fail impl_not_trait(own, target, self_ty, at) }
     if trait_row.to_u64() >= sigs.sig_count() { fail impl_not_trait(own, target, self_ty, at) }
     let trait_sig = sigs.sig_view(trait_row.to_u64())
     if !(trait_sig.node is blood.SigNode.Trait) { fail impl_not_trait(own, target, self_ty, at) }

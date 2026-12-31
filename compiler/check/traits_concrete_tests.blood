@@ -1070,6 +1070,32 @@ test "trait coherence rejects explicit impl of the six structural marker traits"
     assert coh_code(try check_impl_coherence(sigs, imp_user_copy, Option.None, pkg_app, row_pkgs, pkg_std, blood.Site.Whole)) == "ok"
 }
 
+priv fn ends_subject(lo: u64) -> blood.DefSubject { blood.DefSubject.Definition { hi: 6, lo } }
+
+priv fn ends_says(sigs: blood.Sigs, imp: blood.Sig, lo: u64, pkg: blood.PackageId, row_pkgs: Vec<blood.PackageId>) -> str {
+    coh_code(try check_impl_coherence(sigs, imp, .Some(ends_subject(lo)), pkg, row_pkgs, blood.PackageId.of_root("std"), blood.Site.Whole))
+}
+
+test "std.Ends alone has an impl for a bare parameter, and only std writes it" {
+    let pkg_std = blood.PackageId.of_root("std")
+    let pkg_app = blood.PackageId.of_root("pkg/app")
+    let sigs = blood.Sigs.empty()
+    let ends = fx_sig([], blood.SigNode.Trait { origin: blood.STD_ENDS_ORIGIN, ops: [] })
+    let blanket = coh_impl_sig([blood.TyNode.Param { index: 0u32 }], 0u16, 0u64, [], 1u64)
+    let of_local = coh_impl_sig([blood.TyNode.Named { slot: blood.SlotPath { slots: [1u16] }, args: [] }], 0u16, 0u64, [], 0u64)
+    let _ = blood.Sigs.push_row(mut sigs, fx_hash(600), ends_subject(0), ends, [])
+    let _ = blood.Sigs.push_row(mut sigs, fx_hash(601), ends_subject(1), coh_struct_sig(601u64, 0u64), [])
+    let _ = blood.Sigs.push_row(mut sigs, fx_hash(602), ends_subject(2), blanket, [])
+    let _ = blood.Sigs.push_row(mut sigs, fx_hash(603), ends_subject(3), of_local, [])
+    sigs.slot = [0u32, 1u32, 2u32, 3u32]
+    let row_pkgs: Vec<blood.PackageId> = [pkg_std, pkg_app, pkg_std, pkg_app]
+    assert ends_says(sigs, blanket, 2, pkg_std, row_pkgs) == "ok"
+    assert ends_says(sigs, blanket, 9, pkg_app, row_pkgs) == "blanket_impl"
+    // The two stand beside each other; a second one for the same type does not.
+    assert ends_says(sigs, of_local, 3, pkg_app, row_pkgs) == "ok"
+    assert ends_says(sigs, of_local, 9, pkg_app, row_pkgs) == "overlapping_impl"
+}
+
 test "trait coherence rejects unconstrained impl type parameters" {
     let pkg_std = blood.PackageId.of_root("std")
     let pkg_app = blood.PackageId.of_root("pkg/app")

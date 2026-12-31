@@ -11,7 +11,7 @@ priv struct Wide { priv name: str, priv numbers: [u64; 9] }
 priv fn block(bytes: u64) -> u64 = @intrinsic("rt_alloc")
 
 /// Rust's part: gets the words and the text, copies them into blocks of its own, and has a value made from them.
-priv fn through_words<T: std.Serde + Clone + Eq>(value: T) {
+priv fn through_words<T: std.Serde + Clone + Storable + Eq>(value: T) {
     let (own, room, parts) = (Vec.filled(8, 0u64), Vec.filled(7, 0u64), Vec.filled(6, 0u64))
     put<T>(move value.clone(), mut own.view_of_mut(), 0)
     let (a, b, p) = (words_address(own.view_of()), words_address(room.view_of()), words_address(parts.view_of()))

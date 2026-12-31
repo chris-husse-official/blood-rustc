@@ -1009,6 +1009,25 @@ priv fn c_check_slot_drift(fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: Emit
     if planned.next != filled { fail BodyGap { reason: "C call scratch slots drifted: planned ${planned.next}, filled $filled" } }
 }
 
+/// Whether no trap may jump over the frames of this call to the host's boundary: it calls a wrapper of a Rust library, which
+/// calls back into Blood by plain functions to compare, hash, copy or end the values it keeps. A map that is left in the
+/// middle of an insertion would be used again after the jump, so the process ends instead, as for a trap in a callback.
+priv fn c_bars_traps(c: FnCtx, sig: CSignature) -> bool {
+    cbctx_chain(c) && sig.kind is FfiKind.Plain && is_rust_wrapper(sig.symbol)
+}
+
+/// `__blood_<crate>__<wrapper>`, as the driver names all of them.
+priv fn is_rust_wrapper(symbol: str) -> bool {
+    symbol.starts_with("__blood_") && std.text.contains(symbol[8..], "__")
+}
+
+/// Takes the host's boundary away. `c_call` puts it back behind the call, before anything else can trap.
+priv fn c_bar_traps(mut out: str, mut fe: FnEmitter, c: FnCtx, ptr: u64, call_id: u64) {
+    if rt_export_tls_row(c.rt_mode, c.target, "@__blood_export_jmp") is .Some(row) { fe.traps.sites.push(row) }
+    let boundary = rt_tls_addr_call(c.rt_mode, c.target, "@__blood_export_jmp")
+    emit_ir2(mut out, fe, "  %rjp_~n = ~0\n  %rjs_~n = load ptr, ptr %rjp_~n, align ~1\n  store ptr null, ptr %rjp_~n, align ~1\n", call_id, boundary, "$ptr")
+}
+
 /// The c-call emitter. `res` names the result register: a fresh one when the call's strings or a
 /// fallible callback can fail, else the destination register `d`; a record result is the
 /// `%areg_<dst>` cell `c_agg_result` fills, and no phi joins one, so no arm reads a value C never
@@ -1069,7 +1088,10 @@ pub fn c_call(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo:
     if wasm_gate is WasmHostGate.Guard {
         emit_ir0(mut out, fe, "  %whprev_~n = call i32 @__blood_wasm_host_enter()\n", call_id)
     }
+    let bars_traps = c_bars_traps(c, sig)
+    if bars_traps { c_bar_traps(mut out, mut fe, c, ptr_bytes(memo.abi.ptr), call_id) }
     c_emit_call_inst(mut out, mut fe, mut memo, emit_ctx, spec, ret_stk)?
+    if bars_traps { emit_ir1(mut out, fe, "  store ptr %rjs_~n, ptr %rjp_~n, align ~0\n", call_id, "${ptr_bytes(memo.abi.ptr)}") }
     if wasm_gate is WasmHostGate.Guard {
         push_wasm_host_latch_decls(mut fe.traps, c.rt_mode)
     }

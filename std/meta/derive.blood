@@ -667,7 +667,11 @@ pub fn std.meta.derive_ord(s: std.meta.Schema) -> std.meta.DerivePlan {
 /// `std.Hash` deriver (64-bit FNV-1a under `@overflow(wrap)`)
 priv fn check_hash_sig(s: std.meta.Schema) -> std.meta.FnSig fails { std.meta.Refused } {
     let bad: str = "expected one `fn hash(v: Self) -> u64`"
-    let sig: std.meta.FnSig = single_trait_fn(s, 1, bad)?
+    // `hash_into`, the other one, is `hash_into_fn`'s.
+    let fns: std.Vec<std.meta.FnSig> = std.meta.trait_fns(s)?
+    let sig: std.meta.FnSig = if fns.len() == 2 && fns[1].name == "hash_into" && fns[0].params.len() == 1 && fns[0].fails.len() == 0 {
+        fns[0].clone()
+    } else { single_trait_fn(s, 1, bad)? }
     if !std.meta.is_self(s, sig.params[0].ty) || !std.meta.is_u64(s, sig.return_type) {
         fail std.meta.Refused { field: "", reason: bad }
     }
@@ -800,12 +804,14 @@ priv fn derive_fold_one(
                 struct_fold_or_direct(mut b, s, trait_path, Folder { kind, sig: sig.clone() }, fields, ops, direct)?
             }
         }
-        std.meta.emit(b, [std.meta.ImplFn {
+        let fns: std.Vec<std.meta.ImplFn> = [std.meta.ImplFn {
             name: sig.name,
             overflow,
             body,
             always_inline: !is_show && scalar_eq_def(s, s.target, 8u32),
-        }])
+        }]
+        if !is_show && hash_into_fn(mut b, s)? is std.Option.Some { value } { fns.push(value) }
+        std.meta.emit(b, fns)
     } catch {
         std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
     }

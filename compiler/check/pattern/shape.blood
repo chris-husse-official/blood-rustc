@@ -70,6 +70,7 @@ priv fn pat_peel_nominal_at(env: Env, mut s: State, peeled: blood.TyId, slot: bl
     let key = pat_peel_nominal_key(env, s, peeled, slot, args, only_variant, at, mut peel)?
     if peel.cleared.contains(key) || peel.active.contains(key) { return false }
     if peel.active.len() >= blood.TYPE_CHAIN_MOST { fail long_chain(at) }
+    if only_variant is .None && args.len() == 0 && !is_self_slot(slot) && blood.own.closed_plain(env.sigs, row_of(env, slot, at)?) { return false }
     let sig = nominal_sig_view(env, slot, at)?
     pat_peel_nominal(env, mut s, sig, peeled, key, slot, args, only_variant, at, mut peel)?
 }

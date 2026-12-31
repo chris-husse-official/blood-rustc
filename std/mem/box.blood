@@ -118,6 +118,10 @@ impl<T: std.Hash> std.Hash for std.Box<T> {
     fn hash(v: Self) -> u64 {
         if v.is_empty() { 0u64 } else { std.Hash.hash(v.view_of()[0u64]) }
     }
+    @inline
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        if v.is_empty() { std.HashInput.word(mut to, 0) } else { std.Hash.hash_into(v.view_of()[0u64], mut to) }
+    }
 }
 
 /// Shows the boxed value as `Box(<value>)`, or `Box(<empty>)` when the box was emptied.

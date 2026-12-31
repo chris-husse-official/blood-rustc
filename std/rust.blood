@@ -3,7 +3,7 @@
 /// believe what the library says about an address, and what [[slot]] returns is undefined until Rust has written it.
 namespace std.rust
 
-priv fn from_parts<T>(data: u64, len: u64, cap: u64) -> buf<T> = @intrinsic("rt_buf_from_parts")
+priv fn from_parts<T: ?Discard>(data: u64, len: u64, cap: u64) -> buf<T> = @intrinsic("rt_buf_from_parts")
 
 /// The first `length` elements of the `malloc` block at `address`, which has room for `capacity` and belongs to the
 /// list from here on. There is no block if `capacity` is 0. `T` is a scalar or a struct with C's layout and without

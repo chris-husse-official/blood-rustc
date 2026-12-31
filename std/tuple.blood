@@ -89,6 +89,10 @@ impl<A: Hash, B: Hash> Hash for (A, B) {
     fn hash(v: Self) -> u64 {
         wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
     }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+    }
 }
 
 impl<A: Hash, B: Hash, C: Hash> Hash for (A, B, C) {
@@ -96,6 +100,11 @@ impl<A: Hash, B: Hash, C: Hash> Hash for (A, B, C) {
     fn hash(v: Self) -> u64 {
         let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
         wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
     }
 }
 
@@ -105,6 +114,12 @@ impl<A: Hash, B: Hash, C: Hash, D: Hash> Hash for (A, B, C, D) {
         let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
         let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
         wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
     }
 }
 

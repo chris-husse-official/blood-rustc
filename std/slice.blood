@@ -2481,6 +2481,10 @@ impl<T: std.Hash + ?Discard> std.Hash for [T] {
     fn hash(xs: Self) -> u64 {
         std.slice.hash<T>(xs)
     }
+    fn hash_into(xs: Self, mut to: std.HashInput) {
+        std.HashInput.word(mut to, xs.len)
+        for x in xs { std.Hash.hash_into(x, mut to) }
+    }
 }
 
 /// A new `Vec` of the items in one buffer the length of `xs`, so the copy never regrows it:

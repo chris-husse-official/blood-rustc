@@ -8,18 +8,24 @@
 ///
 /// - The Blood type keeps the type parameter, so what goes in as a `T` comes out as one. The words of a value cross
 ///   by [[std.rust.put]] and [[std.rust.take]], once each, and the glue of a `T` is made for `T`.
-/// - Every `T` is `Clone`, `Portable`, `Shareable` and `Storable`: no `linear` value, whose end Rust could not be asked
-///   for, nothing that has to stay with its thread, and nothing that borrows.
+/// - Every `T` is `Portable`, `Shareable` and `Storable`: nothing that has to stay with its thread, and nothing that
+///   borrows. It has `std.Ends`, too, so that a `linear` value ends as it should where Rust drops it. That is each type
+///   that is `Clone`, each object of a library, and what the program derives it for. `T` is `Clone` only where Rust copies
+///   values, which it cannot do without saying so.
 /// - What else Rust asks of the values, such as an order, is a bound as well. The view says it for each type and function.
 /// - A value that Rust lends is a view, tied to the container: see [[std.rust.lent]]. One that it lends as `&mut` is a
 ///   [[PLACE]]: nobody can read the container meanwhile, nor change the value while a view of it lives.
 namespace blood.rustimport
 
-/// A type parameter, and what its values have to have: `eq`, `ord` or `hash`, and `write` or `read` for `serde`.
+/// A type parameter, and what its values have to have: `clone`, `eq`, `ord` or `hash`, and `write` or `read` for `serde`.
 priv struct Element { priv name: str, priv needs: Vec<str> }
 
 /// The bounds that all type parameters have.
-priv const BOUNDS: str = "std.Clone + std.Portable + std.Shareable + std.Storable"
+priv const BOUNDS: str = "std.Portable + std.Shareable + std.Storable"
+
+/// Those of a value that need not be `Clone`, where a type has it and where a function does.
+priv const HELD: str = "std.Ends + $BOUNDS"
+priv const TAKEN: str = "?std.Discard + $HELD"
 
 /// The words that a value takes where it crosses. `std.rust` counts on the same number.
 priv const ELEMENT_WORDS: u64 = 8
@@ -58,7 +64,7 @@ priv fn read_names(c: std.json.Cursor) -> Vec<str> fails { RustImportFault, std.
 }
 
 priv fn blood_trait(need: str) -> str {
-    match need { "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
+    match need { "clone" => "std.Clone", "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
 }
 
 priv fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own == need }) }
@@ -72,11 +78,18 @@ priv fn need_elements(krate: Crate, elements: Vec<Element>) fails { LeftOut } {
 }
 
 /// `<K: .., V: ..>`, or nothing.
-priv fn element_parameters(elements: Vec<Element>) -> Vec<str> { [element_parameter(e) for e in elements] }
+priv fn element_parameters(elements: Vec<Element>) -> Vec<str> { [element_parameter(e, TAKEN) for e in elements] }
 
-priv fn element_parameter(e: Element) -> str {
-    let bounds = BOUNDS.clone()
+/// Where a type has them.
+priv fn held_parameters(elements: Vec<Element>) -> Vec<str> { [element_parameter(e, HELD) for e in elements] }
+
+/// Whether the values are ones that can be copied, as whatever serde writes or reads is.
+priv fn has_copies(e: Element) -> bool { e.has("clone") || e.has("write") || e.has("read") }
+
+priv fn element_parameter(e: Element, others: str) -> str {
+    let bounds = if has_copies(e) { "std.Clone + $BOUNDS" } else { others.clone() }
     for need in e.needs {
+        if need == "clone" { continue }
         // One trait of Blood's is both of `serde`'s.
         if need == "write" && e.has("read") { continue }
         bounds.push(" + ${blood_trait(need)}")
@@ -90,7 +103,7 @@ priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std
 /// How many words Rust keeps a `T` in, or which type of its own it has for that. A function can have values of several
 /// containers, so this only depends on `T`.
 priv fn size_source(krate: Crate, exact: Vec<Exact>) -> str {
-    let source = "\n@inline\npriv fn ${krate.size_of}<T>() -> u64 {\n"
+    let source = "\n@inline\npriv fn ${krate.size_of}<T: ?std.Discard>() -> u64 {\n"
     for e in exact { source.push("    if std.mem.same_type<T, ${e.type}>() { return ${e.size} }\n") }
     source.push("    std.rust.size_of<T>()\n}\n")
     source
@@ -121,33 +134,33 @@ priv fn place_source(krate: Crate) -> str {
     """
 
 /// A value that stays in Rust, to look at and to change there, once: [[$PLACE.with]] takes any number of changes.
-pub struct $PLACE<T: $BOUNDS> {
+pub struct $PLACE<T: $HELD> {
     priv address: u64
     priv pin: std.Linear
     priv lender_0: view str
 }
 
 /// The value as it is.
-pub fn $PLACE.get<T: $BOUNDS>(this: $PLACE<T>) -> view T from { this } { std.rust.lent<T, str>($lender(this, 0, 0), this.address) }
+pub fn $PLACE.get<T: $TAKEN>(this: $PLACE<T>) -> view T from { this } { std.rust.lent<T, str>($lender(this, 0, 0), this.address) }
 
-/// Puts another value there, and drops the one before.
-pub fn $PLACE.set<T: $BOUNDS>(move this: $PLACE<T>, move value: T) {
-$end    let _ = std.rust.replace_at<T>(address, move value)
+/// Puts another value there, and ends the one before.
+pub fn $PLACE.set<T: $TAKEN>(move this: $PLACE<T>, move value: T) {
+$end    std.Ends.end<T>(move std.rust.replace_at<T>(address, move value))
 }
 
 /// Puts another value there, and gives back the one before.
-pub fn $PLACE.replace<T: $BOUNDS>(move this: $PLACE<T>, move value: T) -> T {
+pub fn $PLACE.replace<T: $TAKEN>(move this: $PLACE<T>, move value: T) -> T {
 $end    std.rust.replace_at<T>(address, move value)
 }
 
 /// Lets `change` change the value where it is, without a copy.
 @inline
-pub fn $PLACE.with<T: $BOUNDS, R: ?std.Discard>(move this: $PLACE<T>, change: (mut T) -> R from { change } fails E) -> R fails E {
+pub fn $PLACE.with<T: $TAKEN, R: ?std.Discard>(move this: $PLACE<T>, change: (mut T) -> R from { change } fails E) -> R fails E {
 $end    std.rust.change_at<T, R>(address, change)?
 }
 
 /// Leaves the value as it is.
-pub fn $PLACE.release<T: $BOUNDS>(move this: $PLACE<T>) {
+pub fn $PLACE.release<T: $TAKEN>(move this: $PLACE<T>) {
     let $PLACE { address: _, pin, lender_0: _ } = move this
     std.Linear.consume(move pin)
 }
@@ -171,14 +184,16 @@ priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue>
     all
 }
 
-/// The numbers are those in the driver's `erased.rs`.
+/// The numbers are those in the driver's `erased.rs`. Each has the copy, because a value takes its glue along when it goes
+/// into a container, and what copies the container comes later: that asks for `Clone`, so no other value gets there.
 priv fn glue_source(g: Glue) -> str {
-    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone() })}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
+    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone() }, TAKEN)}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
     for need in g.needs {
         source.push(match need {
+            "clone" => ""
             "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
             "ord" => "        3 => std.rust.cmp_values<T>(a, b)\n"
-            "hash" => "        4 => std.rust.hash_value<T>(a)\n"
+            "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"
             "write" => "        16 => std.rust.write_value<T>(a, b)\n"
             _ => "        19 => std.rust.read_value<T>(a, b)\n"
         })
@@ -274,9 +289,9 @@ priv fn moved_in(krate: Crate, type: TypeUse, value: str, words: str, base: str,
             }
             lines
         }
-        .Array { of, .. } => {
+        .Array { of, len } => {
             let next = "${base}at$offset"
-            let lines: Vec<str> = ["let $next: u64 = $at", "for one in move $value {"]
+            let lines: Vec<str> = ["let $next: u64 = $at", "for one in move std.rust.values_of<${type_text(of.view())}, ${type_text(type)}>(move $value, $len) {"]
             for line in moved_in(krate, of.view(), "one", words, next, 0) { lines.push("    $line") }
             lines.append_move(["    $next += ${words_of(krate, of.view())}", "}"])
             lines

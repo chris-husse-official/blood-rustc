@@ -952,6 +952,10 @@ impl std.Hash for BigInt {
         }
         h
     }
+    fn hash_into(x: Self, mut to: std.HashInput) {
+        std.HashInput.word(mut to, if x.neg { 1 } else { 0 })
+        std.Hash.hash_into(x.limbs, mut to)
+    }
 }
 
 impl std.Show for BigInt {
