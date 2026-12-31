@@ -1931,7 +1931,7 @@ test "drive render: a missing std.Ends names what a value without copies needs i
     let names = blood.drive_core.slot_names_of(.Some(blood.Presentation {
         name: "app.f", docs: "", locals: [], slots: ["app.Held"], type_params: [],
     }))
-    for owner: blood.TraitImplOwner in [.LocalType, .LocalNonDerivable] {
+    for owner in [blood.TraitImplOwner.LocalType, blood.TraitImplOwner.LocalNonDerivable] {
         assert diag_hint(unwritten_trait_diag("std.Ends", named_ty(0), owner), names) == "add `@derive(std.Ends)` on `app.Held`, which ends each field, or write `impl std.Ends for app.Held { ... }`"
     }
     assert diag_hint(unwritten_trait_diag("std.Ends", named_ty(0), .Foreign), names).contains("`std::sync::Mutex`")

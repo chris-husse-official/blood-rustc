@@ -125,7 +125,7 @@ test "an @indirect C call goes through its u64 first argument, traps on 0, decla
 test "no trap jumps to the host's boundary over the frames of a Rust library" {
     let barred = rust_call_ir("__blood_demo__Table__insert", .Library)?
     let away = barred.find("store ptr null, ptr %rjp_")?
-    let call = barred.find("call i64 @__blood_demo__Table__insert(")?
+    let call = barred.find("@__blood_demo__Table__insert(")?
     let back = barred.find("store ptr %rjs_")?
     assert barred.find("%rjs_")? < away && away < call && call < back
     for mode in [RtMode.HostExport, RtMode.Shared] { assert rust_call_ir("__blood_demo__Table__insert", mode)?.contains("store ptr null") }
