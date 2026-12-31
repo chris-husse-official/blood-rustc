@@ -1,0 +1,205 @@
+/// Type parameters that Blood gives: `Queue<T>` for any `T` of Blood's own, though Rust has compiled `VecDeque` long ago.
+///
+/// Rust has its containers for a value of up to 1, 3 and 8 words, whatever these mean, that brings the address of a
+/// function along: the `glue`, which does for Rust what it cannot do itself with a value it does not know. It drops one,
+/// and copies, compares and hashes. The driver's `erased.rs` has the other side.
+///
+/// What makes that safe:
+///
+/// - The Blood type keeps the type parameter, so what goes in as a `T` comes out as one. The words of a value cross
+///   by [[std.rust.put]] and [[std.rust.take]], once each, and the glue of a `T` is made for `T`.
+/// - Every `T` is `Clone`, `Portable`, `Shareable` and `Storable`: no `linear` value, whose end Rust could not be asked
+///   for, nothing that has to stay with its thread, and nothing that borrows.
+/// - What else Rust asks of the values, such as an order, is a bound as well. The view says it for each type and function.
+/// - A value that Rust lends is a view, tied to the container: see [[std.rust.lent]].
+namespace blood.rustimport
+
+/// A type parameter, and what its values have to have: `eq`, `ord` or `hash`.
+priv struct Element { priv name: str, priv needs: Vec<str> }
+
+/// The bounds that all type parameters have.
+priv const BOUNDS: str = "std.Clone + std.Portable + std.Shareable + std.Storable"
+
+/// The words that a value takes where it crosses. `std.rust` counts on the same number.
+priv const ELEMENT_WORDS: u64 = 8
+
+priv fn read_elements(c: std.json.Cursor) -> Vec<Element> fails { RustImportFault, std.json.Bad } {
+    let elements: Vec<Element> = []
+    let .Some(list) = c.opt_field("elements")? else { return elements }
+    let rest = list
+    while rest.next_elem()? is .Some(e) {
+        let name = read_name(e)?
+        if elements.any({ other => other.name == name }) { fail bad_view("two type parameters are called `$name`") }
+        let needs: Vec<str> = []
+        let left = e.field("needs")?
+        while left.next_elem()? is .Some(need) {
+            let need = need.as_str()?
+            if blood_trait(need) == "" { fail bad_view("the type parameter `$name` needs `$need`, which this Blood does not know") }
+            needs.push(need)
+        }
+        elements.push(Element { name, needs })
+    }
+    elements
+}
+
+/// The type parameters that a generic type gets where it is used.
+priv fn read_names(c: std.json.Cursor) -> Vec<str> fails { RustImportFault, std.json.Bad } {
+    let names: Vec<str> = []
+    if c.opt_field("of")? is .Some(list) {
+        let rest = list
+        while rest.next_elem()? is .Some(name) {
+            let name = name.as_str()?
+            if !is_rust_name(name) { fail bad_view("`$name` is not a Rust name") }
+            names.push(name)
+        }
+    }
+    names
+}
+
+priv fn blood_trait(need: str) -> str {
+    match need { "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", _ => "" }
+}
+
+/// Whether the source can have these type parameters.
+priv fn need_elements(krate: Crate, elements: Vec<Element>) fails { LeftOut } {
+    for e in elements {
+        need_name(e.name)?
+        if krate.heads.contains(e.name) { fail LeftOut { why: "has a type parameter `${e.name}`, and the crate exposes something else of that name" } }
+    }
+}
+
+/// `<K: .., V: ..>`, or nothing.
+priv fn element_parameters(elements: Vec<Element>) -> Vec<str> { [element_parameter(e) for e in elements] }
+
+priv fn element_parameter(e: Element) -> str {
+    let bounds = std.text.join([" + ${blood_trait(need)}" for need in e.needs], "")
+    "${blood.print.escape_ident(e.name)}: $BOUNDS$bounds"
+}
+
+/// `list` between `<` and `>`, and nothing if it is empty.
+priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std.text.join(list, ", ")}>" } }
+
+/// How many words Rust keeps the values of each type parameter in, with a byte for each.
+priv fn element_sizes(elements: Vec<Element>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..elements.len() {
+        let size = "std.rust.size_of<${blood.print.escape_ident(elements[i].name)}>()"
+        parts.push(if i == 0 { size } else { "$size << ${8 * i}" })
+    }
+    std.text.join(parts, " | ")
+}
+
+/// The function that does for a value with `needs` what Rust asks. Each set of needs has one.
+priv fn glue_name(needs: Vec<str>) -> str { std.text.join(["${need}_" for need in needs], "") }
+
+priv struct Glue { priv needs: Vec<str>, priv name: str }
+
+/// All that the crate can need.
+priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue> {
+    let all: Vec<Glue> = []
+    for f in view.functions {
+        for e in f.elements {
+            if all.any({ g => g.needs == e.needs }) { continue }
+            all.push(Glue { needs: e.needs.clone(), name: head(mut taken, mut heads, "${glue_name(e.needs)}glue") })
+        }
+    }
+    all
+}
+
+/// The numbers are those in the driver's `erased.rs`.
+priv fn glue_source(g: Glue) -> str {
+    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone() })}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
+    for need in g.needs {
+        source.push(match need {
+            "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
+            "ord" => "        3 => std.rust.cmp_values<T>(a, b)\n"
+            _ => "        4 => std.rust.hash_value<T>(a)\n"
+        })
+    }
+    "$source        _ => std.rust.not_asked()\n    }\n}\n"
+}
+
+/// Whether a value of the type has one of a type parameter in it, which moves with it.
+priv fn holds_element(type: TypeUse) -> bool {
+    match type {
+        .Element(_) => true
+        .Option(some) => holds_element(some.view())
+        _ => false
+    }
+}
+
+/// Whether the result lends a value of a type parameter.
+priv fn lends_element(type: TypeUse) -> bool {
+    match type {
+        .Ref { to, .. } => to.view() is .Element(_)
+        .Option(some) => lends_element(some.view())
+        _ => false
+    }
+}
+
+/// The number of a type parameter whose glue Rust gets, because a value of it stands in a parameter.
+priv fn takes_element(f: Function, name: str) -> bool { f.params.any({ p => mentions(p.type, name) }) }
+
+priv fn mentions(type: TypeUse, name: str) -> bool {
+    match type {
+        .Element { name: own } => own == name
+        .Option(some) => mentions(some.view(), name)
+        .Ref { to, .. } => mentions(to.view(), name)
+        _ => false
+    }
+}
+
+/// Adds the type parameters, and passes what Rust has to know of them. That comes before all else.
+pub fn Call.add_elements(mut call: Call, krate: Crate, f: Function) fails { LeftOut } {
+    if f.elements.is_empty() { return }
+    need_elements(krate, f.elements)?
+    call.generics.append_move(move element_parameters(f.elements))
+    for e in f.elements { call.names.insert(e.name.clone()) }
+    call.declared.push("sizes: u64")
+    call.passed.push(element_sizes(f.elements))
+    for i in 0..f.elements.len() {
+        let e = f.elements[i]
+        if !takes_element(f, e.name) { continue }
+        let glue = for g in krate.glues { if g.needs == e.needs { break g.name.clone() } } else { "" }
+        call.declared.push("g$i: u64")
+        call.passed.push("std.rust.code_of($glue<${blood.print.escape_ident(e.name)}>)")
+    }
+}
+
+/// A value of a type parameter that Rust takes over, alone or in an `Option`.
+pub fn Call.add_element(mut call: Call, type: TypeUse, i: u64) {
+    let name = call.called[i].clone()
+    let words = fresh(mut call.names, "${plain_name(name)}_words")
+    call.params.push("move $name: ${type_text(type)}")
+    let count = element_words(type)
+    call.before.push("let $words: [u64; $count] = [0; $count]")
+    call.before.append_move(move moved_in(type, name, words, 0))
+    call.declared.push("@ptr a$i: [u64]")
+    call.passed.push(words)
+}
+
+/// The words of a value that [[holds_element]].
+priv fn element_words(type: TypeUse) -> u64 { if type is .Option(some) { 1 + element_words(some.view()) } else { ELEMENT_WORDS } }
+
+priv fn moved_in(type: TypeUse, value: str, words: str, offset: u64) -> Vec<str> {
+    if type is .Option(some) {
+        let lines: Vec<str> = ["match move $value {", "    .Some(some) => {", "        $words[$offset] = 1"]
+        for line in moved_in(some.view(), "some", words, offset + 1) { lines.push("        $line") }
+        lines.append_move(["    }", "    .None => ()", "}"])
+        return lines
+    }
+    ["std.rust.put<${type_text(type)}>(move $value, mut $words, $offset)"]
+}
+
+/// One that Rust only looks at.
+pub fn Call.add_lent_element(mut call: Call, element: TypeUse, i: u64) {
+    let name = call.called[i].clone()
+    let words = fresh(mut call.names, "${plain_name(name)}_words")
+    let type = type_text(element)
+    call.params.push("$name: $type")
+    call.before.push("let $words: [u64; $ELEMENT_WORDS] = [0; $ELEMENT_WORDS]")
+    call.before.push("std.rust.put_lent<$type>($name, mut $words, 0)")
+    call.after.push("std.rust.end_lent<$type>($words, 0)")
+    call.declared.push("@ptr a$i: [u64]")
+    call.passed.push(words)
+}
