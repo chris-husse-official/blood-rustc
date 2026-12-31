@@ -4,11 +4,10 @@
 ///
 /// - An operation is a `linear` struct, so it ends, and once: with `wait` or `cancel`. After that Rust has dropped the
 ///   future and uses nothing of Blood's.
-/// - Until then it has a borrow of each object that it was started with as `&T`, or of the `TRef` or the `Option` with
-///   one, so the checker refuses to release, move or change it. A text or a slice is copied, and any other object is the
-///   operation's own.
-/// - No other view has the type of such a borrow, a `[Lender]`. The checker tells by types what a value may borrow from,
-///   and a loop that starts operations with texts of its own would be refused if the borrow looked like a text.
+/// - Until then it holds a lender for each object that it was started with as `&T`, so the checker refuses to release,
+///   move or change one. A text or a slice is copied, and any other object is the operation's own.
+/// - No other view has the type of such a lender, a `[Lender]`. The checker tells by types what a value may borrow from,
+///   and a loop that starts operations with texts of its own would be refused if the lender looked like a text.
 /// - It may move to another thread, and only one thread at a time may ask for its state. Rust has checked that what it
 ///   works on is `Send`, so another thread may use what it holds as `&T`.
 namespace blood.rustimport
@@ -112,12 +111,22 @@ priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut sourc
     Call.name_params(mut call, f)
     let reply = fresh(mut call.names, "reply")
     for i in 0..f.params.len() {
-        let shared: Shared = if !(by is .Own) && i == 0 { by } else if start.lent.contains(i) && f.params[i].type is .Ref { .. } { .Own } else { .Either }
+        let shared: Shared = if !(by is .Own) && i == 0 { by } else if start.lent.contains(i) { .Own } else { .Either }
         Call.add_param(mut call, krate, f.params[i], i, shared)?
     }
-    let lenders = std.text.join([ ", lender_$i: ${krate.lender_of}(${call.called[i]}, 0, 0)" for i in start.lent], "")
-    let names = std.text.join([ call.called[i].clone() for i in start.lent], ", ")
-    let from = if start.lent.len() > 0 { " from { $names }" } else { "" }
+    let (lenders, names, hands_on): (str, Vec<str>, bool) = ("", [], false)
+    for i in start.lent {
+        let name = call.called[i].clone()
+        names.push(name.clone())
+        let owner = name.clone()
+        if f.params[i].type is .Option(_) || (i == 0 && by is .Ref) {
+            hands_on = true
+            owner = Call.lender(call, krate, f, [Source { param: i, lifetime: .None }], true)?
+        }
+        lenders.push(", lender_$i: ${krate.lender_of}($owner, 0, 0)")
+    }
+    // A clause would name the `Option` or the `TRef`. Without one, the checker finds the object behind it.
+    let from = if names.len() > 0 && !hands_on { " from { ${std.text.join(names, ", ")} }" } else { "" }
     let op = op_name(krate, start.symbol)?
     source.push("""
 
