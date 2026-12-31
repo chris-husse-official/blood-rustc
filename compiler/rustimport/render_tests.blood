@@ -291,7 +291,7 @@ test "renders_several_lenders" {
     assert r.source.contains("lender_0: lent_by_both(lend_str(this, 0, 0), lend_str(text, 0, 0)) }\n")
     assert r.source.contains("    lend_str(lent_by_both(this.lender_0, lend_str(text, 0, 0)), out[0], out[1])\n")
     assert r.source.contains("priv fn lent_by_both(a: str, b: str) -> view str from { a, b } {")
-    assert r.source.contains("    lend_str(\"\", out[0], out[1])\n")
+    assert r.source.contains("    lend_str(lent_by_both(\"\", \"\"), out[0], out[1])\n")
 }
 
 /// A value can borrow from a text or a slice of Blood's.
@@ -324,6 +324,95 @@ test "borrows_without_a_lender_are_left_out" {
     assert refusal(demo_view(OPAQUE, unknown)) == "bad view: `Rope::cut` passes on a borrow that `self` does not have"
     let nowhere = demo_fn("Rope", "cut", "", borrowed)
     assert refusal(demo_view(OPAQUE, nowhere)) == "bad view: `cut` borrows from a parameter it does not have"
+}
+
+/// `&T` is a type of its own with the same `&self` methods, and other parameters take both.
+test "renders_references_to_objects" {
+    let (rope, other) = (demo_param("self", demo_ref("Rope", false)), demo_param("other", demo_ref("Rope", false)))
+    let part = "{\"kind\": \"option\", \"of\": ${demo_ref("Rope", false)}}"
+    let functions: Vec<str> = [
+        demo_fn("Rope", "part", rope, demo_lent(part, ["0"])),
+        demo_fn("Rope", "same", "$rope, $other", demo_returns(U64)),
+        demo_fn("Rope", "text", rope, demo_lent(TEXT, ["0"])),
+        demo_fn("Rope", "longest", "$rope, $other", demo_lent(demo_ref("Rope", false), ["0 1"])),
+        demo_fn("Rope", "clear", demo_param("self", demo_ref("Rope", true)), demo_returns(UNIT)),
+    ]
+    let r = render(demo_view(OPAQUE, std.text.join(functions, ", ")))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+@derive(std.Copy)
+pub struct RopeRef {
+    priv cell: [RopeRaw]
+    priv pin: std.Pinned
+    priv lender_0: view str
+}
+""")
+    assert r.source.contains("pub fn Rope.part(this: Rope) -> std.Option<RopeRef> from { this } needs { Rust } {")
+    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(ref_Rope(lend_str(this, 0, 0), out[1])) }\n")
+    assert r.source.contains("pub fn RopeRef.part(this: RopeRef) -> std.Option<RopeRef> needs { Rust } {")
+    assert r.source.contains("    let status = Rust.Rope__part(mut out, this.cell)\n")
+    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(ref_Rope(this.lender_0, out[1])) }\n")
+    assert r.source.contains("pub fn RopeRef.same<T1: AnyRope + ?std.Discard>(this: RopeRef, other: T1) -> u64 needs { Rust } {")
+    assert r.source.contains("Rust.Rope__same(mut out, this.cell, AnyRope.shared(other))")
+    // What the result borrows from is known by its type.
+    assert r.source.contains("pub fn Rope.longest(this: Rope, other: Rope) -> RopeRef needs { Rust } {")
+    assert r.source.contains("pub fn Rope.clear(mut this: Rope)") && !r.source.contains("RopeRef.clear")
+    // One wrapper for both.
+    assert r.source.split("priv fn Rope__part(").len() == 2
+    let clash = "{\"name\": \"RopeRef\", \"kind\": \"inline\", \"size\": 8}"
+    let r = render(demo_view("$OPAQUE, $clash", demo_fn("Rope", "part", rope, demo_lent(part, ["0"]))))?
+    assert why_skipped(r, "Rope::part").contains("the crate has a type of that name")
+}
+
+/// A function that takes an `Option`.
+priv fn demo_takes(name: str, of: str) -> str { demo_fn("", name, demo_param("x", "{\"kind\": \"option\", \"of\": $of}"), demo_returns(U64)) }
+
+priv fn demo_next(owner: str, item: str) -> str { demo_fn(owner, "next", demo_param("self", demo_ref(owner, true)), demo_returns("{\"kind\": \"option\", \"of\": $item}")) }
+
+test "renders_collect" {
+    let r = render(demo_lists("$OPAQUE, $WALK", "${demo_next("Walk", U64)}, ${demo_next("Cut", STRING)}, ${demo_next("Rope", demo_named("Rope"))}", ["u8"]))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+pub fn Walk.collect(move this: Walk) -> std.Vec<u64> needs { Rust } {
+    let items: std.Vec<u64> = []
+    while this.next() is .Some(item) { items.push(item) }
+    this.release()
+    items
+}
+
+""")
+    // A copy of the value is what goes on, so nothing is released.
+    assert r.source.contains("pub fn Cut.collect(this: Cut) -> std.Vec<str> needs { Rust } {\n    let items: std.Vec<str> = []\n    let this = this\n    while")
+    // A list of objects would have to be released one by one, and `collect` itself may be the crate's.
+    assert !r.source.contains("Rope.collect")
+    let own = demo_fn("Walk", "collect", demo_param("self", demo_ref("Walk", false)), demo_returns(U64))
+    assert !render(demo_view(WALK, "${demo_next("Walk", U64)}, $own"))?.source.contains("std.Vec")
+}
+
+test "renders_optional_parameters" {
+    let functions: Vec<str> = [
+        demo_takes("text", TEXT), demo_takes("list", "{\"kind\": \"slice\", \"mut\": false, \"of\": $U64}"),
+        demo_takes("shared", demo_ref("Rope", false)), demo_takes("cut", demo_named("Cut")), demo_takes("owned", demo_named("Rope")), demo_takes("number", U64),
+        demo_fn("", "same", demo_param("x", "{\"kind\": \"option\", \"of\": $TEXT}"), demo_lent(TEXT, ["0"])),
+    ]
+    let r = render(demo_view(OPAQUE, std.text.join(functions, ", ")))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+pub fn text(x: std.Option<view str>) -> u64 needs { Rust } {
+    let out: [u64; 1] = [0; 1]
+    let x_given = x is .Some(_)
+    let x_text = x ?? ""
+    let status = Rust.text(mut out, x_given, text_bytes(x_text), x_text.len())
+""")
+    assert r.source.contains("priv fn text(@ptr mut out: [u64], a0_some: bool, @ptr a0: [u8], a0_len: u64) -> u8")
+    assert r.source.contains("pub fn list(x: std.Option<[u64]>) -> u64 needs { Rust } {")
+    assert r.source.contains("pub fn shared(x: std.Option<view Rope>) -> u64 needs { Rust } {")
+    assert r.source.contains("pub fn cut(x: std.Option<Cut>) -> u64 needs { Rust } {")
+    assert r.source.contains("pub fn owned(move x: std.Option<Rope>) -> u64 needs { Rust } {")
+    assert r.source.contains("pub fn number(x: std.Option<u64>) -> u64 needs { Rust } {\n    let out: [u64; 1] = [0; 1]\n    let x_words")
+    assert r.source.contains("pub fn same(x: std.Option<view str>) -> view str needs { Rust } {")
+    assert r.source.contains("    let x_lender_0: view str = if x is .Some(some) { lend_str(some, 0, 0) } else { \"\" }\n")
+    assert r.source.contains("    lend_str(x_lender_0, out[0], out[1])\n")
 }
 
 test "renders_ordering" {
@@ -368,8 +457,7 @@ priv fn demo_slice_from_0(mutable: bool, of: str) -> str {
 test "borrows_blood_cannot_follow_are_left_out" {
     let (rope, text_from_0) = (demo_param("self", demo_ref("Rope", false)), "\"result\": $TEXT, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let cases: Vec<(str, str, str)> = [
-        (rope.clone(), "\"result\": {\"kind\": \"option\", \"of\": ${demo_ref("Rope", false)}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]",
-            "returns a reference to a `Rope` that stays in Rust, and Blood can only view an object it owns: return the parts of it that Blood needs"),
+        (rope.clone(), "\"result\": ${demo_ref("Rope", true)}, \"error\": null, \"borrows\": [[{\"param\": 0}]]", "returns a `&mut`, and Blood gets nothing from Rust to change in place"),
         (rope.clone(), demo_slice_from_0(true, U64), "returns a `&mut` slice, and Blood only gets a view to read"),
         (rope.clone(), demo_slice_from_0(false, demo_named("Cut")), "returns a slice, whose elements Blood lays out differently"),
         (rope.clone(), demo_returns(TEXT), "returns a borrow without saying what it borrows from"),
@@ -377,7 +465,7 @@ test "borrows_blood_cannot_follow_are_left_out" {
         // The bytes may be in the value itself, and Rust gets a copy of that.
         (demo_param("cut", demo_ref("Cut", false)), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),
         (demo_param("cut", demo_named("Cut")), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),
-        (demo_param("text", "{\"kind\": \"option\", \"of\": $TEXT}"), demo_returns(U64), "takes `text`, a borrow inside an `Option`"),
+        (demo_param("rope", "{\"kind\": \"option\", \"of\": ${demo_ref("Rope", true)}}"), demo_returns(U64), "takes `rope`, a `&mut` inside an `Option`"),
     ]
     for (param, returns, why) in cases {
         let r = render(demo_view(OPAQUE, demo_fn("Rope", "lent", param, returns)))?
