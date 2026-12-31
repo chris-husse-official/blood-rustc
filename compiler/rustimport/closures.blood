@@ -421,7 +421,7 @@ priv fn Call.answered(mut call: Call, krate: Crate, a: Answered, value: str, sta
         if a.type is .Element(_) { return ["std.rust.give<${type_text(a.type)}>(move $value, ${made.room})", "$reply { status: $own, word: 0 }"] }
         let words = fresh(mut call.names, "said")
         let lines: Vec<str> = ["let $words: [u64; $count] = [0; $count]"]
-        lines.append_move(move moved_in(krate, a.type, value, words, "", 0))
+        lines.append_move(move moved_in(mut call.names, krate, a.type, value, words, "", 0))
         lines.append_move(["std.rust.give_words($words, ${made.room})", "$reply { status: $own, word: 0 }"])
         return lines
     }
