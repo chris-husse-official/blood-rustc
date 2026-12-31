@@ -427,7 +427,23 @@ priv fn x_peel_temp(mut d: XG, at: BlockId, span: Option<u32>, src: TempId, arg_
 }
 @derive(Copy)
 priv struct XBind { priv local: blood.LocalId, priv arg: Arg, priv ty: blood.TyId, priv allow_view_peel: bool }
-/// Binds args to their locals at end of block bi: temps fill directly; lent places read as values
+/// Whether an uncopied read of a `ty` may move it, for all the ownership pass knows of the type.
+priv fn x_reads_may_move(x: XOut, ty: blood.TyId) -> bool {
+    let ti = blood.Ordinal.index(ty)
+    if ti >= x.types.nodes.len() { return false }
+    match x.types.nodes[ti] {
+        .Unit | .Never | .Bool | .Int | .Float | .Simd | .Fn | .View | .Mut | .Slice | .Closure | .Infer => return false
+        .Str | .Buf | .Param | .Array | .Tuple | .Named | .Variant => ()
+    }
+    let grants = blood.own.type_grants(blood.zero_hash(), x.types, x.env, x.evidence, x.linear_params)
+    let q = blood.own.TypeQuery.new()
+    match blood.own.TypeQuery.copy_facts(mut q, grants, x.types, x.env, ty) {
+        .Some(facts) => !facts.implicit_copy
+        .None => false
+    }
+}
+
+/// Binds args to their locals at end of block bi: temps fill directly; lent places are read
 /// and reservation exits go; view args dereference before fill; eager reads keep order; refined aliases unwrap.
 priv fn x_bind(mut x: XOut, mut d: XG, bi: u64, binds: Vec<XBind>, span: Option<u32>) fails { ExpandCfgStop } {
     let at: BlockId = blood.Ordinal.of(bi); let site_loc = x_site(span)
@@ -449,7 +465,10 @@ priv fn x_bind(mut x: XOut, mut d: XG, bi: u64, binds: Vec<XBind>, span: Option<
         let temp = match bind.arg {
             Arg.Temp { temp } => if elems.len() == 0u64 { temp } else { x_peel_temp(mut d, at, span, temp, arg_ty, elems, bind.ty) }
             Arg.Site { site } => {
-                let si = blood.Ordinal.index(site); let u = d.uses[si]; d.uses[si].how = Use.Value
+                let si = blood.Ordinal.index(site); let u = d.uses[si]
+                // A callee can't take what it only views. `Use.Value` would let the ownership pass move it out of the
+                // caller's place, and refuse the call where a block literal beside it views that place, too.
+                d.uses[si].how = if bind.allow_view_peel && elems.len() == 0u64 && x_reads_may_move(x, bind.ty) { Use.View } else { Use.Value }
                 let eager_dst: Option<TempId> = if !d.dead.contains(u.op) && d.g.ops.rows[blood.Ordinal.index(u.op)] is Op.Read { dst, site: s } && s == site { Option.Some { value: dst } } else { Option<TempId>.None }
                 match eager_dst {
                     Option.Some { value: dst } => {
