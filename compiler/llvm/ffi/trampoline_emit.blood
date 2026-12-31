@@ -334,7 +334,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     if is_fallible {
         head.push("  %cb_esp = getelementptr inbounds $env_ty, ptr $ctx_val, i64 0, i32 1\n  %cb_es = load i64, ptr %cb_esp, align 8\n  %cb_was_err = icmp ne i64 %cb_es, 0\n  br i1 %cb_was_err, label %cb_abort_pre, label %cb_run\ncb_run:\n")
     }
-    if m.uses_arena { head.push("  %wm_p = ${rt_tls_addr_call(rt_mode, target, "@__blood_arena_wm")}\n  %wm_in = load i64, ptr %wm_p, align 8\n") }
+    if m.uses_arena { head.push(cb_arena_entry_ir(flags, rt_mode, target)) }
     let ncap = abi.params.len() - cb.params.len()
     for k in 0..ncap {
         let j = k + cb.params.len()
@@ -360,7 +360,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
 
     tramp_disjoint(mut body, t, mut traps, pw, regions)
     if post_disjoint.len() > 0 { body.push(post_disjoint) }
-    push_cb_cont_save_clear(mut body, mut t, mut traps, rt_mode)?
+    push_cb_cont_save_clear(mut body, mut t, mut traps, rt_mode, if guard_jmp || unwind_eh || mask_node { .Volatile } else { .Plain })?
     let eh_tls_mark = memo.tracking.meta.tls.len()
     let eh_tracked_tls: Vec<str> = []
     if embeds_eh {
@@ -382,7 +382,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     let pers: str = if embeds_eh { " personality ptr @__blood_export_personality" } else if cb_uw_eh { " personality ptr @__objc_personality_v0" } else { "" }
     let wasm_enter: str = if latched { "  call void @__blood_wasm_enter()\n" } else { "" }
     let out = "define internal $ext$rt @__blood_cb_$suffix(${c_join(params)}) ${loop_align(t.looped)}#0$pers {\nentry:\n${t.allocas}${wasm_enter}$head$body"
-    if m.uses_arena { push_cb_arena_return(mut out, flags, rt_mode, target) }
+    if m.uses_arena { push_cb_arena_return(mut out, flags, target) }
     push_cb_sentinel_pop(mut out, embeds_eh, mask_node, pal)
     if guard_jmp { push_cb_jmp_restore(mut out, "ret") }
     out.push(export_cont_restore_from_ptr_ir(rt_mode, target, "cbr", "%cb_csave", "cbr_done"))
