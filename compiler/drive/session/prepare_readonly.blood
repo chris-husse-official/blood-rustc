@@ -450,7 +450,7 @@ priv fn qv2_b2b_prepare_with_program(
             .Err(error) => return .Err(.Fatal(qv2_host_refused(HostRefusal { text: error, reason: .Workspace }, fmt, 1u8)))
         }
     }
-    program.target = qv2_target_triple(cmd)
+    blood.drive_core.pkg_rust_for_target(mut disk, root, mut program, qv2_target_triple(cmd))
     let takes_tests = !is_cdylib_profile && blood.drive_core.load_purpose_takes_tests(program.purpose)
     if lib.mount(mut program) is .Some(reason) {
         return .Err(.Fatal(qv2_host_refused(HostRefusal { text: reason, reason: .Workspace }, fmt, 1u8)))

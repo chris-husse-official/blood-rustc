@@ -718,7 +718,7 @@ test "external manifest readers ignore legacy grants while root readers require 
 
 test "manifest_accepts_rust" {
     let read = pkg_decode("Package { name: \"x\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")?
-    assert read.ffi is .Some(FfiSpec { rust: .Some(RustSpec { dir: "rust-out" }), .. })
+    assert read.ffi is .Some(FfiSpec { rust: .Some(RustSpec { dir: "rust-out", targets }), .. }) && targets.is_empty()
     assert pkg_decode("Package { name: \"x\", ffi: Ffi { symbols: [] } }\n")?.ffi is .Some(FfiSpec { rust: .None, .. })
     // A library never hides behind an empty summary.
     assert read.ffi is .Some(ffi) && pkg_ffi_summary(ffi) == "ffi (0 c_sources, 1 lib)"
@@ -730,6 +730,42 @@ test "manifest_accepts_rust" {
     }
     assert try { let _ = pkg_decode("Package { name: \"x\", ffi: Ffi { rust: Rust {} } }\n")?; false } catch {
         ManifestError.MissingField { tag, name, .. } => tag == "Rust" && name == "dir"
+        _ => ?
+    }
+}
+
+/// `Ffi.rust` with `rows` as its targets.
+priv fn rust_targets(rows: str) -> Vec<RustTarget> fails { blood.Rejected, ManifestError } {
+    let read = pkg_decode("Package { name: \"x\", ffi: Ffi { rust: Rust { dir: \"rust-out\", targets: [$rows] } } }\n")?
+    let .Some(FfiSpec { rust: .Some(rust), .. }) = read.ffi else { return [] }
+    rust.targets.clone()
+}
+
+test "a directory for the Rust library of a target" {
+    let read = rust_targets("RustTarget { target: \"wasm32-wasi\", dir: \"rust-wasi\" }, RustTarget { target: \"macos-arm64\", dir: \"out/mac\" }")?
+    assert read.len() == 2 && read[0].triple == "wasm32-wasip1" && read[0].dir == "rust-wasi"
+    assert read[1].triple == "aarch64-apple-darwin" && read[1].dir == "out/mac"
+    assert try { let _ = rust_targets("RustTarget { target: \"wasm32-wasip1\", dir: \"w\" }")?; false } catch {
+        ManifestError.WrongShape { field, want, .. } => field == "target" && want == "canonical target name 'wasm32-wasi'"
+        _ => ?
+    }
+    assert try { let _ = rust_targets("RustTarget { target: \"pdp11\", dir: \"w\" }")?; false } catch {
+        ManifestError.UnknownWord { word, .. } => word == "pdp11"
+        _ => ?
+    }
+    for (rows, field, twice) in [
+        ("RustTarget { target: \"wasm32-wasi\", dir: \"a\" }, RustTarget { target: \"wasm32-wasi\", dir: \"b\" }", "targets", "wasm32-wasi"),
+        // Two targets cannot both have the library of one directory.
+        ("RustTarget { target: \"wasm32-wasi\", dir: \"rust-out\" }", "dir", "rust-out"),
+        ("RustTarget { target: \"wasm32-wasi\", dir: \"a\" }, RustTarget { target: \"wasm32-unknown\", dir: \"a\" }", "dir", "a"),
+    ] {
+        assert try { let _ = rust_targets(rows)?; false } catch {
+            ManifestError.DuplicateKey { field: at, key, .. } => at == field && key == twice
+            _ => ?
+        }
+    }
+    assert try { let _ = rust_targets("RustTarget { target: \"wasm32-wasi\", dir: \"../w\" }")?; false } catch {
+        ManifestError.UnsafeLink { field, text, .. } => field == "dir" && text == "../w"
         _ => ?
     }
 }

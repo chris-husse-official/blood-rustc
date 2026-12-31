@@ -804,9 +804,11 @@ priv fn c_build_callee(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, mut 
     callee.push(")")
     if fn_ptr.len() == 0 && is_setjmp_sym(callee_sym) { callee.push(" returns_twice") }
     // Allow re-entry across user host imports and linked C calls; built-in runtime C primitives
-    // in C_RT_SIG_SPECS never call back into Blood, so they stay inside the active latch.
+    // in C_RT_SIG_SPECS never call back into Blood, so they stay inside the active latch. So does a Rust
+    // library's wrapper (`.Unknown` lending), unless Blood hands it something to call.
     let wasm_gate: WasmHostGate = if target_is_wasm(c.target)
         && !c.f.signal_safe
+        && !(s.lending is .Unknown && sig.callbacks.len() == 0)
         && (fn_ptr.len() > 0 || sig.callbacks.len() > 0 || c_rt_sig_index(callee_sym) is .None)
     {
         WasmHostGate.Guard

@@ -28,8 +28,10 @@ pub fn buf_adopt(data: u64, len: u64, cap: u64, elem_size: u64, site: u64) -> (u
 }
 
 /// Whether the block is what the runtime itself would have taken from the host for these items, and frees with
-/// the host's `free`: not on Windows, nor under a sanitizer or a profiler, which need blocks of their own.
+/// the host's `free`: not on Windows, nor under a sanitizer or a profiler, which need blocks of their own. On
+/// wasm the runtime caches nothing, so that is every block.
 priv fn adopts_in_place(items_bytes: u64) -> bool {
+    if std.os.target_os() == 3 { return true }
     std.os.target_os() < 2 && items_bytes > BUF_CACHE_CLASS_MAX - BUF_GUARD_BYTES
         && (rt_sanitize_flags() & CACHE_ALLOC_FAST_MASK) == CACHE_SAN_INIT
 }
