@@ -6,12 +6,15 @@
 namespace std.rt
 
 /// The `(data, cap)` of a buffer that holds the first `len` items of the `cap`-item `malloc` block at `data`,
-/// which nobody else may use from here on. An item needs no more than `malloc`'s alignment. `len` is not 0.
+/// which nobody else may use from here on. An item can have any size, but needs no more than `malloc`'s
+/// alignment. `len` is not 0.
 @overflow(trap)
-pub fn buf_adopt(data: u64, len: u64, cap: u64, elem_size: u64, site: u64) -> (u64, u64) {
-    assert len <= cap && cap < BUF_CAP_LIMIT && elem_size <= 16
-    let items_bytes = cap * elem_size
-    if adopts_in_place(items_bytes) {
+pub fn buf_adopt(data: u64, len: u64, cap: u64, elem_size: u64, elem_align: u64, site: u64) -> (u64, u64) {
+    assert len <= cap && cap < BUF_CAP_LIMIT && elem_align <= 16
+    // Asked here and not in a function: Windows has no `realloc` to link for blocks like these, so no call of it
+    // may stay in the program there.
+    if std.os.target_os() != 2 && adopts_in_place(cap * elem_size) {
+        let items_bytes = cap * elem_size
         buf_heap_charge(site)
         // For the guard. The host nearly always has the room behind the block already.
         let total = items_bytes + BUF_GUARD_BYTES
@@ -28,20 +31,19 @@ pub fn buf_adopt(data: u64, len: u64, cap: u64, elem_size: u64, site: u64) -> (u
 }
 
 /// Whether the block is what the runtime itself would have taken from the host for these items, and frees with
-/// the host's `free`: not on Windows, nor under a sanitizer or a profiler, which need blocks of their own. On
-/// wasm the runtime caches nothing, so that is every block.
+/// the host's `free`: not under a sanitizer or a profiler, which need blocks of their own, and never asked on
+/// Windows. On wasm the runtime caches nothing, so that is every block.
 priv fn adopts_in_place(items_bytes: u64) -> bool {
     if std.os.target_os() == 3 { return true }
-    std.os.target_os() < 2 && items_bytes > BUF_CACHE_CLASS_MAX - BUF_GUARD_BYTES
-        && (rt_sanitize_flags() & CACHE_ALLOC_FAST_MASK) == CACHE_SAN_INIT
+    items_bytes > BUF_CACHE_CLASS_MAX - BUF_GUARD_BYTES && (rt_sanitize_flags() & CACHE_ALLOC_FAST_MASK) == CACHE_SAN_INIT
 }
 
 /// The text in the first `len` bytes of such a block. They are UTF-8: nothing looks at them here.
 @overflow(trap)
 pub fn str_adopt(data: u64, len: u64, cap: u64, site: u64) -> str {
     // A short text fits in the `str` itself.
-    if len > 23 && adopts_in_place(cap) {
-        let (own, room) = buf_adopt(data, len, cap, 1, site)
+    if len > 23 && std.os.target_os() != 2 && adopts_in_place(cap) {
+        let (own, room) = buf_adopt(data, len, cap, 1, 1, site)
         return rt_str_from_parts(own, len, room)
     }
     let text = str_copy_bytes(data, len, site)

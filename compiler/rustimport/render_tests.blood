@@ -620,19 +620,20 @@ pub fn run() needs { Rust } fails { Fault } {
 """)
 }
 
-test "owned_text_stays_out_of_parameters" {
+/// Rust makes its own of them, so Blood keeps what it has.
+test "text_and_lists_that_rust_takes" {
     let functions: Vec<str> = [
         demo_fn("", "text", demo_param("s", STRING), demo_returns(UNIT)),
-        demo_fn("", "list", demo_param("xs", demo_vec("u8")), demo_returns(UNIT)),
-        demo_fn("Report", "len", demo_param("self", demo_ref("Report", false)), demo_returns(U64)),
+        demo_fn("", "list", demo_param("xs", demo_vec("usize")), demo_returns(UNIT)),
         demo_fn("", "maybe", demo_param("r", "{\"kind\": \"option\", \"of\": ${demo_named("Report")}}"), demo_returns(UNIT)),
-        demo_fn("", "all", demo_param("rs", "{\"kind\": \"slice\", \"mut\": false, \"of\": ${demo_named("Report")}}"), demo_returns(UNIT)),
         demo_fn("", "fallible", "", "\"result\": $UNIT, \"error\": {\"kind\": \"option\", \"of\": $STRING}, \"borrows\": null"),
     ]
     let r = render(demo_view(REPORT, std.text.join(functions, ", ")))?
-    assert skipped_items(r) == "text, list, Report::len, maybe, all, fallible"
-    assert why_skipped(r, "text") == "takes `s`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
-    assert why_skipped(r, "Report::len") == "takes `self`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
+    assert skipped_items(r) == "maybe, fallible"
+    assert r.source.contains("pub fn text(s: str) needs { Rust } {\n") && r.source.contains("Rust.text(text_bytes(s), s.len())")
+    assert r.source.contains("pub fn list(xs: [u64]) needs { Rust } {\n") && r.source.contains("Rust.list(xs, xs.len())")
+    // Anything around them crosses in a stream.
+    assert why_skipped(r, "maybe") == "takes `r`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
     assert why_skipped(r, "fallible") == "fails with `std.Option<str>`: a Blood failure is an exposed struct or enum"
 }
 
@@ -713,8 +714,8 @@ test "rejects_bad_schema" {
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
     assert refusal(demo_view("{\"name\": \"A\", \"kind\": \"union\"}", "")).contains("`union`")
-    let tuple = demo_fn("", "pair", "", demo_returns("{\"kind\": \"tuple\"}"))
-    assert refusal(demo_view("", tuple)).contains("`tuple`")
+    let matrix = demo_fn("", "pair", "", demo_returns("{\"kind\": \"matrix\"}"))
+    assert refusal(demo_view("", matrix)).contains("`matrix`")
     let unknown = demo_fn("", "get", "", demo_returns(demo_named("Gone")))
     assert refusal(demo_view("", unknown)) == "bad view: the type `Gone` is not among its types"
     // A plain type that holds itself has no end.

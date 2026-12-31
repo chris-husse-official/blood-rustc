@@ -54,18 +54,70 @@ pub fn selection_provider(link: blood.query.LinkInputs) -> blood.Hash {
     blood.hash_from_bytes(hasher.finish())
 }
 
+/// What a new x64 provider would be built from apart from direct functions and constants, and the
+/// constants themselves. A delta owns every direct body, so unlike [[selection_provider]] this
+/// names no plain unit: not one that came or went, nor one with a C call, whose names a delta
+/// checks against [[DevShape]]. Zero when a constant has no symbol of its own.
+pub fn selection_shape(link: blood.query.LinkInputs) -> (blood.Hash, DevConsts) {
+    let consts = DevConsts {}
+    let named = Set.new<blood.ingest.Lineage>()
+    for node in link.graph { for lin in node.summary.consts { let _ = named.insert(lin) } }
+    let unit_ids = Set.with_capacity<blood.link.UnitId>(link.units.len())
+    for row in link.units { let _ = unit_ids.insert(row.id) }
+    let digests = Map.with_capacity<blood.ingest.Lineage, blood.Hash>(named.len())
+    let buf: Vec<u8> = []
+    bind.Pack.pack(link.request, mut buf.items)
+    bind.Pack.pack(link.cases, mut buf.items)
+    bind.Pack.pack(link.runtime, mut buf.items)
+    bind.Pack.pack(link.native_roots, mut buf.items)
+    bind.Pack.pack(link.native_units, mut buf.items)
+    bind.Pack.pack(link.prop_runtime_units, mut buf.items)
+    for node in link.graph {
+        if unit_ids.contains(node.summary.id) { continue }
+        if node.node is .Member { def } && named.contains(def) {
+            let sym = blood.link.unit_const_sym(node.summary.id) ?? return (blood.zero_hash(), DevConsts {})
+            digests.insert(def, node.summary.unit_digest)
+            consts.by_symbol.insert(compiler.sym_ident(compiler.unit_sym_text(sym)), node.summary.unit_digest)
+        } else {
+            bind.Pack.pack(1u8, mut buf.items)
+            bind.Pack.pack((node.summary.id, node.summary.unit_digest), mut buf.items)
+        }
+    }
+    bind.Pack.pack(0u8, mut buf.items)
+    let cone = Set.new<blood.Hash>()
+    for row in link.units { if row.counted || row.step_impure { let _ = cone.insert(row.memo) } }
+    bind.Pack.pack(dev_sorted_hashes(cone.items_view()), mut buf.items)
+    let read: Vec<u8> = []
+    for node in link.graph {
+        if node.summary.consts.len() == 0u64 { continue }
+        read.clear()
+        for lin in node.summary.consts {
+            let digest = digests.lookup(lin) ?? return (blood.zero_hash(), DevConsts {})
+            bind.Pack.pack(digest, mut read.items)
+        }
+        consts.by_unit.insert(node.summary.id, blood.digest("b2.query.image-consts.v1", read.view_of()))
+    }
+    (blood.digest("b2.query.image-shape.v1", buf.view_of()), consts)
+}
+
 /// `row.counted` is sealed into `row.stamp` via `stage_unit` (while `selection_provider` seals
 /// `row.counted || row.step_impure` for frozen callee declarations),
 /// while `row.process` is folded into `uses` during direct lowering. The trailing `(true, true)`
 /// export-cone flags match [[selection_full_export_cones]] so K2 provider `@export` wrappers stay
 /// conservative (`ExportFrameNeed.Full`) across direct-callee edits without rebuilding the image.
+/// `row.stamp` names the constants a unit reads, so their bytes are sealed here.
 priv fn selected_stamp_into_with(
     row: blood.query.DevRow,
     sources: Map<blood.link.UnitId, compiler.UnitSource>,
+    consts: DevConsts,
     mut buf: Vec<u8>,
     mut hasher: std.hash.Blake3,
 ) -> blood.Hash {
-    dev_source_stamp_view_into(row.stamp, row.process, true, true, false, sources.get_view(row.id), mut buf, mut hasher)
+    let stamp = match consts.by_unit.lookup(row.id) {
+        .Some(read) => blood.digest("b2.query.image-reader.v1", blood_core.packed((row.stamp, read)).view_of())
+        .None => row.stamp
+    }
+    dev_source_stamp_view_into(stamp, row.process, true, true, false, sources.get_view(row.id), mut buf, mut hasher)
 }
 
 priv fn selected_stamp_into(
@@ -74,7 +126,7 @@ priv fn selected_stamp_into(
     mut buf: Vec<u8>,
     mut hasher: std.hash.Blake3,
 ) -> blood.Hash {
-    selected_stamp_into_with(row, selection.sources, mut buf, mut hasher)
+    selected_stamp_into_with(row, selection.sources, selection.contract.consts, mut buf, mut hasher)
 }
 
 /// K2 settles program BIR. A resident provider has the same hidden symbols
@@ -155,6 +207,7 @@ priv fn selection_diff_with(
     all_rows: Vec<blood.query.DevRow>,
     sources: Map<blood.link.UnitId, compiler.UnitSource>,
     dir: DevDirectory,
+    consts: DevConsts = DevConsts {},
 ) -> Option<(DevGraphStamps, Vec<blood.query.DevRow>)> {
     if dir.provider != provider { return .None }
     let graph = DevGraphStamps { provider_stamp: dir.provider, callees: Map.with_capacity<blood.Hash, DevCalleeStamp>(all_rows.len()) }
@@ -167,7 +220,7 @@ priv fn selection_diff_with(
     for i in 0u64..all_rows.len() {
         let row = all_rows[i]
         let id = row.memo
-        let stamp = selected_stamp_into_with(row, sources, mut stamp_buf, mut stamp_hasher)
+        let stamp = selected_stamp_into_with(row, sources, consts, mut stamp_buf, mut stamp_hasher)
         let unchanged = false
         let has_inlined = false
         if dir.bodies.index_of_opt(id) is .Some(bi) {
@@ -267,10 +320,55 @@ priv fn selection_hot_eligible(contract: DevContract, stream: DevStream, seal: D
     false
 }
 
+/// Offer `idx`'s provider to a program that needs the same one but reaches other functions or
+/// constants. Bodies it no longer reaches stay in the image, since the provider's own code and
+/// other retained bodies can still name their slots. `false` when the provider doesn't fit, or when
+/// most of the image would be such leftovers.
+///
+/// A function that changed its signature keeps its slot. Every body that calls it is a change of its
+/// own, except those nothing reaches: they give way to a trap, which names no other slot.
+priv fn selection_adopt_shape(contract: DevContract, all_rows: Vec<blood.query.DevRow>, mut idx: DevSnapshot) -> bool needs { std.os.Libc } {
+    if !(idx.image is .X64) || idx.standalone_entry is .Some || idx.dynamic is .Some || idx.layer1 is .Some { return false }
+    if contract.shape == blood.zero_hash() || idx.directory.shape.key != contract.shape { return false }
+    let reached = Set.with_capacity<blood.Hash>(all_rows.len())
+    for row in all_rows { let _ = reached.insert(row.memo) }
+    let retired = Set.new<blood.Hash>()
+    for id in idx.directory.bodies.keys_view() { if !reached.contains(id) { let _ = retired.insert(id) } }
+    if retired.len() > all_rows.len() { return false }
+    let moved = false
+    for row in all_rows {
+        let .Some(body) = idx.directory.bodies.lookup(row.memo) else { continue }
+        if body.signature == row.signature || body.symbol == "" { continue }
+        let .Some(entry) = idx.entries.lookup(body.symbol) else { return false }
+        idx.entries.insert_str_view(body.symbol, blood.dev.Entry { abi: row.signature, ..entry })
+        idx.directory.bodies.insert(row.memo, DevBody { signature: row.signature, stamp: blood.zero_hash(), ..body })
+        moved = true
+    }
+    let next = dev_sorted_hashes(retired.items_view())
+    if !moved && idx.directory.provider == contract.provider { return false }
+    if moved {
+        let traps: Vec<blood.dev.DevUnit> = []
+        for id in next {
+            let .Some(body) = idx.directory.bodies.lookup(id) else { return false }
+            if body.symbol == "" { continue }
+            let .Some(entry) = idx.entries.lookup(body.symbol) else { return false }
+            traps.push(blood.dev_x64.trap_unit(entry))
+            idx.directory.bodies.insert(id, DevBody { stamp: blood.zero_hash(), ..body })
+        }
+        let .X64(held) = idx.image else { return false }
+        let image = held.clone()
+        blood.dev_x64.stage(mut image, traps) ?? return false
+        idx.image = .X64(image)
+    }
+    idx.directory.shape.retired = next
+    idx.directory.provider = contract.provider
+    true
+}
+
 /// Open a hot snapshot, diff the selection against its directory, and pull settled inputs with
-/// the snapshot's persisted `apple_objc` bit. `selection_provider` seals every `UNIT_FLAG_CCALL`
-/// unit by `unit_digest` and the exact reachable unit-id set, so reachable C/ObjC calls cannot
-/// flip `apple_objc` without missing the provider and falling back to a cold image.
+/// the snapshot's persisted `apple_objc` bit, which only an arm64 image reads and
+/// `selection_provider` seals there: it names every `UNIT_FLAG_CCALL` unit by `unit_digest` and
+/// the exact reachable unit-id set.
 priv fn selection_patch_open_with(
     mut cs: blood.query.QuerySession,
     contract: DevContract,
@@ -281,7 +379,8 @@ priv fn selection_patch_open_with(
 ) -> Option<(DevHot, DevSnapshot, DevGraphStamps, Vec<compiler.UnitInput>)> needs { std.os.Libc, std.sys.Fs, DevProviderProbe } fails { EmitFault } {
     let (hot, idx) = dev_hot_open(stream) ?? return .None
     if !selection_hot_eligible(contract, stream, hot.seal, idx, strict) { return .None }
-    let (graph, changed) = selection_diff_with(contract.provider, all_rows, sources, idx.directory) ?? return .None
+    hot.reshaped = selection_adopt_shape(contract, all_rows, mut idx)
+    let (graph, changed) = selection_diff_with(contract.provider, all_rows, sources, idx.directory, contract.consts) ?? return .None
     let inputs = selection_inputs(
         mut cs, contract, idx.apple_objc, all_rows, sources, changed, idx.cc,
     )?
@@ -430,8 +529,8 @@ priv fn selection_patch_with(
         .X64(image) => {
             if !(contract.backend is .X64) { return .None }
             if contract.selection is .Batch(batch) && !(image.roots is .Tests(slots) && slots.len() == batch.products.len()) { return .None }
-            if !x64_project_delta(move inputs, graph, mut idx.directory, mut idx.entries, mut image)? { return .None }
-            if !dev_hot_deps_fit(hot, idx.directory, graph.changes) { return .None }
+            if !x64_project_delta(mut cs, contract, move inputs, graph, mut idx.directory, mut idx.entries, mut image)? { return .None }
+            if !hot.reshaped && !dev_hot_deps_fit(hot, idx.directory, graph.changes) { return .None }
             let output = if stream.testing { "" } else { path.clone() }
             let published = if idx.standalone_entry is .Some(entry_slot) {
                 if output == "" { return .None }
@@ -471,7 +570,10 @@ priv fn selection_patch_with(
             DevImage.Arm64(image)
         }
     }
-    let written = dev_hot_patch(stream, idx, move hot, graph.changes) ?? return .None
+    let written: u64 = if hot.reshaped {
+        if !dev_hot_create_with(.Some(stream.clone()), idx, contract.clang, sealed_tool.clone()) { return .None }
+        0u64
+    } else { dev_hot_patch(stream, idx, move hot, graph.changes) ?? return .None }
     match move idx.image {
         .X64(image) => {
             let a = ack ?? return .None
@@ -487,7 +589,7 @@ priv fn selection_patch_with(
             if is_dyn && dyn_companion is .Some((cp, co)) {
                 companions.insert(cp, co)
             }
-            x64_report(image, a, changed_len, route, 0, true, false, "hot_bytes=$written", start)
+            x64_report(image, a, changed_len, route, 0, true, false, "companion=${idx.directory.shape.companions} hot_bytes=$written", start)
             let provider_cc: Option<CcIdentity> = if is_provider { .Some(idx.cc) } else { .None }
             .Some(DevPublished { image: .X64(image), primary_digest, companions, dynamic_layer1: is_dyn, dynamic_layer1_private: is_dyn && dyn_private, provider_tool: sealed_tool, provider_cc })
         }
@@ -1017,6 +1119,8 @@ priv fn selection_publish_x64_provider(
     let apple_objc = projection.request.source.rt.apple_objc
     let pin = pre_tool.clone() ?? fail blood.dev.Fallback { reason: "provider toolchain changed or could not be pinned" }
     dev_attach(mut projection.request, move package)
+    if projection.layer1 is .None { dir.shape = x64_provider_shape(c, projection.objects) }
+    dir.shape.companions = projection.companions
     let (image, entries, tools, used_l1) = x64_install(move projection, dir, roots, cc, move pin)?
     let output = if c.purpose is .Test { "" } else { path.clone() }
     let (ack, primary_digest) = x64_publish_digest(image, output)?
@@ -1297,11 +1401,17 @@ priv fn dev_image_backend(purpose: blood.drive_core.EmitPurpose, req_target: str
     .Some(backend)
 }
 
-priv fn dev_image_contract(cs: blood.query.QuerySession, move target: DevTarget, backend: DevBackend, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, identity: BinaryIdentity, provider: blood.Hash) -> DevContract {
+priv fn dev_image_shape(link: blood.query.LinkInputs, backend: DevBackend) -> (blood.Hash, DevConsts) {
+    if backend is .X64 { selection_shape(link) } else { (blood.zero_hash(), DevConsts {}) }
+}
+
+priv fn dev_image_contract(cs: blood.query.QuerySession, move target: DevTarget, backend: DevBackend, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, identity: BinaryIdentity, provider: blood.Hash, move shaped: (blood.Hash, DevConsts)) -> DevContract {
+    let (shape, consts) = move shaped
     DevContract {
         selection: target, backend, purpose, emitter: identity.emitter.clone(), target: opts.target.clone(),
         clang: opts.cc_path.clone(), cache: opts.objs_dir.clone(), jobs: opts.jobs,
-        fence: blood.digest("b2.query.image.v1", blood_core.packed(cs.result.evaluated)), provider,
+        fence: blood.digest("b2.query.image.v1", blood_core.packed(cs.result.evaluated)),
+        provider, shape, consts,
         std_dev_runtime: opts.std_dev_runtime.clone(),
     }
 }
@@ -1370,8 +1480,8 @@ pub fn dev_selection_image(mut cs: blood.query.QuerySession, product: blood_core
     let start = std.rt.monotonic_ns()
     let strict = dev_strict(opts.strict)
     let .Some(backend) = dev_image_backend(purpose, link.request.target, opts, strict)? else { return .None }
-    let stream = dev_stream_for(product, purpose, opts, identity.emitter, identity.image, path, true)
-    let contract = dev_image_contract(cs, .Single(product), backend, purpose, opts, identity, selection_provider(link))
+    let stream = dev_stream_for(product, purpose, opts, identity.emitter, identity.image, path, true, package)
+    let contract = dev_image_contract(cs, .Single(product), backend, purpose, opts, identity, selection_provider(link), dev_image_shape(link, backend))
     dev_image_for(mut cs, move contract, link.units, stream, opts, path, sources, move package, start, strict)?
 }
 
@@ -1385,9 +1495,10 @@ pub fn dev_selection_batch_image(mut cs: blood.query.QuerySession, move batch: b
         let start = std.rt.monotonic_ns()
         let strict = dev_strict(opts.strict)
         let .Some(backend) = dev_image_backend(purpose, batch.link.request.target, opts, strict)? else { return .None }
-        let stream = dev_stream_for(DevBatchStreamKey { domain: "b2.query.test-cohort-stream.v1", products: batch.products.clone() }, purpose, opts, identity.emitter, identity.image, path, false)
+        let stream = dev_stream_for(DevBatchStreamKey { domain: "b2.query.test-cohort-stream.v1", products: batch.products.clone() }, purpose, opts, identity.emitter, identity.image, path, false, package)
         let provider = selection_provider(batch.link)
-        let contract = dev_image_contract(cs, .Batch(batch), backend, purpose, opts, identity, provider)
+        let shaped = dev_image_shape(batch.link, backend)
+        let contract = dev_image_contract(cs, .Batch(batch), backend, purpose, opts, identity, provider, move shaped)
         let empty_rows: Vec<blood.query.DevRow> = []
         match dev_image_for(mut cs, move contract, empty_rows, stream, opts, path, sources, move package, start, strict)? {
             .Some(pub_img) => .Some(pub_img.image)

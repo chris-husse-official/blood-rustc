@@ -1,0 +1,514 @@
+/// Data of any size, by value: Rust writes a result as a stream, and Blood writes one for the arguments. A stream is
+/// two buffers that are read from front to back: `u64` words, and the bytes of all its texts. The driver's
+/// `parcel.rs` says what each type is in it.
+///
+/// What a program costs and risks here:
+///
+/// - Nothing is called per element. A result is one call, and a second one if it is larger than what the Rust side
+///   keeps for the next result.
+/// - The buffers of a result stay Rust's. The source lends them from `out`, the words that say where they are, and reads
+///   them before it calls Rust again. No view of them leaves the function that reads.
+/// - Every read is checked against the length of its buffer, and a text against its boundaries. That the texts are
+///   UTF-8 is Rust's promise, as for a text that Rust lends.
+/// - A list of numbers, or of structs with C's layout, is copied in one piece.
+/// - A value of a type that holds itself can be nested as deeply as there is stack for. The reader and the writer of
+///   such a type look at how much is left, and trap in time. What a call can nest depends on its thread's stack.
+///
+/// The functions are methods of two structs, so that no parameter of a function can hide them. Only those that the
+/// crate's functions need are rendered, one for each type.
+namespace blood.rustimport
+
+/// What the source calls the things that belong to streams.
+priv struct StreamNames {
+    /// The struct that reads a result, and the one that writes arguments.
+    priv received: str
+    priv sent: str
+    /// The functions that lend the words and the texts.
+    priv lend_words: str
+    priv lend_texts: str
+    /// The wrapper that frees the buffers of a result.
+    priv release: str
+    priv symbol: str
+    /// The wrapper that says where the stack ends.
+    priv stack_end: str
+    priv stack: Option<Stack>
+}
+
+/// The readers and writers in the source so far, and those it still lacks.
+priv struct Streaming {
+    /// The types whose methods are wanted, by the name of the method.
+    priv wanted: Vec<Wanted> = []
+    priv known: Set<str> = Set.new()
+    /// The structs of which the source lends a list.
+    priv lent: Set<str> = Set.new()
+}
+
+priv struct Wanted { priv name: str, priv type: TypeUse, priv role: Role }
+
+@derive(Copy, Eq)
+priv enum Role {
+    /// The whole of a result, out of the words that say where it is.
+    Take
+    Read
+    Write
+}
+
+/// What a type is called in the name of its reader and writer. Two types never have the same: a name of the crate that
+/// could be read as one of those made here has its length before it, which no name in Rust starts with.
+priv fn stream_name(type: TypeUse) -> str {
+    match type {
+        .Unit => "unit"
+        .Scalar(name) => name.clone()
+        .Char => "char"
+        .Ordering => "Ordering"
+        .Text | .OwnedText => "str"
+        .Named(name) => if name.contains("_") || name.byte(0) >= 97 { "${name.len()}$name" } else { name.clone() }
+        .Option(some) => "Option_${stream_name(some.view())}"
+        .List { of, flat } => "${if flat { "Block" } else { "Vec" }}_${stream_name(of.view())}"
+        .Boxed(of) => "Box_${stream_name(of.view())}"
+        .Outcome { ok, error } => "Result_${stream_name(ok.view())}_or_${stream_name(error.view())}"
+        .Tuple(parts) => "Tuple${parts.len()}_${std.text.join([stream_name(part) for part in parts], "_and_")}"
+        .Array { of, len } => "Array${len}_${stream_name(of.view())}"
+        .Map { key, value, sorted } => "${if sorted { "BTreeMap" } else { "Map" }}_${stream_name(key.view())}_to_${stream_name(value.view())}"
+        .Set { of, sorted } => "${if sorted { "BTreeSet" } else { "Set" }}_${stream_name(of.view())}"
+        .OwnedList { element } => "Block_$element"
+        .Stream(of) => stream_name(of.view())
+        .Slice { .. } | .Ref { .. } => ""
+    }
+}
+
+/// The name of the method for `type`, which the source gets.
+priv fn Streaming.want(mut s: Streaming, type: TypeUse, role: Role) -> str {
+    let name = "${match role { .Take => "take", .Read => "read", .Write => "write" }}_${stream_name(type)}"
+    if s.known.insert(name.clone()) { s.wanted.push(Wanted { name: name.clone(), type: type.clone(), role }) }
+    name
+}
+
+/// The type of the value itself, for one that crosses in a stream.
+priv fn unstreamed(type: TypeUse) -> TypeUse { match type { .Stream(of) => of.view().to_owned(), _ => type.clone() } }
+
+/// Whether the values of a type are copied by `=`: they own nothing.
+priv fn is_copied(krate: Crate, type: TypeUse) -> bool {
+    match type {
+        .Unit | .Scalar(_) | .Char | .Ordering => true
+        .Option(some) => is_copied(krate, some.view())
+        .Outcome { ok, error } => is_copied(krate, ok.view()) && is_copied(krate, error.view())
+        .Tuple(parts) => parts.all({ part => is_copied(krate, part) })
+        .Array { of, .. } => is_copied(krate, of.view())
+        // Ends: a type that holds itself does so in a list, a box or a map.
+        .Named(name) => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).all({ f => is_copied(krate, f.type) })
+        _ => false
+    }
+}
+
+/// Whether a value of `type` can be nested without an end.
+priv fn is_deep(krate: Crate, type: TypeUse) -> bool {
+    let seen: Set<str> = Set.new()
+    put_named(type, mut seen)
+    let next: Vec<str> = [name.clone() for name in seen.items_view()]
+    let at: u64 = 0
+    while at < next.len() {
+        at += 1
+        let .Some(i) = krate.index.lookup(next[at - 1]) else { continue }
+        if krate.types[i].def.is_recursive { return true }
+        let held: Set<str> = Set.new()
+        for f in plain_fields(krate.types[i].def) { put_named(f.type, mut held) }
+        for other in held.items_view() { if seen.insert(other.clone()) { next.push(other.clone()) } }
+    }
+    false
+}
+
+/// The line with which the method for a type that holds itself begins, if `type` is one.
+priv fn stack_check(krate: Crate, type: TypeUse, stream: str) -> Vec<str> {
+    if type is .Named(name) && krate.index.lookup(name) is .Some(i) && krate.types[i].def.is_recursive
+        && krate.streams is .Some(names) && names.stack is .Some(stack) {
+        return ["assert std.rust.stack_left($stream.stack) >= ${stack.margin}"]
+    }
+    []
+}
+
+/// Every named type in `type`, outside of other named types.
+priv fn put_named(type: TypeUse, mut names: Set<str>) {
+    match type {
+        .Named(name) => {
+            let _ = names.insert(name.clone())
+        }
+        .Option(some) => put_named(some.view(), mut names)
+        .List { of, .. } | .Boxed(of) | .Array { of, .. } | .Set { of, .. } | .Stream(of) => put_named(of.view(), mut names)
+        .Outcome { ok, error } => {
+            put_named(ok.view(), mut names)
+            put_named(error.view(), mut names)
+        }
+        .Tuple(parts) => for part in parts { put_named(part, mut names) }
+        .Map { key, value, .. } => {
+            put_named(key.view(), mut names)
+            put_named(value.view(), mut names)
+        }
+        _ => ()
+    }
+}
+
+/// Leaves out each streamed type that holds one that is left out, until nothing changes.
+priv fn leave_out_holders(index: Map<str, u64>, mut types: Vec<Known>) fails { RustImportFault } {
+    let held: Vec<Vec<u64>> = []
+    for known in types {
+        let names: Set<str> = Set.new()
+        if known.def.is_streamed { for f in plain_fields(known.def) { put_named(f.type, mut names) } }
+        let places: Vec<u64> = []
+        for name in names.items_view() { places.push(type_at(index, name)?) }
+        held.push(places)
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..types.len() {
+            if types[i].left_out is .Some(_) { continue }
+            for at in held[i] {
+                if types[at].left_out is .None && is_plain(types[at].def) { continue }
+                let name = types[at].def.name
+                types[i].left_out = .Some(if is_plain(types[at].def) { "uses `$name`, which is left out" } else { "holds the object `$name`" })
+                changed = true
+                break
+            }
+        }
+    }
+}
+
+/// Fails if the source lacks a type that a value of `type` has. What a type of the crate holds was looked at before.
+priv fn need_streamed(krate: Crate, type: TypeUse) fails { RustImportFault, LeftOut } {
+    if krate.streams is .None { fail bad_view("a value crosses in a stream, and it has no `stream`") }
+    let names: Set<str> = Set.new()
+    put_named(type, mut names)
+    for name in names.items_view() {
+        if krate.types[type_at(krate.index, name)?].left_out is .Some(_) { fail LeftOut { why: "uses `$name`, which is left out" } }
+        if !is_plain(krate.types[type_at(krate.index, name)?].def) { fail LeftOut { why: "sends the object `$name` by value" } }
+    }
+}
+
+/// An expression for the whole value of a result, which `out` says where to find.
+priv fn taking(mut s: Streaming, krate: Crate, type: TypeUse, out: str) -> str fails { RustImportFault } {
+    let .Some(names) = krate.streams else { fail bad_view("a value crosses in a stream, and it has no `stream`") }
+    "${names.received}.${s.want(type, .Take)}($out)"
+}
+
+// ---- reading
+
+/// An expression for the next value of the stream `from`.
+priv fn Streaming.reading(mut s: Streaming, type: TypeUse) -> str {
+    match type {
+        .Unit => "()"
+        .Scalar(name) => scalar_of_word(name, "from.word()")
+        // Traps if it is no character.
+        .Char => "std.text.Char(from.word().to_u32())"
+        .Ordering => "match from.word() { 0 => .Less, 1 => .Equal, _ => .Greater }"
+        .OwnedText => "from.text()"
+        .Option(some) => "if from.word() == 0 { .None } else { .Some(${s.reading(some.view())}) }"
+        .Outcome { ok, error } => "if from.word() == 0 { .Ok(${s.reading(ok.view())}) } else { .Err(${s.reading(error.view())}) }"
+        .Boxed(of) => "std.Box.new(${s.reading(of.view())})"
+        .Tuple(parts) => {
+            let values: Vec<str> = []
+            for part in parts { values.push(s.reading(part)) }
+            "(${std.text.join(values, ", ")})"
+        }
+        .Array { of, len } if !(of.view() is .Scalar(_)) => {
+            let value = s.reading(of.view())
+            "[${std.text.join([value.clone() for _ in 0..len], ", ")}]"
+        }
+        _ => "from.${s.want(type, .Read)}()"
+    }
+}
+
+/// The lines of the method that reads a `type`.
+priv fn Streaming.reader(mut s: Streaming, krate: Crate, names: StreamNames, type: TypeUse) -> Vec<str> {
+    match type {
+        .List { of, flat } => {
+            let element = type_text(of.view())
+            if flat {
+                let _ = s.lent.insert(element.clone())
+                return [
+                    "let len = from.word()"
+                    "let start = from.at"
+                    "from.at = start + (len * std.mem.size_of<$element>() + 7) / 8"
+                    "assert from.at <= from.words.len()"
+                    "${lend_block(names, element)}(from, from.start + start * 8, len).to_vec()"
+                ]
+            }
+            [
+                "let len = from.word()"
+                "let list: std.Vec<$element> = std.Vec.with_capacity(len)"
+                "for _ in 0..len { list.push(${s.reading(of.view())}) }"
+                "list"
+            ]
+        }
+        .Array { of, len } => [
+            "let all: [${type_text(of.view())}; $len] = [${zero_of(of.view())}; $len]"
+            "for i in 0..$len { all[i] = ${s.reading(of.view())} }"
+            "all"
+        ]
+        .Map { key, value, sorted } => [
+            "let len = from.word()"
+            "let map: ${type_text(type)} = ${if sorted { "std.BTreeMap.new()" } else { "std.Map.with_capacity(len)" }}"
+            "for _ in 0..len {"
+            "    let key = ${s.reading(key.view())}"
+            "    map.insert(move key, ${s.reading(value.view())})"
+            "}"
+            "assert map.len() == len"
+            "map"
+        ]
+        .Set { of, sorted } => [
+            "let len = from.word()"
+            "let set: ${type_text(type)} = ${if sorted { "std.BTreeSet.new()" } else { "std.Set.with_capacity(len)" }}"
+            "for _ in 0..len { let _ = set.insert(${s.reading(of.view())}) }"
+            "assert set.len() == len"
+            "set"
+        ]
+        .Named(name) => {
+            let .Some(i) = krate.index.lookup(name) else { return [] }
+            let made = blood.print.escape_ident(name)
+            match krate.types[i].def.kind {
+                .Struct { fields } => {
+                    let values: Vec<str> = []
+                    for f in fields { values.push("${field_name(f)}: ${s.reading(f.type)}") }
+                    [if values.is_empty() { "$made {}" } else { "$made { ${std.text.join(values, ", ")} }" }]
+                }
+                .Enum { variants } => {
+                    let lines: Vec<str> = ["let number = from.word()", "assert number < ${variants.len()}", "match number {"]
+                    for number in 0..variants.len() {
+                        let v = variants[number]
+                        let values: Vec<str> = []
+                        for f in v.fields { values.push(s.reading(f.type)) }
+                        let arm = if number + 1 == variants.len() { "_" } else { "$number" }
+                        lines.push("    $arm => ${variant_name(v)}${fields_text(v.fields, { _, n => values[n].clone() })}")
+                    }
+                    lines.push("}")
+                    lines
+                }
+                _ => []
+            }
+        }
+        _ => [s.reading(type)]
+    }
+}
+
+priv fn zero_of(type: TypeUse) -> str { match type { .Scalar("bool") => "false", .Scalar("f32" | "f64") => "0.0", _ => "0" } }
+
+/// The variant behind a dot, where fewer names need `r#`.
+priv fn variant_name(v: Variant) -> str { blood.print.escape_path("T.${v.name}")[1..].clone() }
+
+/// The function that lends a list of `element`.
+priv fn lend_block(names: StreamNames, element: str) -> str { "${names.lend_words}_${plain_name(element)}" }
+
+// ---- writing
+
+/// Adds the lines that write `value` to the stream `to`.
+priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines: Vec<str>) {
+    match type {
+        .Unit => ()
+        .Scalar(name) => lines.push("$to.words.push(${scalar_word(name, value)})")
+        .Char => lines.push("$to.words.push($value.to_u64())")
+        .Ordering => lines.push("$to.words.push(match $value { .Less => 0, .Equal => 1, .Greater => 2 })")
+        .OwnedText => lines.push("$to.text($value)")
+        .Boxed(of) => {
+            writing(mut s, of.view(), "$value.view()", to, mut lines)
+        }
+        // In place, as it is read: a method for each optional type would be a third more of them.
+        .Option(some) => {
+            lines.push("if $value is .Some(some) {")
+            lines.push("    $to.words.push(1)")
+            let inner: Vec<str> = []
+            writing(mut s, some.view(), "some", to, mut inner)
+            for line in inner { lines.push("    $line") }
+            lines.push("} else { $to.words.push(0) }")
+        }
+        _ => lines.push("$to.${s.want(type, .Write)}($value)")
+    }
+}
+
+/// The lines of the method that writes `value`, a `type`.
+priv fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<str> {
+    let lines: Vec<str> = []
+    match type {
+        .Outcome { ok, error } => {
+            lines.push("match value {")
+            for (number, arm, part) in [("0", ".Ok(part)", ok.view().clone()), ("1", ".Err(part)", error.view().clone())] {
+                lines.push("    $arm => {")
+                lines.push("        to.words.push($number)")
+                s.writing_in(part, "part", mut lines, "        ")
+                lines.push("    }")
+            }
+            lines.push("}")
+        }
+        .Tuple(parts) => for i in 0..parts.len() { writing(mut s, parts[i], "value.$i", "to", mut lines) }
+        .List { of, .. } => {
+            lines.push("to.words.push(value.len())")
+            lines.push("for one in value {")
+            s.writing_in(of.view(), "one", mut lines, "    ")
+            lines.push("}")
+        }
+        .Array { of, len } => {
+            lines.push("for i in 0..$len {")
+            s.writing_in(of.view(), "value[i]", mut lines, "    ")
+            lines.push("}")
+        }
+        .Map { key, value, .. } => {
+            lines.push("to.words.push(value.len())")
+            lines.push("value.for_each({ key, one =>")
+            s.writing_in(key.view(), "key", mut lines, "    ")
+            s.writing_in(value.view(), "one", mut lines, "    ")
+            lines.push("})")
+        }
+        .Set { of, sorted } => {
+            lines.push("to.words.push(value.len())")
+            lines.push(if sorted { "value.for_each({ one =>" } else { "for one in value.items_view() {" })
+            s.writing_in(of.view(), "one", mut lines, "    ")
+            lines.push(if sorted { "})" } else { "}" })
+        }
+        .Named(name) => if krate.index.lookup(name) is .Some(i) {
+            match krate.types[i].def.kind {
+                .Struct { fields } => for f in fields { writing(mut s, f.type, "value.${field_name(f)}", "to", mut lines) }
+                .Enum { variants } => {
+                    // The number of a variant without fields is written once for all of them: an
+                    // enum of a thousand words would otherwise be a thousand pushes.
+                    let alone = variants.any({ v => v.fields.is_empty() })
+                    lines.push(if alone { "let number: u64 = match value {" } else { "match value {" })
+                    for number in 0..variants.len() {
+                        let v = variants[number]
+                        let arm = "    ${variant_name(v)}${fields_text(v.fields, { _, n => "f$n" })} =>"
+                        if v.fields.is_empty() {
+                            lines.push("$arm $number")
+                            continue
+                        }
+                        lines.push("$arm {")
+                        lines.push("        to.words.push($number)")
+                        for n in 0..v.fields.len() { s.writing_in(v.fields[n].type, "f$n", mut lines, "        ") }
+                        if alone { lines.push("        return") }
+                        lines.push("    }")
+                    }
+                    lines.push("}")
+                    if alone { lines.push("to.words.push(number)") }
+                }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+    lines
+}
+
+/// [[writing]] to `to`, with each line indented.
+priv fn Streaming.writing_in(mut s: Streaming, type: TypeUse, value: str, mut lines: Vec<str>, indent: str) {
+    let inner: Vec<str> = []
+    writing(mut s, type, value, "to", mut inner)
+    for line in inner { lines.push("$indent$line") }
+}
+
+// ---- the source
+
+/// The structs for the streams that the source uses, with every method that is wanted.
+priv fn put_streams(krate: Crate, mut s: Streaming, mut source: str, mut ops: Vec<str>) {
+    let .Some(names) = krate.streams else { return }
+    if s.wanted.is_empty() { return }
+    let (reads, writes) = (s.wanted.any({ w => w.role != .Write }), s.wanted.any({ w => w.role == .Write }))
+    // A method can want others.
+    let next: u64 = 0
+    while next < s.wanted.len() {
+        let want = Wanted { name: s.wanted[next].name.clone(), type: s.wanted[next].type.clone(), role: s.wanted[next].role }
+        next += 1
+        let type = type_text(want.type)
+        let checks = stack_check(krate, want.type, if want.role == .Write { "to" } else { "from" })
+        let (head, lines): (str, Vec<str>) = match want.role {
+            .Take => {
+                let lines: Vec<str> = ["let from = ${names.received}.open(out)"]
+                if is_deep(krate, want.type) { lines.push("from.stack = $SERVICE.${names.stack_end}().word") }
+                lines.push("let value = ${s.reading(want.type)}")
+                lines.push("assert from.at == from.words.len()")
+                lines.push("${names.received}.close(out)")
+                lines.push("value")
+                ("${names.received}.${want.name}(out: [u64]) -> $type needs { $SERVICE }", lines)
+            }
+            .Read => ("${names.received}.${want.name}(mut from: ${names.received}) -> $type", s.reader(krate, names, want.type))
+            .Write => ("${names.sent}.${want.name}(mut to: ${names.sent}, value: ${sent_type(want.type)})", s.writer(krate, want.type))
+        }
+        source.push("\npriv fn $head {\n")
+        if want.role != .Take { for line in checks { source.push("    $line\n") } }
+        for line in lines { source.push("    $line\n") }
+        source.push("}\n")
+    }
+    if names.stack is .Some(stack) && s.wanted.any({ w => is_deep(krate, w.type) }) {
+        ops.push(wrapper_op(krate, names.stack_end, [], stack.symbol))
+    }
+    if reads {
+        source.push(received_source(names))
+        source.push(lend_source(LendName { type: "[u64]", name: names.lend_words.clone() }))
+        source.push(lend_source(LendName { type: "view str", name: names.lend_texts.clone() }))
+        for element in s.lent.items_view() { source.push(lend_source(LendName { type: "[$element]", name: lend_block(names, element) })) }
+        ops.push(wrapper_op(krate, names.release, ["@ptr parts: [u64]"], names.symbol))
+    }
+    if writes { source.push(sent_source(names)) }
+}
+
+/// The type of a value that is written. A list is a slice, so that a part of one will do.
+priv fn sent_type(type: TypeUse) -> str { if type is .List { of, .. } { "[${type_text(of.view())}]" } else { type_text(type) } }
+
+priv fn received_source(names: StreamNames) -> str {
+    """
+
+/// A result in the buffers of the Rust library, and how much of it is read.
+priv struct ${names.received} {
+    priv words: [u64]
+    /// Where the words are, for a list that is copied in one piece.
+    priv start: u64
+    priv at: u64
+    priv texts: view str
+    priv texts_at: u64
+    /// Where the stack ends, if a value needs to know.
+    priv stack: u64
+}
+
+priv fn ${names.received}.open(out: [u64]) -> ${names.received} from { out } {
+    ${names.received} { words: ${names.lend_words}(out, out[0], out[1]), start: out[0], at: 0, texts: ${names.lend_texts}(out, out[2], out[3]), texts_at: 0, stack: 0 }
+}
+
+/// Gives back buffers that Rust doesn't keep for its next result.
+priv fn ${names.received}.close(out: [u64]) needs { $SERVICE } {
+    if out[4] != 0 || out[5] != 0 {
+        let reply = $SERVICE.${names.release}(out)
+        assert reply.status == 0
+    }
+}
+
+@inline
+priv fn ${names.received}.word(mut from: ${names.received}) -> u64 {
+    let word = from.words[from.at]
+    from.at += 1
+    word
+}
+
+priv fn ${names.received}.text(mut from: ${names.received}) -> str {
+    let start = from.texts_at
+    from.texts_at = start + from.word()
+    let text: view str = from.texts[start..from.texts_at]
+    text.to_owned()
+}
+
+"""
+}
+
+priv fn sent_source(names: StreamNames) -> str {
+    """
+
+/// The arguments of one call, for Rust to read.
+priv struct ${names.sent} {
+    priv words: std.Vec<u64> = []
+    priv texts: str = ""
+    /// Where the stack ends, if a value needs to know.
+    priv stack: u64 = 0
+}
+
+priv fn ${names.sent}.text(mut to: ${names.sent}, text: str) {
+    to.words.push(text.len())
+    to.texts.push(text)
+}
+
+"""
+}

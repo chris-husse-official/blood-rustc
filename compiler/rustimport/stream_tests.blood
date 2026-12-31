@@ -1,0 +1,155 @@
+/// The rendered source for data of any size, as text. `e2e/nested` runs it.
+namespace blood.rustimport
+
+priv fn of(kind: str, inner: str) -> str { "{\"kind\": \"$kind\", \"of\": $inner}" }
+priv fn list_of(inner: str, flat: bool) -> str { "{\"kind\": \"vec\", \"of\": $inner, \"flat\": $flat}" }
+priv fn named_type(name: str) -> str { "{\"kind\": \"named\", \"name\": \"$name\"}" }
+priv fn one_field(name: str, type: str) -> str { "{\"name\": \"$name\", \"type\": $type}" }
+priv const CHAR: str = "{\"kind\": \"char\"}"
+priv const WORD: str = "{\"kind\": \"u64\"}"
+priv const STR: str = "{\"kind\": \"string\"}"
+
+/// A recursive enum, a struct with a list that is one block, and the struct in it.
+priv fn data_types() -> str {
+    let map = "{\"kind\": \"map\", \"key\": ${named_type("Key")}, \"value\": ${named_type("Tree")}, \"sorted\": true}"
+    let variants: Vec<str> = [
+        "{\"name\": \"Leaf\", \"fields\": []}"
+        "{\"name\": \"In\", \"fields\": [${one_field("0", of("box", named_type("Tree")))}, ${one_field("1", STR)}]}"
+        "{\"name\": \"All\", \"fields\": [${one_field("by", map)}]}"
+    ]
+    let types: Vec<str> = [
+        "{\"name\": \"Tree\", \"kind\": \"enum\", \"variants\": [${std.text.join(variants, ", ")}], \"stream\": true, \"recursive\": true}"
+        "{\"name\": \"Key\", \"kind\": \"struct\", \"fields\": [${one_field("0", CHAR)}], \"stream\": true, \"key\": true}"
+        "{\"name\": \"Path\", \"kind\": \"struct\", \"fields\": [${one_field("points", list_of(named_type("Point"), true))}], \"stream\": true}"
+        "{\"name\": \"Point\", \"kind\": \"struct\", \"fields\": [${one_field("x", WORD)}]}"
+        "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 12, \"drop\": \"__blood_demo__Rope__drop\"}"
+    ]
+    std.text.join(types, ", ")
+}
+
+priv fn data_view(functions: str) -> str {
+    let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}"
+    "{\"schema_version\": 2, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
+}
+
+priv fn data_fn(name: str, params: str, result: str, error: str) -> str {
+    "{\"owner\": null, \"name\": \"$name\", \"symbol\": \"__blood_demo__$name\", \"params\": [$params], \"result\": $result, \"error\": $error, \"borrows\": null}"
+}
+
+test "renders_a_result_in_a_stream" {
+    let r = render(data_view(data_fn("parse", "", of("stream", named_type("Tree")), of("stream", named_type("Path")))))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+@derive(std.Eq)
+pub enum Tree {
+    Leaf
+    In(std.Box<Tree>, str)
+    All { by: std.BTreeMap<Key, Tree> }
+}
+""")
+    assert r.source.contains("@derive(std.Copy, std.Eq, std.Ord, std.Hash)\npub struct Key {\n")
+    assert r.source.contains("""
+pub fn parse() -> Tree needs { Rust } fails { Path } {
+    let out: [u64; 6] = [0; 6]
+    let reply = Rust.parse(mut out)
+    assert reply.status < 2
+    out[0] = reply.word
+    if reply.status == 1 { fail Received.take_Path(out) }
+    Received.take_Tree(out)
+}
+""")
+    assert r.source.contains("""
+priv fn Received.take_Tree(out: [u64]) -> Tree needs { Rust } {
+    let from = Received.open(out)
+    from.stack = Rust.stack_end().word
+    let value = from.read_Tree()
+    assert from.at == from.words.len()
+    Received.close(out)
+    value
+}
+""")
+    assert r.source.contains("""
+priv fn Received.read_Tree(mut from: Received) -> Tree {
+    assert std.rust.stack_left(from.stack) >= 70000
+    let number = from.word()
+    assert number < 3
+    match number {
+        0 => .Leaf
+        1 => .In(std.Box.new(from.read_Tree()), from.text())
+        _ => .All { by: from.read_BTreeMap_Key_to_Tree() }
+    }
+}
+""")
+    assert r.source.contains("std.text.Char(from.word().to_u32())")
+    // A block is copied in one piece.
+    assert r.source.contains("""
+priv fn Received.read_Block_Point(mut from: Received) -> std.Vec<Point> {
+    let len = from.word()
+    let start = from.at
+    from.at = start + (len * std.mem.size_of<Point>() + 7) / 8
+    assert from.at <= from.words.len()
+    lend_words_Point(from, from.start + start * 8, len).to_vec()
+}
+""")
+    // Nothing for what no function needs.
+    assert !r.source.contains("Sent") && !r.source.contains("text_bytes")
+}
+
+test "renders_arguments_in_a_stream" {
+    let params = "${one_field("a", of("stream", list_of(STR, false)))}, ${one_field("n", WORD)}, ${one_field("b", of("stream", of("option", named_type("Tree"))))}"
+    let r = render(data_view(data_fn("take", params, "{\"kind\": \"unit\"}", "null")))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+pub fn take(a: [str], n: u64, b: std.Option<Tree>) needs { Rust } {
+    let sent = Sent { stack: Rust.stack_end().word }
+    sent.write_Vec_str(a)
+    if b is .Some(some) {
+        sent.words.push(1)
+        sent.write_Tree(some)
+    } else { sent.words.push(0) }
+    let reply = Rust.take(n, sent.words, sent.words.len(), text_bytes(sent.texts), sent.texts.len())
+    assert reply.status == 0
+}
+""")
+    assert r.source.contains("""
+priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
+    assert std.rust.stack_left(to.stack) >= 70000
+    let number: u64 = match value {
+        .Leaf => 0
+        .In(f0, f1) => {
+            to.words.push(1)
+            to.write_Tree(f0.view())
+            to.text(f1)
+            return
+        }
+""")
+    assert !r.source.contains("Received")
+    // What cannot hold itself needs no look at the stack, and no call that says where it ends.
+    let r = render(data_view(data_fn("take", one_field("a", of("stream", list_of(STR, false))), of("stream", named_type("Path")), "null")))?
+    assert !r.source.contains("stack_end") && r.source.contains("    let sent = Sent {}\n")
+}
+
+/// A type of the crate can be called like what a list or a pair of others is called here.
+test "types_do_not_share_a_reader" {
+    let rust_types: Vec<TypeUse> = [
+        .Named("Vec_Point"), .List { of: Box.new(.Named("Point")), flat: false }
+        .Named("Block_u8"), .List { of: Box.new(.Scalar("u8")), flat: true }
+        .Named("unit"), .Unit
+        .Tuple([.Named("A_and_B"), .Named("C")]), .Tuple([.Named("A"), .Named("B_and_C")])
+        .Option(Box.new(.Named("Vec_Point"))), .Option(Box.new(.List { of: Box.new(.Named("Point")), flat: false }))
+    ]
+    let names: Set<str> = Set.new()
+    for type in rust_types { assert names.insert(stream_name(type)) }
+}
+
+test "streams_are_the_view's" {
+    let tree = data_fn("parse", "", of("stream", named_type("Tree")), "null")
+    assert refusal(data_view(tree).replace("{\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}", "null")).contains("has no `stream`")
+    assert refusal(data_view(tree).replace("__blood_demo__0release", "free")) == "bad view: the symbol `free` is not one of `demo`"
+    assert refusal(data_view(tree).replace("__blood_demo__0release", "__blood_demo__parse")).contains("two functions have the symbol")
+    assert refusal(data_view(data_fn("parse", "", CHAR, "null"))).contains("a `std.text.Char` crosses outside of a stream")
+    assert refusal(data_view(data_fn("parse", "", of("stream", named_type("Gone")), "null"))).contains("Gone")
+    // An object is the business of the driver. This one says so, too, instead of rendering what cannot work.
+    let r = render(data_view(data_fn("all", "", of("stream", list_of(named_type("Rope"), false)), "null")))?
+    assert why_skipped(r, "all") == "sends the object `Rope` by value"
+}
