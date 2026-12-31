@@ -3049,6 +3049,18 @@ test "dev_delta_fits and selection_diff invalidate inlined_deps without over-inv
     assert !dev_delta_fits(dir_unk, di_graph(dir_unk, []))
     assert dev_delta_fits(dir_unk, di_graph(dir_unk, [DevChange { id: di_hash(1), owner: "u1", process: false }]))
 
+    // A retired body that a callee is compiled into fits only without a stamp.
+    let dir_left = dir.clone()
+    dir_left.shape.retired = [ka]
+    let g_left = di_graph(dir_left, [])
+    let _ = g_left.callees.remove(ka)
+    let _ = g_left.callees.remove(kd)
+    let _ = dir_left.bodies.remove(kd)
+    assert !dev_delta_fits(dir_left, g_left)
+    let ba_left = dir_left.bodies.remove(ka) ?? return assert false
+    dir_left.bodies.insert(ka, DevBody { stamp: blood.zero_hash(), ..ba_left })
+    assert dev_delta_fits(dir_left, g_left)
+
     // Symbol-less provider body with stale inlined dep forces selection_diff -> .None.
     let dir_prov = dir.clone()
     let rp = di_deps_row(5, di_hash(35), sig)

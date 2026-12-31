@@ -347,6 +347,9 @@ priv fn selection_hot_eligible(contract: DevContract, stream: DevStream, seal: D
 ///
 /// A function that changed its signature keeps its slot. Every body that calls it is a change of its
 /// own, except those nothing reaches: they give way to a trap, which names no other slot.
+///
+/// Nothing compares a leftover with the callees compiled into it, so one that has any must be compiled again when it
+/// comes back: it loses its stamp.
 priv fn selection_adopt_shape(contract: DevContract, all_rows: Vec<blood.query.DevRow>, mut idx: DevSnapshot) -> bool needs { std.os.Libc } {
     if !(idx.image is .X64) || idx.standalone_entry is .Some || idx.dynamic is .Some || idx.layer1 is .Some { return false }
     if contract.shape == blood.zero_hash() || idx.directory.shape.key != contract.shape { return false }
@@ -379,6 +382,10 @@ priv fn selection_adopt_shape(contract: DevContract, all_rows: Vec<blood.query.D
     }
     let next = dev_sorted_hashes(retired.items_view())
     if !moved && !renamed && idx.directory.provider == contract.provider { return false }
+    for id in next {
+        let .Some(body) = idx.directory.bodies.lookup(id) else { return false }
+        if body.inlined_deps.len() != 0u64 { idx.directory.bodies.insert(id, DevBody { stamp: blood.zero_hash(), ..body }) }
+    }
     if moved {
         let traps: Vec<blood.dev.DevUnit> = []
         for id in next {

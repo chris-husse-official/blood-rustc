@@ -27,7 +27,7 @@ pub struct DevShape {
     /// Any other name could bind to libc's function where the package defines its own.
     pub c_names: Vec<str> = []
     /// Bodies the image still holds although the program no longer reaches them. One that comes
-    /// back with its old stamp needs no new code.
+    /// back with its old stamp needs no new code. Those that callees are compiled into have none.
     pub retired: Vec<blood.Hash> = []
     /// Functions of the program that LLVM compiled into the provider. An edit of one needs a new
     /// provider, so the count holds for every later image of this one.
