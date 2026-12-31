@@ -559,7 +559,7 @@ priv fn body_attempt_mode<R: blood_core.Reads + FrontReads>(mut ctx: R, product:
     // `layout_access` waits with callee loans below so every `Access` edge is visible in one pass.
     if waiting is .Some(fault) { fail fault }
     let derived_primaries = std.mem.take(mut v.derived_primaries)
-    let env = SigsView.finish(move v)
+    let env = SigsView.finish_owned(move v)
     // The own row is read in place: from here `env` only gains slots, names and pinned hashes
     // (`expand_cfg` keeps every signature row), so `env.sig_view(own_ix)` stays the row read above.
     let own_ix = own_row.to_u64()

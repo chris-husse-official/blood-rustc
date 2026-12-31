@@ -66,6 +66,8 @@ priv struct FoldMemos {
     priv open_rec: FoldsOpenMemo
     priv view_handle: FoldsOpenMemo
     priv handle_or_open: FoldsOpenMemo
+    /// Whether the body's own table names a type parameter at all, once it has been looked for.
+    priv has_param: Option<bool> = .None
 }
 
 priv fn fold_memos_new() -> FoldMemos {
@@ -255,6 +257,12 @@ priv fn flow_folds_open(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, path:
 priv fn flow_folds_target(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, mut memo: TypeMemo, mut folds: FoldMemos, path: OwnPathId, target: FoldTarget) -> bool {
     let ix = blood.Ordinal.index(path)
     let ty = flow_root_ty(g, d.tree.paths[ix].root) ?? return false
+    // Only a parameter of the body's own can be open, and all of those are nodes of its table.
+    if target is .Open | .OpenRec {
+        let known = folds.has_param ?? g.types.nodes.any({ node => node is .Param })
+        folds.has_param = .Some(known)
+        if !known { return false }
+    }
     let may_hold = flow_may_borrow(d, ty)
     let steps = check_collapsed_steps_in(g, env, mut memo, ty, d.tree.paths[ix].steps) ?? return may_hold
     let key = own_project_key(g.header.hash, g.types, env, mut memo, ty, steps) ?? return may_hold

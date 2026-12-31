@@ -697,7 +697,7 @@ priv fn expand_populate_may_borrow(
     row_of: Map<blood.Hash, u32>,
 ) fails { blood_core.ReadFault } {
     if seal.defs.len() != seal.schema.defs.len() { fail blood_core.ReadFault.Inconsistent }
-    let env = SigsView.finish(move sig_view)
+    let env = SigsView.finish_owned(move sig_view)
     let query = blood.own.TypeQuery.new()
     let params = blood.Types { nodes: [] }
     for i in 0..seal.schema.defs.len() {

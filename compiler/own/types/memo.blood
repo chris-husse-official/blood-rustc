@@ -558,6 +558,9 @@ priv enum OpenKindKey {
 /// unresolved walk behind another refusal.
 priv const MAX_KIND_WALK_STEPS: u64 = 65536u64
 
+/// A walk of more visits than this has its whole component joined (`tm_keep_component`).
+priv const LONG_WALK_STEPS: u64 = 256u64
+
 /// Non-crossing `TypeQ` queries whose cycle edge returns below `stop` reuse the call-local
 /// `OpenKindCache` and `MAX_KIND_WALK_STEPS` budget (`OwnsNonText`, `ImplicitCopy`, and `Packet`
 /// return `stop` directly on a cycle and short-circuit immediately, so they can never form an
@@ -772,7 +775,10 @@ priv fn tm_walk_basic(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: 
     if q is TypeQ.Portable | TypeQ.Shareable | TypeQ.Scoped { fail own_malformed(g.def_hash, node) }
     let entered = stack.len()
     let refused = try {
-        let (w, _, _) = tm_walk_basic_sub(g, types, env, node, q, mut m, mut stack, home, t, guards, depth, 0)?
+        let (w, _, steps) = tm_walk_basic_sub(g, types, env, node, q, mut m, mut stack, home, t, guards, depth, 0)?
+        // A walk keeps the answer of its own type only: what lies on a cycle with it is open until
+        // the walk ends. Joined once, the whole cycle is answered for every later query.
+        if steps > LONG_WALK_STEPS && depth == 0u32 { let _ = tm_keep_component(g, types, env, node, mut m, home, t) }
         return w
     } catch { blood.Unsupported { feature, site } => blood.Unsupported { feature, site } }
     // A cycle longer than the walk may go does not make the type unknown: its parts can be joined
@@ -1047,6 +1053,16 @@ priv fn tm_walk_nominal(ctx: BasicWalkCtx, mut m: TypeMemo, mut stack: Vec<Stack
         }
         if is_kind { open.cur_facts = open.cur_facts | sf }
         return walked_at(value, high)
+    }
+    let word = if scope is .Any && m.keys[id.to_u64()].args.len() == 0u64 { closed_word(ctx.env, r) } else { 0u32 }
+    if word != 0u32 && depth < MAX_TYPE_DEPTH {
+        let facts = ans_span_id(word)
+        if is_kind {
+            open.cur_facts = open.cur_facts | facts
+            return walked_at(ans_value(word), depth)
+        }
+        let value = if q is .HasClosure { tm_bf_bit(facts, q) } else { tm_fused_value(facts, q) }
+        if value <= 1u8 { return walked_at(value, depth) }
     }
     let fbase = m.frame_base[id.to_u64()]
     if fbase != std.u32.MAX {
