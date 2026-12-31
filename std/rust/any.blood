@@ -1,0 +1,159 @@
+/// Blood values that Rust keeps for a while: Rust moves the words of one around without knowing what they mean, and
+/// asks a function that comes with them for anything else.
+///
+/// A value of up to [[MOST_WORDS]] words is these words. A larger one, or one that needs more alignment than a word
+/// has, is in a box, and the address of the box is the one word that Rust gets.
+namespace std.rust
+
+/// The largest value that Rust keeps in place, in words.
+priv const MOST_WORDS: u64 = 8
+
+@interior_mut
+priv struct Code { priv code: u64, priv captured: u64 }
+
+@repr(C)
+priv struct Asked { priv function: fn(u64, u64, u64) -> u64 }
+
+priv fn code_address(mut code: Code) -> u64 = @intrinsic("atomic_addr")
+
+/// The address of the code of `function`, for Rust to call with three words and a null pointer in place of what a
+/// closure would capture.
+@inline
+pub fn code_of(function: fn(u64, u64, u64) -> u64) -> u64 {
+    let code = Code { code: 0, captured: 0 }
+    std.rt.cell_store_at<Asked>(code_address(mut code), move Asked { function })
+    code.code
+}
+
+/// How many words of a `T` Rust keeps in place: 1, 3 or 8. It has its containers for these sizes.
+@inline
+pub fn size_of<T>() -> u64 {
+    if is_boxed<T>() || std.mem.size_of<T>() <= 8 { 1 } else if std.mem.size_of<T>() <= 24 { 3 } else { MOST_WORDS }
+}
+
+@inline
+priv fn is_boxed<T>() -> bool { std.mem.size_of<T>() > 8 * MOST_WORDS || std.mem.align_of<T>() > 8 }
+
+priv fn words_address(words: [u64]) -> u64 = @intrinsic("rt_slice_ptr")
+
+priv fn copy_bytes(to: u64, to_offset: u64, from: u64, from_offset: u64, count: u64) = @intrinsic("rt_memcpy")
+
+/// Where the value itself is whose words are at `address`.
+@inline
+priv fn value_address<T>(address: u64) -> u64 { if is_boxed<T>() { std.rt.cell_load_at<u64>(address) } else { address } }
+
+/// Moves `value` into `words` from `at` on, where [[MOST_WORDS]] have to be. Rust owns it from there.
+@inline
+pub fn put<T>(move value: T, mut words: [u64], at: u64) {
+    assert at + MOST_WORDS <= words.len()
+    store_at<T>(words_address(words) + 8 * at, move value)
+}
+
+@inline
+priv fn store_at<T>(address: u64, move value: T) {
+    if is_boxed<T>() { std.rt.cell_store_at<std.Box<T>>(address, move std.Box.new(move value)) }
+    else { std.rt.cell_store_at<T>(address, move value) }
+}
+
+/// A view is the address of what it shows.
+@derive(Copy)
+priv struct Shown<T> { priv value: view T }
+
+priv fn shown_address<T>(shown: Shown<T>) -> u64 = @intrinsic("atomic_addr")
+
+/// Whether a `T` that is small needs more alignment than its words have.
+@inline
+priv fn is_small_and_boxed<T>() -> bool { is_boxed<T>() && std.mem.size_of<T>() <= 8 * MOST_WORDS }
+
+/// Copies the bits of `value` into `words`, for Rust to look at during one call. It stays the caller's, who ends that
+/// with [[end_lent]].
+@inline
+pub fn put_lent<T: std.Clone>(value: T, mut words: [u64], at: u64) {
+    assert at + MOST_WORDS <= words.len()
+    if is_small_and_boxed<T>() { return put<T>(move value.clone(), mut words, at) }
+    if std.mem.same_type<T, str>() {
+        // The view is of the text, and there need not be a `str` that has just this one.
+        let shown = Shown<T> { value }
+        let text = std.rt.str_borrowed(lent<Shown<str>, str>("", shown_address<T>(shown)).value)
+        return std.rt.cell_store_at<str>(words_address(words) + 8 * at, move text)
+    }
+    let shown = Shown<T> { value }
+    let from = std.rt.cell_load_at<u64>(shown_address<T>(shown))
+    if is_boxed<T>() { words[at] = from } else { copy_bytes(words_address(words) + 8 * at, 0, from, 0, std.mem.size_of<T>()) }
+}
+
+@inline
+pub fn end_lent<T>(words: [u64], at: u64) { if is_small_and_boxed<T>() { let _ = take<T>(words, at) } }
+
+/// The value whose words Rust has put into `words` from `at` on. Whoever asks owns it, so nobody may ask twice.
+@inline
+pub fn take<T>(words: [u64], at: u64) -> T {
+    assert at + MOST_WORDS <= words.len()
+    take_at<T>(words_address(words) + 8 * at)
+}
+
+@inline
+priv fn take_at<T>(address: u64) -> T {
+    if is_boxed<T>() { std.Box.into_inner(std.rt.cell_load_at<std.Box<T>>(address)) } else { std.rt.cell_load_at<T>(address) }
+}
+
+/// What a slice is in memory.
+@derive(Copy)
+@repr(C)
+priv struct Slice { priv address: u64, priv length: u64 }
+
+priv fn slice_address(slice: Slice) -> u64 = @intrinsic("atomic_addr")
+
+@inline
+priv fn held_by<T, O: ?Discard>(owner: O, address: u64) -> [T] from { owner } {
+    let _ = owner
+    let slice = Slice { address, length: 1 }
+    let held: [T] = std.rt.cell_load_at<[T]>(slice_address(slice))
+    let _ = slice.length
+    held
+}
+
+/// The value that Rust keeps at `address` and lends for as long as `owner` stays as it is.
+@inline
+pub fn lent<T, O: ?Discard>(owner: O, address: u64) -> view T from { owner } {
+    let held: [T] = held_by<T, O>(owner, value_address<T>(address))
+    held[0]
+}
+
+// What Rust asks of a value: the functions behind the numbers in `blood-rustc`. The words of the value are at `a`.
+
+/// Drops the value.
+@inline
+pub fn drop_value<T>(a: u64) -> u64 {
+    let _ = take_at<T>(a)
+    0
+}
+
+/// Puts a copy of the value to `b`. Rust may do that to what [[put_lent]] shows it, and keep the copy.
+@inline
+pub fn clone_value<T: std.Clone>(a: u64, b: u64) -> u64 {
+    if std.mem.same_type<T, str>() {
+        std.rt.cell_store_at<str>(b, move std.rt.str_copied(lent<str, str>("", a)))
+        return 0
+    }
+    put_copy<T>(lent<T, str>("", a), b)
+    0
+}
+
+@inline
+priv fn put_copy<T: std.Clone>(value: T, to: u64) { store_at<T>(to, move value.clone()) }
+
+/// 1 if the values at `a` and `b` are the same.
+@inline
+pub fn eq_values<T: std.Eq>(a: u64, b: u64) -> u64 {
+    if std.Eq.eq<T>(lent<T, str>("", a), lent<T, str>("", b)) { 1 } else { 0 }
+}
+
+/// 0, 1 or 2 if the value at `a` is less than, the same as, or greater than the one at `b`.
+@inline
+pub fn cmp_values<T: std.Ord>(a: u64, b: u64) -> u64 {
+    match std.Ord.cmp<T>(lent<T, str>("", a), lent<T, str>("", b)) { .Less => 0, .Equal => 1, .Greater => 2 }
+}
+
+@inline
+pub fn hash_value<T: std.Hash>(a: u64) -> u64 { std.Hash.hash<T>(lent<T, str>("", a)) }

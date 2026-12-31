@@ -48,3 +48,16 @@ pub fn str_adopt(data: u64, len: u64, cap: u64, site: u64) -> str {
     rt_free_host(data)
     text
 }
+
+/// A `str` whose bytes are those of `text`, where they are. It owns nothing, like one from the program's own constants,
+/// so it has to be gone before `text` is.
+pub fn str_borrowed(text: str) -> str {
+    let (data, len, _) = rt_str_parts(text)
+    rt_str_from_parts(data, len, 0)
+}
+
+/// A `str` with a copy of the bytes, also where a clone would share them because nothing ever frees those of `text`.
+pub fn str_copied(text: str) -> str {
+    let (data, len, _) = rt_str_parts(text)
+    str_copy_bytes(data, len, 0)
+}
