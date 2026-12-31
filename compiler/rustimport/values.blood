@@ -80,9 +80,10 @@ priv fn value_names(type: TypeUse) -> Vec<str> {
 pub fn Call.add_value(mut call: Call, krate: Crate, of: TypeUse, i: u64) {
     let name = call.called[i].clone()
     let sent = fresh(mut call.names, "${plain_name(name)}_sent")
-    let type = type_text(of)
-    call.params.push("$name: $type")
-    call.before.push("let $sent = std.serde.sent<$type>($name)")
+    let .Value { name: rust, list, .. } = of else { return }
+    let type = blood.print.escape_ident(rust)
+    call.params.push(if list { "$name: [$type]" } else { "$name: $type" })
+    call.before.push("let $sent = std.serde.${if list { "sent_all" } else { "sent" }}<$type>($name)")
     call.declared.push("@ptr a$i: [u64], a${i}_len: u64, @ptr a${i}_text: [u8], a${i}_text_len: u64")
     call.passed.push("$sent.words.view_of(), $sent.words.len(), ${krate.text_bytes}($sent.text), $sent.text.len()")
 }

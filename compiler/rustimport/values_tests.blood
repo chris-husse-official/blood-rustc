@@ -45,8 +45,8 @@ test "a list of values crosses as one value" {
     let write = demo_generic(demo_fn("", "write", demo_param("rows", "{\"kind\": \"ref\", \"mut\": false, \"to\": $list}"), demo_returns(list)), demo_type("T", true, true))
     let source = render(demo_values("", write))?.source
     for part in [
-        "\npub fn write<T: std.Serde>(rows: std.Vec<T>) -> std.Vec<T> needs { Rust } {\n"
-        "    let T_shape = shape_of<T>()\n    let rows_sent = std.serde.sent<std.Vec<T>>(rows)\n"
+        "\npub fn write<T: std.Serde>(rows: [T]) -> std.Vec<T> needs { Rust } {\n"
+        "    let T_shape = shape_of<T>()\n    let rows_sent = std.serde.sent_all<T>(rows)\n"
         "    std.serde.taken<std.Vec<T>>(std.rust.vec<u64>("
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
