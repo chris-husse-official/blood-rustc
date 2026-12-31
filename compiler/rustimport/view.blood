@@ -13,12 +13,12 @@ priv struct View {
     priv r#crate: str
     priv types: Vec<TypeDef>
     priv functions: Vec<Function>
-    priv takes: Vec<Take>
+    /// The wrappers for every operation that Blood has started. Only there if a function can be started.
+    priv operations: Option<Operations>
 }
 
-/// The wrapper that copies a list of the crate into storage of Blood's and frees the crate's buffer.
-/// There is one for each `element`.
-priv struct Take { priv element: str, priv symbol: str }
+/// The symbols of the wrappers that wait for an operation for some time, and that end it.
+priv struct Operations { priv wait_for: str, priv cancel: str }
 
 priv struct TypeDef {
     priv name: str
@@ -40,10 +40,15 @@ priv enum TypeKind {
     /// Crosses as the number of the variant and its fields.
     Enum { variants: Vec<Variant> }
     /// Stays in storage of `size` bytes that Blood owns, until the wrapper `drop` ends it.
-    Object { size: u64, drop: str }
+    Object { size: u64, drop: str, threads: Threads }
     /// As an object, but `Copy`: Blood holds the bytes themselves, and nothing drops them.
-    Inline { size: u64 }
+    Inline { size: u64, threads: Threads }
 }
+
+/// What rustc says about a type for every lifetime: `send`, its values may move to another thread; `sync`, several
+/// threads may read one at once. A view that doesn't say promises neither.
+@derive(Copy)
+priv struct Threads { priv send: bool, priv sync: bool }
 
 priv struct Variant { priv name: str, priv fields: Vec<Field> }
 
@@ -60,7 +65,7 @@ priv enum TypeUse {
     Slice { mutable: bool, element: Box<TypeUse> }
     /// `String`
     OwnedText
-    /// `Vec` of a scalar, by its name in Rust: `usize` and `isize` have take functions of their own.
+    /// `Vec` of a scalar, by its name in Blood
     OwnedList { element: str }
     Ref { mutable: bool, to: Box<TypeUse> }
     /// `core::cmp::Ordering`
@@ -83,6 +88,19 @@ priv struct Function {
     priv error: Option<TypeUse>
     /// The sources of each lifetime in the result, in the order of its type. None: the borrow is good forever.
     priv borrows: Vec<Vec<Source>>
+    /// Whether it returns a future in Rust. Its wrapper waits until that is done.
+    priv is_async: bool
+    priv start: Option<Start>
+}
+
+/// The other way to call an `async` function: `symbol` starts it, `wait` waits for what it gives.
+priv struct Start {
+    /// The type of the operation.
+    priv type: str
+    priv symbol: str
+    priv wait: str
+    /// The parameters the operation goes on to use. Of all others it has copies.
+    priv lent: Vec<u64>
 }
 
 priv fn read_view(text: str) -> View fails { RustImportFault } {
@@ -113,59 +131,21 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
     let functions: Vec<Function> = []
     let list = view.field("functions")?
     while list.next_elem()? is .Some(f) { functions.push(read_function(f)?) }
-    let takes: Vec<Take> = []
-    // A view of a library that gives no lists away can do without.
-    if view.opt_field("takes")? is .Some(list) {
-        let rest = list
-        while rest.next_elem()? is .Some(t) {
-            let take = Take { element: read_element(t.field("of")?)?, symbol: t.field("symbol")?.as_str()? }
-            if takes.any({ other => other.element == take.element }) { fail bad_view("it has two take functions for `${take.element}`") }
-            takes.push(take)
-        }
+    let operations: Option<Operations> = match view.opt_field("operations")? {
+        .Some(o) => .Some(Operations { wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()? })
+        .None => .None
     }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, takes }
-    check_takes(view)?
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, operations }
     check_symbols(view)?
     view
-}
-
-/// Every list that Rust gives away can be taken.
-priv fn check_takes(view: View) fails { RustImportFault } {
-    let elements: Set<str> = Set.new()
-    for t in view.types {
-        match t.kind {
-            .Struct { fields } => for f in fields { add_elements(f.type, mut elements) }
-            .Enum { variants } => for v in variants { for f in v.fields { add_elements(f.type, mut elements) } }
-            _ => ()
-        }
-    }
-    for f in view.functions {
-        add_elements(f.result, mut elements)
-        if f.error is .Some(e) { add_elements(e, mut elements) }
-    }
-    for t in view.takes { let _ = elements.remove(t.element) }
-    for missing in elements.items() { fail bad_view("it has no take function for `$missing`") }
-}
-
-/// Adds the elements of the lists that a value of this type owns itself. A text is a list of `u8`.
-priv fn add_elements(type: TypeUse, mut elements: Set<str>) {
-    match type {
-        .OwnedText => {
-            let _ = elements.insert("u8")
-        }
-        .OwnedList { element } => {
-            let _ = elements.insert(element.clone())
-        }
-        .Option { some } => add_elements(some.view(), mut elements)
-        _ => ()
-    }
 }
 
 priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
     for f in view.functions { if f.lent_symbol is .Some(lent) { symbols.push(lent.clone()) } }
-    for t in view.takes { symbols.push(t.symbol.clone()) }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
+    for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
+    if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
         if seen.contains(symbol) { fail bad_view("two functions have the symbol `$symbol`") }
@@ -186,8 +166,8 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
             }
             .Enum { variants }
         }
-        "object" => .Object { size: c.field("size")?.as_u64()?, drop: c.field("drop")?.as_str()? }
-        "inline" => .Inline { size: c.field("size")?.as_u64()? }
+        "object" => .Object { size: c.field("size")?.as_u64()?, drop: c.field("drop")?.as_str()?, threads: read_threads(c)? }
+        "inline" => .Inline { size: c.field("size")?.as_u64()?, threads: read_threads(c)? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
     let lifetimes = c.opt_u64("lifetimes")? ?? 0
@@ -199,6 +179,12 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
 
 /// More than any real type has. It keeps the source of a broken view small.
 priv const MOST_LIFETIMES: u64 = 16
+
+priv fn read_threads(c: std.json.Cursor) -> Threads fails { std.json.Bad } {
+    let send = if c.opt_field("send")? is .Some(says) { says.as_bool()? } else { false }
+    let sync = if c.opt_field("sync")? is .Some(says) { says.as_bool()? } else { false }
+    Threads { send, sync }
+}
 
 /// The name of a type, a variant or a function. They end up in the source, so text that is no name stops here.
 priv fn read_name(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
@@ -255,11 +241,12 @@ priv fn blood_scalar(name: str) -> str {
     }
 }
 
-/// The element of a list that Rust gives away, by its name in Rust.
+/// The element of a list that Rust gives away.
 priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
     let name = c.field("kind")?.as_str()?
-    if blood_scalar(name) == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
-    name
+    let scalar = blood_scalar(name)
+    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
+    scalar
 }
 
 priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, std.json.Bad } {
@@ -300,6 +287,11 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
             borrows.push(sources)
         }
     }
+    let called = c.opt_field("async")?
+    let start: Option<Start> = match called {
+        .Some(a) => match a.opt_field("start")? { .Some(s) => .Some(read_start(s)?), .None => .None }
+        .None => .None
+    }
     Function {
         owner: c.opt_str("owner")?,
         name,
@@ -308,6 +300,17 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         params,
         result: read_type_use(c.field("result")?)?,
         error,
-        borrows
+        borrows,
+        is_async: called is .Some(_),
+        start
     }
+}
+
+priv fn read_start(c: std.json.Cursor) -> Start fails { RustImportFault, std.json.Bad } {
+    let type = c.field("type")?.as_str()?
+    if !is_rust_name(type) { fail bad_view("`$type` is not a Rust name") }
+    let lent: Vec<u64> = []
+    let list = c.field("lent")?
+    while list.next_elem()? is .Some(i) { lent.push(i.as_u64()?) }
+    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent }
 }

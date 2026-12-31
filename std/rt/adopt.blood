@@ -1,0 +1,48 @@
+/// Buffers that a Rust library gives away: blocks of the host's `malloc`, taken over as buffers of the
+/// runtime. A block that only the host would free ([[BUF_CACHE_CLASS_MAX]] and more) stays where it is; a smaller
+/// one is copied into a cached block, which costs less than the host's `realloc` and is freed like any other.
+///
+/// Tests: `adopt_tests.blood`.
+namespace std.rt
+
+/// The `(data, cap)` of a buffer that holds the first `len` items of the `cap`-item `malloc` block at `data`,
+/// which nobody else may use from here on. An item needs no more than `malloc`'s alignment. `len` is not 0.
+@overflow(trap)
+pub fn buf_adopt(data: u64, len: u64, cap: u64, elem_size: u64, site: u64) -> (u64, u64) {
+    assert len <= cap && cap < BUF_CAP_LIMIT && elem_size <= 16
+    let items_bytes = cap * elem_size
+    if adopts_in_place(items_bytes) {
+        buf_heap_charge(site)
+        // For the guard. The host nearly always has the room behind the block already.
+        let total = items_bytes + BUF_GUARD_BYTES
+        let grown = provide { std.rt.RtSys } { std.rt.RtSys.realloc(data, total) }
+        if grown == 0 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
+        buf_heap_bytes_add(total)
+        rt_store_u64(grown, items_bytes, 0)
+        return (grown, cap)
+    }
+    let fresh = buf_alloc_checked(len, elem_size, site)
+    rt_memcpy(fresh, 0, data, 0, len * elem_size)
+    rt_free_host(data)
+    (fresh, len)
+}
+
+/// Whether the block is what the runtime itself would have taken from the host for these items, and frees with
+/// the host's `free`: not on Windows, nor under a sanitizer or a profiler, which need blocks of their own.
+priv fn adopts_in_place(items_bytes: u64) -> bool {
+    std.os.target_os() < 2 && items_bytes > BUF_CACHE_CLASS_MAX - BUF_GUARD_BYTES
+        && (rt_sanitize_flags() & CACHE_ALLOC_FAST_MASK) == CACHE_SAN_INIT
+}
+
+/// The text in the first `len` bytes of such a block. They are UTF-8: nothing looks at them here.
+@overflow(trap)
+pub fn str_adopt(data: u64, len: u64, cap: u64, site: u64) -> str {
+    // A short text fits in the `str` itself.
+    if len > 23 && adopts_in_place(cap) {
+        let (own, room) = buf_adopt(data, len, cap, 1, site)
+        return rt_str_from_parts(own, len, room)
+    }
+    let text = str_copy_bytes(data, len, site)
+    rt_free_host(data)
+    text
+}

@@ -8,11 +8,11 @@ priv const NEXT_VIEW: str = """
 """
 priv const NEXT_C: str = """
 WRAPPER(DropCounter__next)(uint64_t *out, DropCounter *self) {
-    out[0] = self->shared->drops < 3;
-    if (out[0]) out[1] = ++self->shared->drops;
-    return OK;
+    if (self->shared->drops >= 3) return ok(0);
+    out[1] = ++self->shared->drops;
+    return ok(1);
 }
-WRAPPER(Polygon__next)(uint64_t *out, Polygon *self) { out[0] = ++self->touches; return OK; }
+WRAPPER(Polygon__next)(Polygon *self) { return ok(++self->touches); }
 """
 
 priv const LOOP_APP: str = r#"namespace geomapp

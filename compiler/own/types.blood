@@ -54,7 +54,7 @@ pub enum StorageMode { Static, Borrowed, Owned, OwnedLending }
 pub enum CopyKind { Bits, Owner, MoveOnly }
 
 @derive(Eq, Copy)
-pub enum NominalCrossing { Structural, Linear, InteriorMut, AlwaysShared, Pinned, ScopeBound, Guard, SharedCell }
+pub enum NominalCrossing { Structural, Linear, InteriorMut, AlwaysShared, Pinned, Unshared, ScopeBound, Guard, SharedCell }
 
 /// `Scoped` is a local proof for a concrete callback capture, never a signature bound.
 @derive(Eq, std.Hash, Copy)
@@ -69,6 +69,10 @@ pub const STD_MEM_ARENA_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0
 priv const STD_SYS_STDIO_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x96c0c0c5ad132f6e, b: 0xdbf795a2838987dd }
 pub const STD_OS_BORROWED_FD_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0xfc65663b48b52dfe, b: 0x487ee790e2bdcda9 }
 pub const STD_PINNED_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x69351f3208b27126, b: 0xe363590e5ba7d2fd }
+/// `std.Linear`: consumed exactly once, and no state of its own, so any thread may view it.
+pub const STD_LINEAR_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x661b18d5c2b88ac8, b: 0x7498db2a99612133 }
+/// `std.Unshared`: may move to another thread, but no two threads may view it at once.
+pub const STD_UNSHARED_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x5f18884a645992a1, b: 0x25005756586460dd }
 priv const OBJC_RAW_EXCEPTION_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0xb8219dbe81b9077e, b: 0xd4a52c06d2b86bab }
 priv const STD_PERF_HW_COUNTERS_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x72f78eb70e764105, b: 0x511eac9ee58bd4ba }
 priv const STD_PERF_SPAN_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x08f83c1e4354ae95, b: 0x3624dd5017396f6c }
@@ -80,7 +84,9 @@ pub fn nominal_crossing(origin: blood.NominalOrigin) -> NominalCrossing {
     if origin == blood.STD_SYNC_MUTEX_ORIGIN || origin == blood.STD_SYNC_CHANNEL_ORIGIN
         || origin == blood.STD_SYNC_SINK_ORIGIN || origin == blood.STD_SYNC_RECEIVER_ORIGIN { NominalCrossing.Guard }
     else if origin == blood.STD_SYNC_ATOMIC_ORIGIN || origin == blood.STD_SYNC_SHARED_ORIGIN { NominalCrossing.SharedCell }
-    else if origin == blood.STD_RT_ATOMIC_CELL_ORIGIN || origin == blood.STD_OS_FD_ORIGIN || origin == blood.STD_OS_DIR_FD_ORIGIN { .AlwaysShared }
+    else if origin == blood.STD_RT_ATOMIC_CELL_ORIGIN || origin == blood.STD_OS_FD_ORIGIN || origin == blood.STD_OS_DIR_FD_ORIGIN
+        || origin == STD_LINEAR_ORIGIN { .AlwaysShared }
+    else if origin == STD_UNSHARED_ORIGIN { .Unshared }
     else if origin == blood.STD_TASKS_CANCEL_TOKEN_ORIGIN || origin == STD_OS_BORROWED_FD_ORIGIN { NominalCrossing.ScopeBound }
     else if origin == blood.STD_TASKS_TASK_ORIGIN || origin == STD_SYNC_SINK_RAW_ORIGIN
         || origin == blood.STD_TASKS_SCOPE_FRAME_ORIGIN

@@ -6,8 +6,8 @@ namespace blood
 /// the zero byte on disk; `Compiler` is the compiler's own packages; `Std` is the standard library.
 /// The platform homes (`Std` and `Compiler`) alone write `@intrinsic`, name `std.rt.*` and write C
 /// with no manifest grant (`blood.resolve.in_std_realm_trusted`). `RustImport` is the package of a Rust
-/// library, whose one source the compiler renders itself: a `User` in all but one thing, the
-/// `@intrinsic("rust_lend")` that only it may write. The loader alone gives it out, never a manifest.
+/// library, whose one source the compiler renders itself: a `User` in all but two things, the
+/// `@intrinsic("rust_lend")` that only it may write and `std.rust`, which it may name as `std` does. The loader alone gives it out, never a manifest.
 @derive(Eq, std.Hash, Copy)
 pub enum PackageTrust { User, Compiler, Std, RustImport }
 

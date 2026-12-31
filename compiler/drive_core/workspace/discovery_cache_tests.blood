@@ -464,7 +464,7 @@ test "discovery cache: a manifest edit invalidates the evidence and moves the id
 
 /// A view of the crate `name` with nothing in it. A checkout with one is discovered, never linked.
 priv fn dc_rust_view(name: str) -> str {
-    "{\"schema_version\": 1, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
+    "{\"schema_version\": 2, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
 }
 
 /// The view of a Rust library is an input of its package: one that appears, changes or goes is a
