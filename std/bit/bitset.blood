@@ -915,6 +915,10 @@ impl std.Hash for std.BitSet {
         let n: u64 = bs_trimmed_len(s.words)
         std.slice.hash(s.words.view_of()[0..n])
     }
+    fn hash_into(s: Self, mut to: std.HashInput) {
+        let n: u64 = bs_trimmed_len(s.words)
+        std.Hash.hash_into(s.words.view_of()[0..n], mut to)
+    }
 }
 
 /// An empty `std.BitSet` with no heap allocation.

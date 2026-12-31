@@ -1,0 +1,38 @@
+/// `@derive(std.Ends)`: a value ends field by field, in the order of the declaration.
+namespace std
+
+@budget(max_steps: 500000)
+pub fn std.meta.derive_ends(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let arms: Vec<std.meta.MatchArm> = []
+    match std.meta.def_info(s, s.target).shape {
+        .Struct { fields, .. } => {
+            let pat = struct_bind_pat(mut b, s.target, "l_", fields)
+            arms.push(std.meta.arm(mut b, pat, end_fields(mut b, s, fields)))
+        }
+        .Enum { variants, .. } => {
+            for v in variants {
+                let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "l_", v.fields)
+                arms.push(std.meta.arm(mut b, pat, end_fields(mut b, s, v.fields)))
+            }
+        }
+        _ => fail std.meta.Refused { field: "", reason: "only structs and enums derive" }
+    }
+    let value = std.meta.param(mut b, 0)
+    let taken = std.meta.push_expr(mut b, .Move { value })
+    let body = quote { match $taken { ..$arms } }
+    std.meta.emit(b, [std.meta.ImplFn { name: "end", overflow: .Default, body }])
+}
+
+/// One whose type has no `std.Ends` makes the check of the derived impl name that type. The
+/// schema's own list does not know the impl that `Clone` types share, so nothing is asked here.
+priv fn end_fields(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>) -> std.meta.Expr {
+    let ends: Vec<std.meta.Expr> = []
+    for f in fields {
+        // A refined value is one that its scope ends, and the check of the impl refuses it if it is not.
+        if f.refined is .Some { continue }
+        let value = std.meta.local(mut b, "l_".concat(f.name))
+        ends.push(std.meta.trait_call(mut b, s.trait_def, "end", [std.meta.CallArg { convention: .Move, value }]))
+    }
+    std.meta.block_stmts(mut b, ends)
+}

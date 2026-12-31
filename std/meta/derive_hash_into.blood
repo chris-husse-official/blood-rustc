@@ -1,0 +1,67 @@
+/// The second function of `@derive(std.Hash)`: the words of the key, for a hash function that has a secret.
+namespace std
+
+/// `hash_into` for the target, where the trait has such a function: the variant's position and each field. None for a type
+/// that contains itself, whose values may be deeper than the stack: the trait's own function gives its digest then.
+priv fn hash_into_fn(mut b: std.meta.Builder, s: std.meta.Schema) -> Option<std.meta.ImplFn> fails { std.meta.Refused } {
+    let fns = std.meta.trait_fns(s)?
+    if fns.len() < 2 || fns[1].name != "hash_into" || walks(s) { return .None }
+    let body = if target_is_enum(s) {
+        let arms: Vec<std.meta.MatchArm> = []
+        let variants = s.variants()
+        for i in 0..variants.len() {
+            let v = variants[i]
+            let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "l_", v.fields)
+            let tag = std.meta.u64_lit(mut b, i)
+            let gives: Vec<std.meta.Expr> = [hash_into_call(mut b, s, [], tag)]
+            gives.append_move(move hash_into_fields(mut b, s, v.fields, std.meta.local_ops("l_", v.fields))?)
+            arms.push(std.meta.arm(mut b, pat, std.meta.block_stmts(mut b, gives)))
+        }
+        let value = std.meta.param(mut b, 0)
+        quote { match $value { ..$arms } }
+    } else {
+        let fields = s.fields()
+        std.meta.block_stmts(mut b, hash_into_fields(mut b, s, fields, std.meta.struct_ops(0, fields))?)
+    }
+    .Some(std.meta.ImplFn { name: "hash_into", overflow: .Default, body })
+}
+
+priv fn hash_into_fields(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>, ops: Vec<std.meta.Operand>) -> Vec<std.meta.Expr> fails { std.meta.Refused } {
+    let mask = impl_mask_for(s)
+    let gives: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        if !array_field_takes_part_in(s, mask, fields[i], true)? { continue }
+        let value = std.meta.read_op(mut b, ops[i])
+        gives.push(match std.meta.field_self(fields[i]) {
+            .None => hash_into_value(mut b, s, mask, fields[i].ty, value, 0)
+            // A refined one is hashed as what it refines.
+            of => hash_into_call(mut b, s, std.meta.type_args_of(of), value)
+        })
+    }
+    gives
+}
+
+/// An array has no impl of its own, so its values come one by one. Their number is a part of the type.
+priv fn hash_into_value(mut b: std.meta.Builder, s: std.meta.Schema, mask: buf<u8>, ty: std.meta.Ty, value: std.meta.Expr, depth: u64) -> std.meta.Expr {
+    if depth == ARRAY_DERIVE_DEPTH_CAP || ty.id >= s.types.len() || ty_has_impl_in(s, mask, ty) { return hash_into_call(mut b, s, [], value) }
+    let std.meta.TyNode.Array { elem, len } = s.types[ty.id] else { return hash_into_call(mut b, s, [], value) }
+    let name = "arr_i_$depth"
+    let at = std.meta.local(mut b, name)
+    let count = std.meta.u64_lit(mut b, len.to_u64())
+    let give = hash_into_value(mut b, s, mask, elem, quote { $value[$at] }, depth + 1)
+    let body = quote {
+        if $at < $count {
+            $give;
+            continue($at + 1u64)
+        } else {
+            break ()
+        }
+    }
+    let inits: Vec<std.meta.LoopInit> = [std.meta.LoopInit { name, ty: std.meta.u64_ty(mut b), value: std.meta.u64_lit(mut b, 0) }]
+    std.meta.push_expr(mut b, .TailLoop { inits, body })
+}
+
+priv fn hash_into_call(mut b: std.meta.Builder, s: std.meta.Schema, of: Vec<std.meta.Ty>, value: std.meta.Expr) -> std.meta.Expr {
+    let to = std.meta.param(mut b, 1)
+    std.meta.trait_call_typed(mut b, s.trait_def, "hash_into", of, [std.meta.read_arg(value), std.meta.inout_arg(to)])
+}

@@ -12,6 +12,34 @@ priv fn order(id: u64) -> Order { Order { id, name: "order number $id, a name th
 /// In the heap, because the functions write there by address, as Rust does, and the checker does not see that.
 priv fn words_of() -> Vec<u64> { Vec.filled(8, 0) }
 
+/// What Rust hashes of the value at `a`.
+priv fn hashed<T: Hash>(a: u64) -> Vec<u64> {
+    let room: Vec<u64> = Vec.filled(10, 0)
+    let place = words_address(room.view_of())
+    let words: Vec<u64> = match hash_value<T>(a, place) {
+        HASHED_TEXT => {
+            let text: [u8] = lent<str, str>("", a)
+            assert std.rt.cell_load_at<u64>(place) == bytes_address(text) && std.rt.cell_load_at<u64>(place + 8) == text.len
+            words_of_key<str>(lent<str, str>("", a))
+        }
+        HASHED_LIST => {
+            let list = [std.rt.cell_load_at<u64>(std.rt.cell_load_at<u64>(place + 64) + 8 * i) for i in 0..std.rt.cell_load_at<u64>(place + 72)]
+            let _ = end_hashed(place)
+            list
+        }
+        count => [std.rt.cell_load_at<u64>(place + 8 * i) for i in 0..count]
+    }
+    // Its words are there up to here.
+    assert room.len() == 10
+    words
+}
+
+priv fn words_of_key<T: Hash>(key: T) -> Vec<u64> {
+    let to = std.HashInput.new()
+    std.Hash.hash_into<T>(key, mut to)
+    to.words().to_vec()
+}
+
 /// Rust's part: moves the words, asks for a copy, compares, and drops one of the two.
 priv fn round_trip<T: Clone + Storable + Eq + Ord + Hash>(value: T) {
     let (here, there) = (words_of(), words_of())
@@ -20,7 +48,7 @@ priv fn round_trip<T: Clone + Storable + Eq + Ord + Hash>(value: T) {
     let _ = clone_value<T>(a, b)
     assert eq_values<T>(a, b) == 1
     assert cmp_values<T>(a, b) == 1
-    assert hash_value<T>(b) == std.Hash.hash<T>(value)
+    assert hashed<T>(b) == words_of_key<T>(value)
     let seen: view T = lent<T, str>("", a)
     assert std.Eq.eq<T>(seen, value)
     let _ = drop_value<T>(a)

@@ -193,7 +193,7 @@ priv fn glue_source(g: Glue) -> str {
             "clone" => ""
             "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
             "ord" => "        3 => std.rust.cmp_values<T>(a, b)\n"
-            "hash" => "        4 => std.rust.hash_value<T>(a)\n"
+            "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"
             "write" => "        16 => std.rust.write_value<T>(a, b)\n"
             _ => "        19 => std.rust.read_value<T>(a, b)\n"
         })

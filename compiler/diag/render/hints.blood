@@ -558,6 +558,16 @@ priv fn rust_operation_hint(tr: str) -> str {
     "a type of a Rust crate has the function `$call` instead, if the crate exposes it"
 }
 
+/// What gives `target` the trait `std.Ends`, which a container of a Rust library asks of a value that has no copies.
+/// It is the one trait that a `linear` type derives.
+priv fn ends_hint(owner: Option<blood.TraitImplOwner>, target: str) -> str {
+    match owner {
+        .Some(.Foreign) => "a container of Rust's holds values that are `std.Clone`, and others whose type says how they end. An object of a Rust crate does if threads can share it: put this one into a `std::sync::Mutex` in the crate"
+        .Some(.TypeParam) => "add a `$target: std.Ends` bound on the type parameter"
+        _ => "add `@derive(std.Ends)` on `$target`, which ends each field, or write `impl std.Ends for $target { ... }`"
+    }
+}
+
 /// One-line hint for `Code.TraitImpl`. When the checker attached `TraitImplOwner`, tailor the
 /// suggestion to the orphan rule and declaration derivability (never suggesting `@derive` on a
 /// foreign, refined, union, linear, or non-nominal type, or an `impl` that would be rejected as
@@ -592,6 +602,7 @@ priv fn trait_impl_hint(d: blood.Diag, names: blood.drive_core.SlotNames) -> str
         let instead = not_iter_hint(target)
         if instead != "" { return instead }
     }
+    if tr == "std.Ends" { return ends_hint(owner, target) }
     let generic = blood.trait_impl_is_generic(d)
     match owner {
         .Some(.Foreign) => {

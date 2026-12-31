@@ -219,8 +219,55 @@ pub fn cmp_values<T: std.Ord + ?Discard>(a: u64, b: u64) -> u64 {
     match std.Ord.cmp<T>(lent<T, str>("", a), lent<T, str>("", b)) { .Less => 0, .Equal => 1, .Greater => 2 }
 }
 
+/// What [[hash_value]] answers for a text and for a list. Any other answer is a number of words.
+priv const HASHED_TEXT: u64 = 10
+priv const HASHED_LIST: u64 = 11
+priv const HASH_ROOM: u64 = 8
+
+/// Puts what the value at `a` is made of into the room for ten words at `room`, for a hash function of Rust's: it knows
+/// a secret, so whoever chooses the keys cannot choose ones that meet. Up to [[HASH_ROOM]] words stand there themselves,
+/// a text and more words as an address and a length. [[end_hashed]] has to follow a list.
 @inline
-pub fn hash_value<T: std.Hash + ?Discard>(a: u64) -> u64 { std.Hash.hash<T>(lent<T, str>("", a)) }
+pub fn hash_value<T: std.Hash + ?Discard>(a: u64, room: u64) -> u64 {
+    if std.mem.same_type<T, str>() {
+        let text: [u8] = lent<str, str>("", a)
+        std.rt.cell_store_at<u64>(room, bytes_address(text))
+        std.rt.cell_store_at<u64>(room + 8, text.len)
+        return HASHED_TEXT
+    }
+    let value = lent<T, str>("", a)
+    // A digest of a number is the number.
+    if is_number<T>() {
+        std.rt.cell_store_at<u64>(room, std.Hash.hash<T>(value))
+        return 1
+    }
+    let input = std.HashInput.new()
+    std.Hash.hash_into<T>(value, mut input)
+    let count = input.words().len
+    if count > HASH_ROOM {
+        std.rt.cell_store_at<u64>(room + 8 * HASH_ROOM, words_address(input.words()))
+        std.rt.cell_store_at<u64>(room + 8 * HASH_ROOM + 8, count)
+        std.rt.cell_store_at<std.Vec<u64>>(room, move std.HashInput.into_list(move input))
+        return HASHED_LIST
+    }
+    for i in 0..count { std.rt.cell_store_at<u64>(room + 8 * i, input.words()[i]) }
+    count
+}
+
+/// Ends the list that [[hash_value]] has put into `room`.
+pub fn end_hashed(room: u64) -> u64 {
+    let _ = std.rt.cell_load_at<std.Vec<u64>>(room)
+    0
+}
+
+priv fn bytes_address(bytes: [u8]) -> u64 = @intrinsic("rt_slice_ptr")
+
+@inline
+priv fn is_number<T: ?Discard>() -> bool {
+    std.mem.same_type<T, u64>() || std.mem.same_type<T, i64>() || std.mem.same_type<T, u32>() || std.mem.same_type<T, i32>()
+        || std.mem.same_type<T, u16>() || std.mem.same_type<T, i16>() || std.mem.same_type<T, u8>() || std.mem.same_type<T, i8>()
+        || std.mem.same_type<T, bool>()
+}
 
 /// Rust asks for nothing that the type parameter does not say.
 pub fn not_asked() -> u64 {

@@ -121,6 +121,29 @@ test "an @indirect C call goes through its u64 first argument, traps on 0, decla
     } }
 }
 
+/// Rust asks Blood to compare its keys in the middle of an insertion.
+test "no trap jumps to the host's boundary over the frames of a Rust library" {
+    let barred = rust_call_ir("__blood_demo__Table__insert", .Library)?
+    let away = barred.find("store ptr null, ptr %rjp_")?
+    let call = barred.find("call i64 @__blood_demo__Table__insert(")?
+    let back = barred.find("store ptr %rjs_")?
+    assert barred.find("%rjs_")? < away && away < call && call < back
+    for mode in [RtMode.HostExport, RtMode.Shared] { assert rust_call_ir("__blood_demo__Table__insert", mode)?.contains("store ptr null") }
+    // A program ends at a trap anyway, and C has its own way back into Blood.
+    for mode in [RtMode.Program, RtMode.Resident] { assert !rust_call_ir("__blood_demo__Table__insert", mode)?.contains("%rjp_") }
+    for symbol in ["mix", "__blood_mix"] { assert !rust_call_ir(symbol, .Library)?.contains("%rjp_") }
+}
+
+priv fn rust_call_ir(symbol: str, mode: RtMode) -> str fails { BodyGap } {
+    let (c, fe, memo, m, sig) = indirect_ctx()
+    c.rt_mode = mode
+    sig.symbol = symbol.clone()
+    sig.kind = FfiKind.Plain
+    let body = ""
+    c_call(mut body, mut fe, c, m, mut memo, 0, .None, sig, [BirCallArg.ByValue { reg: r, convention: ParamConvention.Read } for r: u32 in 1..4])?
+    body
+}
+
 test "wasm32 @indirect C call rejects zero and addresses above u32::MAX" {
     let args = [BirCallArg.ByValue { reg: r, convention: ParamConvention.Read } for r: u32 in 1..4]
     let (c32, fe32, _, m32, sig32) = indirect_ctx()
