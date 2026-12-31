@@ -41,7 +41,8 @@ pub enum ForStep {
         drain: Option<ForDrain> = Option<ForDrain>.None,
         inclusive: bool = false,
     }
-    Iter { cursor: u32 }
+    /// `rust` is there for an iterator of a Rust library, which is asked in its own way.
+    Iter { cursor: u32, rust: Option<ForRust> = .None }
     Dead { elem: blood.TyId }
 }
 
@@ -462,6 +463,7 @@ pub fn for_seq(env: Env, mut s: State, r: Request, declared: Option<blood.TyId>,
     // A `view Vec<T>` (or `view [T]`, `view [T; N]`) is walked like the container it lends.
     let (source, view_depth) = ty_peel_views(s.b.g.types, raw, at)? ?? fail missing(at, .Malformed)
     if view_depth == 0 && s.b.g.types.nodes[blood.Ordinal.index(source)] is .Named && std_vec(env, s, source, at)? is .None {
+        if for_is_rust(env, s, source) { return for_rust(env, mut s, r, n, source, access, seq)? }
         return for_iter(env, mut s, n, seq)?
     }
     let word = index_ty(mut s, at)?
@@ -807,9 +809,10 @@ priv fn for_peel_scalar_item(env: Env, mut s: State, item: u32, want: blood.TyId
 
 /// The test of an iterator turn: its `next` asked, the item bound from `Some`.
 priv fn for_iter_turn(env: Env, mut s: State, r: Request, w: ForWalk) -> ForTurn fails { blood.Rejected, blood.Unsupported } {
-    let ForStep.Iter { cursor } = w.step else { fail missing(site(r.expr), blood.Construct.Malformed) }
+    let ForStep.Iter { cursor, rust } = w.step else { fail missing(site(r.expr), blood.Construct.Malformed) }
     let seq_at = site(r.expr)
-    let step = iter_step(env, mut s, cursor, wiring_of(r, ImplNeed.All), r.expr)?
+    let step = if rust is .Some(_) { for_rust_next(env, mut s, r, cursor)? }
+        else { iter_step(env, mut s, cursor, wiring_of(r, ImplNeed.All), r.expr)? }
     let option = known_ty(mut s, step.call, seq_at)?
     let parts = failure_parts(env, mut s, option, blood.STD_OPTION_ORIGIN, seq_at)?
     if parts.len() != 2 || parts[0].len() != 0 || parts[1].len() != 1 || !same(env, s.b.g.types, parts[1][0], step.item, seq_at)? { fail missing(seq_at, blood.Construct.TraitOpForm) }
@@ -1059,6 +1062,7 @@ pub fn for_loop(env: Env, mut s: State, r: Request, each: std.meta.ForExpr) -> u
     }
     // The loop is left: the defer that gives a consumed vector up runs here and goes out of scope.
     if drain is .Some(d) && d.cleanup is .Always { depth } { s.b.pop_scope(depth)? }
+    if w.step is .Iter { rust: .Some(it), .. } && it.cleanup is .Some(depth) { s.b.pop_scope(depth)? }
     if dead_source {
         if !s.b.is_dead() {
             v_at(mut s, r.expr.id.to_u32())

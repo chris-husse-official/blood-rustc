@@ -42,10 +42,10 @@ pub fn nap(token: u64) -> u64 needs { Rust } {
 test "an operation holds the objects that it was started with" {
     let source = render(demo_operations("$OPAQUE, $MESSAGE", fetching("[0, 2]")))?.source
     for part in [
-        "\npub linear struct StartedRopeFetch {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv lender0: view Rope\n    priv lender2: view Rope\n}\n"
+        "\npub linear struct StartedRopeFetch {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv lender_0: [Lender]\n    priv lender_2: [Lender]\n}\n"
         "\npub fn Rope.start_fetch(this: Rope, path: str, other: Rope) -> StartedRopeFetch from { this, other } needs { Rust } {\n"
-        "    StartedRopeFetch { operation: reply.word, pin: std.Unshared {}, lender0: this, lender2: other }\n}\n"
-        "\npub fn StartedRopeFetch.wait(move this: StartedRopeFetch) -> str needs { Rust } fails { Fault } {\n    let StartedRopeFetch { operation: operation, pin: _, lender0: _, lender2: _ } = move this\n"
+        "    StartedRopeFetch { operation: reply.word, pin: std.Unshared {}, lender_0: lender_of(this, 0, 0), lender_2: lender_of(other, 0, 0) }\n}\n"
+        "\npub fn StartedRopeFetch.wait(move this: StartedRopeFetch) -> str needs { Rust } fails { Fault } {\n    let StartedRopeFetch { operation: operation, pin: _, lender_0: _, lender_2: _ } = move this\n"
         "    let reply = Rust.op0wait_Rope__fetch(mut out, operation)\n"
         "\npub fn StartedRopeFetch.is_finished(this: StartedRopeFetch) -> bool needs { Rust } {\n"
         "\npub fn StartedRopeFetch.wait_timeout(this: StartedRopeFetch, timeout: std.time.Duration) -> bool needs { Rust } {\n"
@@ -86,4 +86,36 @@ test "what Blood cannot name is neither called nor started" {
     let rendered = render(demo_operations(OPAQUE.replace("Cut", "start_nap"), "$nap, $taken"))?
     assert why_skipped(rendered, "start_nap") == "has the name of an exposed type"
     assert rendered.source.contains("pub fn nap() needs { Rust } {\n")
+}
+
+/// What Rust lends has the method that starts as well, and the operation is of the same type. An object that may be
+/// there is held like one that is.
+test "what Rust lends can start an operation" {
+    let maybe = demo_param("other", "{\"kind\": \"option\", \"of\": ${demo_ref("Rope", false)}}")
+    let fetch = demo_async(demo_fn("Rope", "fetch", "${demo_param("self", demo_ref("Rope", false))}, $maybe", demo_returns(U64)), "StartedRopeFetch", "[0, 1]")
+    let part = demo_fn("Rope", "part", demo_param("self", demo_ref("Rope", false)), demo_lent(demo_ref("Rope", false), ["0"]))
+    let half = demo_lent_fn("half", "__blood_demo__0lent__Rope__half", demo_lent(demo_ref("Rope", true), ["0"]))
+    let r = render(demo_operations(OPAQUE, "$fetch, $part, $half"))?
+    assert r.skipped.is_empty()
+    for part in [
+        "pub fn Rope.start_fetch(this: Rope, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
+        "    StartedRopeFetch { operation: reply.word, pin: std.Unshared {}, lender_0: lender_of(this, 0, 0), lender_1: lender_of(other_lender_0, 0, 0) }\n"
+        "    let other_lender_0: view str = if other is .Some(some) { lend_str(some.cell.view_of(), 0, 0) } else { \"\" }\n"
+        "lender_0: lender_of(this.lender_0, 0, 0), lender_1: lender_of(other_lender_0, 0, 0) }\n"
+        "\n@repr(C)\npriv struct Lender { priv words: [u64; 1] }\n"
+        "pub fn RopeRef.start_fetch(this: RopeRef, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
+        "pub fn RopeMut.start_fetch(this: RopeMut, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
+        "Rust.op0start_Rope__fetch(lend_RopeRaw(this, this.slot[0], 1), other_given, other_cell)\n"
+    ] { std.r#test.assert_msg(r.source.contains(part), "no `$part` in\n${r.source}") }
+    let clash = "{\"name\": \"Lender\", \"kind\": \"inline\", \"size\": 8}"
+    assert render(demo_operations("$OPAQUE, $clash", fetch))?.source.contains("    priv lender_0: [Lender_]\n")
+    assert r.source.split("linear struct StartedRopeFetch").len() == 2 && r.source.split("priv fn op0start_Rope__fetch(").len() == 2
+}
+
+test "an operation cannot borrow from its arguments" {
+    let same = demo_async(demo_fn("", "same", demo_param("x", TEXT), demo_lent(TEXT, ["0"])), "StartedSame", "[]")
+    assert refusal(demo_operations("", same)) == "bad view: `same` borrows from a parameter, and can be started"
+    // One that lasts for ever is fine.
+    let fixed = demo_async(demo_fn("", "fixed", "", demo_lent(TEXT, [""])), "StartedFixed", "[]")
+    assert render(demo_operations("", fixed))?.source.contains("pub fn StartedFixed.wait(move this: StartedFixed) -> view str needs { Rust } {\n")
 }

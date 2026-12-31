@@ -1410,7 +1410,7 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
         }
         if repaired { continue }
         let overlapped = check_overlap(ctx.domains, ctx.flow, li, at.path)
-        let sole = meta.kind == .Mut && !meta.handed_out
+        let sole = (meta.kind == .Mut && !meta.handed_out) || meta.alone
         if !overlapped {
             if !opaque || (!at.exclusive && !sole) { continue }
             if slot_only && (at.refill is .Some || meta.kind is .View) { continue }

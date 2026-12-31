@@ -25,7 +25,14 @@ priv struct TypeDef {
     priv kind: TypeKind
     /// Whether it stands for an error of which only the text crosses: a struct with the field `message`.
     priv is_message: bool
+    /// How many lifetimes an opaque type has. For each, a value keeps what it borrows from.
+    priv lifetimes: u64
 }
+
+/// Where a borrow in a result comes from: a parameter that lends, or, with `lifetime`, what a parameter borrows
+/// itself for that lifetime of its type.
+@derive(Copy, std.Eq)
+priv struct Source { priv param: u64, priv lifetime: Option<u64> }
 
 priv enum TypeKind {
     /// Crosses as words, field by field.
@@ -61,6 +68,8 @@ priv enum TypeUse {
     /// `Vec` of a scalar, by its name in Blood
     OwnedList { element: str }
     Ref { mutable: bool, to: Box<TypeUse> }
+    /// `core::cmp::Ordering`
+    Ordering
     Option { some: Box<TypeUse> }
     /// One of the view's types.
     Named { name: str }
@@ -71,12 +80,14 @@ priv struct Function {
     priv owner: Option<str>
     priv name: str
     priv symbol: str
+    /// For a `&mut self` method, if Rust lends such objects as `&mut`: the wrapper that takes `self` by where it is.
+    priv lent_symbol: Option<str>
     priv params: Vec<Field>
     /// The result, or `T` of a `Result<T, E>`.
     priv result: TypeUse
     priv error: Option<TypeUse>
-    /// The parameter the result borrows from.
-    priv borrows: Option<u64>
+    /// The sources of each lifetime in the result, in the order of its type. None: the borrow is good forever.
+    priv borrows: Vec<Vec<Source>>
     /// Whether it returns a future in Rust. Its wrapper waits until that is done.
     priv is_async: bool
     priv start: Option<Start>
@@ -131,6 +142,7 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
 
 priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
+    for f in view.functions { if f.lent_symbol is .Some(lent) { symbols.push(lent.clone()) } }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
     for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
     if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
@@ -158,8 +170,15 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
         "inline" => .Inline { size: c.field("size")?.as_u64()?, threads: read_threads(c)? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
-    TypeDef { name: read_name(c)?, kind, is_message: kind_name == "message" }
+    let lifetimes = c.opt_u64("lifetimes")? ?? 0
+    if lifetimes > MOST_LIFETIMES || (lifetimes > 0 && !(kind is .Object { .. } | .Inline { .. })) {
+        fail bad_view("byte ${c.offset()}: a type with $lifetimes lifetimes")
+    }
+    TypeDef { name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes }
 }
+
+/// More than any real type has. It keeps the source of a broken view small.
+priv const MOST_LIFETIMES: u64 = 16
 
 priv fn read_threads(c: std.json.Cursor) -> Threads fails { std.json.Bad } {
     let send = if c.opt_field("send")? is .Some(says) { says.as_bool()? } else { false }
@@ -234,6 +253,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
     let kind = c.field("kind")?.as_str()?
     match kind {
         "unit" => .Unit
+        "ordering" => .Ordering
         scalar if blood_scalar(scalar) != "" => .Scalar { name: blood_scalar(scalar) }
         "string" => .OwnedText
         "vec" => .OwnedList { element: read_element(c.field("of")?)? }
@@ -251,6 +271,22 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         .Some(e) => .Some(read_type_use(e)?)
         .None => .None
     }
+    let name = read_name(c)?
+    let params = read_params(c.field("params")?)?
+    let borrows: Vec<Vec<Source>> = []
+    if c.opt_field("borrows")? is .Some(list) {
+        let rest = list
+        while rest.next_elem()? is .Some(lifetime) {
+            let sources: Vec<Source> = []
+            let left = lifetime
+            while left.next_elem()? is .Some(source) {
+                let source = Source { param: source.field("param")?.as_u64()?, lifetime: source.opt_u64("lifetime")? }
+                if source.param >= params.len() { fail bad_view("`$name` borrows from a parameter it does not have") }
+                sources.push(source)
+            }
+            borrows.push(sources)
+        }
+    }
     let called = c.opt_field("async")?
     let start: Option<Start> = match called {
         .Some(a) => match a.opt_field("start")? { .Some(s) => .Some(read_start(s)?), .None => .None }
@@ -258,12 +294,13 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
     }
     Function {
         owner: c.opt_str("owner")?,
-        name: read_name(c)?,
+        name,
         symbol: c.field("symbol")?.as_str()?,
-        params: read_params(c.field("params")?)?,
+        lent_symbol: c.opt_str("lent_symbol")?,
+        params,
         result: read_type_use(c.field("result")?)?,
         error,
-        borrows: c.opt_u64("borrows")?,
+        borrows,
         is_async: called is .Some(_),
         start
     }

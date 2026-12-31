@@ -234,11 +234,19 @@ priv fn flow_seed_source(
                 let li = blood.Ordinal.index(lid)
                 if is_slot { loans.metas[li].slot_addr = true }
                 loans.metas[li].seed = seed
+                if binder == .Mut && source is .Storage && flow_lends_alone(ctx.d, arg_ty) { loans.metas[li].alone = true }
                 return is_slot
             }
         }
     }
     false
+}
+/// Whether what a call lends out of a `mut` argument of type `ty` keeps the argument from being read, too. It does
+/// for a linear value: that may be an object of another language, where a borrow made through `&mut` promises to be
+/// the only one, and where a call that only reads can free what is behind it. A type parameter may be such a type.
+priv fn flow_lends_alone(d: BodyDomains, ty: blood.TyId) -> bool {
+    let ti = blood.Ordinal.index(ty)
+    ti < d.type_own.len() && (d.type_own[ti].linear || d.type_own[ti].has_param)
 }
 /// Whether `op` is an intrinsic that moves or copies its `move` operand verbatim without
 /// borrowing from behind any handle it holds (so `flow_seed_moved` does not mint a child loan
