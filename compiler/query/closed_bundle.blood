@@ -70,6 +70,9 @@ pub struct ClosedBundle {
     sigs: blood.Sigs
     def_rows: Map<blood.Hash, u32>
     const_trap: ConstTrap = ConstTrap.None
+    /// How many cases the entry of a test program calls by the symbols of a table (`blood.dev_x64.case_symbol`),
+    /// or 0 for an entry that calls the tests themselves.
+    pub case_table: u64 = 0
     /// The reachable call graph, one row per unit and constant, sorted by packed `CloseNode`
     /// (`close_cold_walk`): what the emitter proves shard-private linkage from, and what a
     /// patch splices a moved unit into.

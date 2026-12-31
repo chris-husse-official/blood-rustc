@@ -362,9 +362,14 @@ priv fn x64_entries(mut entries: Map<str, blood.dev.Entry>, bodies: Map<blood.Ha
         let slot = entries.len().to_u32()
         if entries.get_cloned(sym) is .Some(e) {
             if e.id != id || e.abi != vs[bi].signature { fail blood.dev.Fallback { reason: "entry identity changed" } }
+        } else if entries.remove(x64_renamed(id)) is .Some(e) {
+            entries.insert_str_view(sym, blood.dev.Entry { id, slot: e.slot, abi: vs[bi].signature })
         } else { entries.insert_str_view(sym, blood.dev.Entry { id, slot, abi: vs[bi].signature }) }
     }
 }
+
+/// Where [[selection_adopt_shape]] keeps the entry of a test whose new symbol only its new body says.
+priv fn x64_renamed(id: blood.Hash) -> str { "renamed ${id.hex()}" }
 
 /// CCall describes a convention, not an origin. Calls to the runtime's
 /// hidden C entry points must bind in this program's runtime provider, never in
@@ -2087,7 +2092,7 @@ priv fn x64_provision(move req: DevCold, entries: Map<str, blood.dev.Entry>, glu
 
 /// What a provider built for `objects` exposes, for [[DevShape]].
 priv fn x64_provider_shape(contract: DevContract, objects: Vec<compiler.ObjImage>) -> DevShape {
-    let shape = DevShape { key: contract.shape }
+    let shape = DevShape { key: contract.shape, list: contract.list }
     let c_names = Set.new<str>()
     for image in objects {
         for r in image.relocs {
@@ -2256,6 +2261,10 @@ priv fn x64_install(move projection: DevProjection, dir: DevDirectory, roots: De
     let exports = projection.exports
     let native = projection.request.source.link_args.len() != 0
     let staged = x64_units(move projection.objects, native, mut entries, mut exports)?
+    if dir.shape.table != 0 {
+        staged.append_move(x64_case_units(dir.shape, entries)?)
+        staged.sort_by(|a: blood.dev.DevUnit, b: blood.dev.DevUnit| -> Ordering { a.entry.slot.cmp(b.entry.slot) })
+    }
     let root = projection.request.cache.clone()
     let (built, used_l1): (blood.dev_x64.Provision, Option<ResolvedLayer1>) = match move projection.layer1 {
         .Some(l1) if projection.simple_main_no_site => {
@@ -2280,9 +2289,10 @@ priv fn x64_publish_digest(image: blood.dev_x64.Image, path: str) -> (blood.dev_
     (ack, .None)
 }
 
-priv fn x64_report(image: blood.dev_x64.Image, ack: blood.dev_x64.Ack, lowered: u64, route: X64Route, tools: u64, indexed: bool, watch: bool, extra: str, start: u64) needs { std.os.Libc } {
+/// `cases` of the image's bodies are the table of tests ([[DevShape]]), not functions of the program.
+priv fn x64_report(image: blood.dev_x64.Image, cases: u64, ack: blood.dev_x64.Ack, lowered: u64, route: X64Route, tools: u64, indexed: bool, watch: bool, extra: str, start: u64) needs { std.os.Libc } {
     let mode = if route is .Cold || ((route is .Standalone || route is .Dynamic) && lowered == image.bodies.len()) { "cold" } else if lowered == 0 { "warm" } else { "patch" }
-    let kept = image.bodies.len() - lowered
+    let kept = image.bodies.len() - lowered - cases
     let a = ack.stats
     let roots: u64 = 0
     let total: u64 = match image.roots {

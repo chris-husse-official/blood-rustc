@@ -877,6 +877,11 @@ priv fn unit_project_with<R: blood_core.Reads + FrontReads>(mut ctx: R, product:
     // and verifies every unit it lowers, so a Release unit stamps its inputs and answers an empty
     // `DevInput` that `dev_input` refuses.
     let bytes: Vec<u8> = []
+    // The table of a test image calls each test by its ABI and names its errors ([[QuerySession.test_case_names]]).
+    // No other link reader needs either: `signature` and the unit stamp already cover both.
+    let is_case = target.dev_image && body.plan is .Some
+    let case_abi: Option<blood.link.CalleeAbi> = if is_case { scope.env.callee_by_id.get_cloned(id) } else { .None }
+    let case_failure: Option<blood.link.FailureSet> = if is_case { scope.env.failure_by_id.get_cloned(id) } else { .None }
     let process = body.process
     let c_symbols: Vec<str> = []
     let checked_digest = if target.dev_image { blood.zero_hash() } else { blood.digest(CHECKED_UNIT_DOMAIN, checked_bytes.view_of()) }
@@ -937,10 +942,9 @@ priv fn unit_project_with<R: blood_core.Reads + FrontReads>(mut ctx: R, product:
         (st, sig)
     }
     let digest = unit_stamp_digest(stamp, body.flags)
-    // No link reader needs the ABI or failure payload: `signature` and the unit stamp already
-    // cover both, and a unit is told from a baked constant by its `DevRow`.
+    // A unit is told from a baked constant by its `DevRow`.
     let live_edges = filter_live_callee_edges(move body.edges, calls.view_of(), close_target_mask(target))
-    let summary = summary_with_digest(id, digest, .None, .None, body.flags, live_edges, body.constants, layouts)
+    let summary = summary_with_digest(id, digest, case_abi, case_failure, body.flags, live_edges, body.constants, layouts)
     let owner = if target.dev_image {
         let symbol = close_symbol(key, qualified_name(mut ctx, body.name)?, body.spec ?? body.memo)
         compiler.wire_blame_text(.Some(compiler.symbol_wire_name(symbol)), blood.link.unit_id_sym(id)?)

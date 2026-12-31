@@ -275,7 +275,7 @@ priv fn emit_entry_cache_key(prog: blood.query.ClosedBundle, const_by_hash: Map<
             }
             blood.query.BundleEntry.Tests { dispatch_unit, cases } => {
                 if dispatch_unit >= n_units { return Option.None }
-                buf.push(2u8); bind.Pack.pack(prog.units[dispatch_unit].id, mut buf.items); bind.Pack.pack(cases.len(), mut buf.items)
+                buf.push(2u8); bind.Pack.pack(prog.units[dispatch_unit].id, mut buf.items); bind.Pack.pack(cases.len(), mut buf.items); bind.Pack.pack(prog.case_table, mut buf.items)
                 let any_tape = false
                 for tc in cases {
                     let Option.Some(idx) = prog.unit_by_id.get_cloned(tc.unit_id) else { return Option.None }
