@@ -777,23 +777,7 @@ priv fn pkg_ffi_archives(tree: blood.Surface, fields: Vec<blood.SurfaceExprField
         let t_id = pkg_need(tree, it, af, "Archive", "target")?
         let u_id = pkg_need(tree, it, af, "Archive", "url")?
         let s_id = pkg_need(tree, it, af, "Archive", "sha256")?
-        let target = pkg_text(tree, t_id, "target")?
-        let parsed = try { Target.parse(target)? } catch {
-            TargetInvalid.Unrecognized { .. } => {
-                fail ManifestError.UnknownWord { at: tree.exprs[t_id.index()].span, field: "target", word: target.clone() }
-            }
-        }
-        let canon = native_archive_target_name(parsed)
-        if target != canon {
-            fail ManifestError.WrongShape {
-                at: tree.exprs[t_id.index()].span,
-                field: "target",
-                want: "canonical target name '$canon'",
-            }
-        }
-        if !seen.insert_str_view(target) {
-            fail ManifestError.DuplicateKey { at: tree.exprs[t_id.index()].span, field: "archives", key: target }
-        }
+        let target = native_archive_target_name(pkg_target_name(tree, t_id, "archives", mut seen)?)
         let url = pkg_text(tree, u_id, "url")?
         if !native_archive_url_ok(url) {
             fail ManifestError.WrongShape {
@@ -836,16 +820,56 @@ priv fn pkg_ffi_value(tree: blood.Surface, id: blood.SurfaceExprId) -> FfiSpec f
     }
 }
 
-/// Decode `Ffi.rust`: the directory `cargo blood build` filled, inside the package.
+/// Decode `Ffi.rust`: the directory `cargo blood build` filled, inside the package, and those of the targets
+/// that have one of their own.
 priv fn pkg_ffi_rust(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>) -> Option<RustSpec> fails { ManifestError } {
     let .Some(id) = pkg_field(fields, "rust") else { return .None }
-    let rust = pkg_fields(tree, id, "Rust", ["dir"], .Some("rust"))?
-    let at = pkg_need(tree, id, rust, "Rust", "dir")?
+    let rust = pkg_fields(tree, id, "Rust", ["dir", "targets"], .Some("rust"))?
+    let dirs = Set.new<str>()
+    let dir = pkg_rust_dir(tree, id, rust, "Rust", mut dirs)?
+    let targets: Vec<RustTarget> = []
+    let seen = Set.new<str>()
+    for it in pkg_list(tree, rust, "targets", "a list of RustTarget { target, dir }")? {
+        let row = pkg_fields(tree, it, "RustTarget", ["target", "dir"], .Some("targets"))?
+        let target = pkg_target_name(tree, pkg_need(tree, it, row, "RustTarget", "target")?, "targets", mut seen)?
+        targets.push(RustTarget { triple: target.triple(), dir: pkg_rust_dir(tree, it, row, "RustTarget", mut dirs)? })
+    }
+    .Some(RustSpec { dir, targets })
+}
+
+/// The `dir` of the block `tag`, a directory inside the package that is not in `dirs` yet.
+priv fn pkg_rust_dir(tree: blood.Surface, id: blood.SurfaceExprId, block: Vec<blood.SurfaceExprField>, tag: str, mut dirs: Set<str>) -> str fails { ManifestError } {
+    let at = pkg_need(tree, id, block, tag, "dir")?
     let dir = pkg_text(tree, at, "dir")?
     if !pkg_link_confined(dir) || !pkg_clean_rel_segments(dir) {
         fail ManifestError.UnsafeLink { at: tree.exprs[at.index()].span, field: "dir", text: dir }
     }
-    .Some(RustSpec { dir })
+    if !dirs.insert_str_view(dir) {
+        fail ManifestError.DuplicateKey { at: tree.exprs[at.index()].span, field: "dir", key: dir }
+    }
+    dir
+}
+
+/// The target at `id`, written by its canonical name, which `seen` must not hold yet.
+priv fn pkg_target_name(tree: blood.Surface, id: blood.SurfaceExprId, list: str, mut seen: Set<str>) -> Target fails { ManifestError } {
+    let target = pkg_text(tree, id, "target")?
+    let parsed = try { Target.parse(target)? } catch {
+        TargetInvalid.Unrecognized { .. } => {
+            fail ManifestError.UnknownWord { at: tree.exprs[id.index()].span, field: "target", word: target.clone() }
+        }
+    }
+    let canon = native_archive_target_name(parsed)
+    if target != canon {
+        fail ManifestError.WrongShape {
+            at: tree.exprs[id.index()].span,
+            field: "target",
+            want: "canonical target name '$canon'",
+        }
+    }
+    if !seen.insert_str_view(target) {
+        fail ManifestError.DuplicateKey { at: tree.exprs[id.index()].span, field: list.clone(), key: target }
+    }
+    parsed
 }
 
 /// The `ffi` field: left out or `.None` is no FFI at all.

@@ -29,7 +29,7 @@ priv fn data_types() -> str {
 
 priv fn data_view(functions: str) -> str {
     let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"depth\": 1000}"
-    "{\"schema_version\": 1, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], \"takes\": [], $stream, \"skipped\": []}"
+    "{\"schema_version\": 2, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
 }
 
 priv fn data_fn(name: str, params: str, result: str, error: str) -> str {
@@ -51,9 +51,10 @@ pub enum Tree {
     assert r.source.contains("""
 pub fn parse() -> Tree needs { Rust } fails { Path } {
     let out: [u64; 6] = [0; 6]
-    let status = Rust.parse(mut out)
-    assert status < 2
-    if status == 1 { fail Received.take_Path(out) }
+    let reply = Rust.parse(mut out)
+    assert reply.status < 2
+    out[0] = reply.word
+    if reply.status == 1 { fail Received.take_Path(out) }
     Received.take_Tree(out)
 }
 """)
@@ -98,15 +99,14 @@ test "renders_arguments_in_a_stream" {
     assert r.skipped.is_empty()
     assert r.source.contains("""
 pub fn take(a: [str], n: u64, b: std.Option<Tree>) needs { Rust } {
-    let out: [u64; 1] = [0; 1]
     let sent = Sent {}
     sent.write_Vec_str(a)
     if b is .Some(some) {
         sent.words.push(1)
         sent.write_Tree(some)
     } else { sent.words.push(0) }
-    let status = Rust.take(mut out, n, sent.words, sent.words.len(), text_bytes(sent.texts), sent.texts.len())
-    assert status == 0
+    let reply = Rust.take(n, sent.words, sent.words.len(), text_bytes(sent.texts), sent.texts.len())
+    assert reply.status == 0
 }
 """)
     assert r.source.contains("""

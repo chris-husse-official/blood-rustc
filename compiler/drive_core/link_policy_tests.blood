@@ -1735,6 +1735,26 @@ test "link_changed_lib: a library is the one that was compiled for by its bytes"
     }
 }
 
+test "link_stage_libs: a link's own copy has the bytes that the program was compiled for" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let root: str = std.os.temp_dir("/tmp", "stage-libs")?
+        defer { std.os.remove_all(root) ?? () }
+        std.sys.Fs.make_dir_all("$root/own")?
+        let lib = "$root/libr.a"
+        std.sys.Fs.write(lib, std.bytes.of_str("one"))?
+        let files: Vec<LinkLibFile> = [LinkLibFile { path: lib.clone(), digest: blood.file_digest("one").hex() }]
+        let staged = link_stage_libs(files, "$root/own")?
+        std.sys.Fs.write(lib, std.bytes.of_str("two"))?
+        assert staged == [LinkLibFile { path: "$root/own/lib0.libr.a", digest: files[0].digest.clone() }]
+        assert std.sys.Fs.read(staged[0].path)? == std.bytes.of_str("one")
+        let swapped: Option<Vec<LinkLibFile>> = try link_stage_libs(files, "$root/own")
+        assert swapped is .None
+        std.sys.Fs.remove(lib)?
+        let gone: Option<Vec<LinkLibFile>> = try link_stage_libs(files, "$root/own")
+        assert gone is .None
+    }
+}
+
 /// Shared host ThinLTO partition guard: package ld_flags, lib_dirs, libs and frameworks either
 /// stay inside the explicit safe allowlist or make the link fall back to its per-DB cache, and
 /// probed linker answers only ride through a Clang driver.

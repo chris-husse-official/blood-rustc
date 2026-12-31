@@ -1,0 +1,57 @@
+/// What a call lends out of a `mut` linear argument keeps that argument from being read, too
+/// (`flow_lends_alone`), in every shape the argument and the call can have.
+namespace blood.own
+
+priv const ALONE: str = """
+pub linear struct Tree { priv p: u64 }
+pub struct Field { pub tree: Tree, pub other: Tree }
+pub struct Plain { pub n: u64 }
+/// As an object of Rust that several threads may read: not declared `linear`, but with a mark that is.
+pub linear struct Mark {}
+pub struct Shared { priv p: u64, priv mark: Mark }
+pub service Mem {
+    fn lend(mut t: Tree) -> [u8] from { t }
+    fn show(t: Tree) -> [u8] from { t }
+    fn peek(t: Tree) -> u64
+    fn number(mut p: Plain) -> [u8] from { p }
+    fn seen(p: Plain) -> u64
+    fn part(mut s: Shared) -> [u8] from { s }
+    fn all(s: Shared) -> [u8] from { s }
+    fn count(s: Shared) -> u64
+}
+pub fn through(mut t: Tree) -> [u8] from { t } needs { Mem } { Mem.lend(mut t) }
+pub fn use8(s: [u8]) -> u64 { let _ = s; 1 }
+pub fn asks(t: Tree) -> u64 needs { Mem } { Mem.peek(t) }
+"""
+
+/// The verdict on `body`, which has the tree `t` and the shared object `s`.
+priv fn alone_verdict(body: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    compile_probe_closed("${STRICT_STD}${P0_STD}namespace p\n${ALONE}pub fn f(mut t: Tree, mut x: Field, mut p: Plain, mut s: Shared) -> u64 needs { Mem } { $body }", "f")?.verdict
+}
+
+test "what_a_mut_linear_argument_lends_is_alone" {
+    for body in [
+        "let v = Mem.lend(mut t); let n = Mem.peek(t); n + use8(v)",
+        "let v = Mem.lend(mut t); let w = Mem.show(t); use8(w) + use8(v)",
+        "let v = Mem.lend(mut t); let w = Mem.lend(mut t); use8(w) + use8(v)",
+        "let v = through(mut t); let n = asks(t); n + use8(v)",
+        "let v = Mem.lend(mut t)[1..]; let n = Mem.peek(t); n + use8(v)",
+        "let v = Mem.lend(mut x.tree); let n = Mem.peek(x.tree); n + use8(v)",
+        "let v = Mem.part(mut s); let n = Mem.count(s); n + use8(v)",
+        "let v = Mem.part(mut s); let w = Mem.all(s); use8(w) + use8(v)",
+    ] {
+        let said = alone_verdict(body)?
+        std.r#test.assert_msg(said == "live_view", "$body: $said")
+    }
+    for body in [
+        "let v = Mem.lend(mut t); let n = use8(v); n + Mem.peek(t)",
+        "let v = Mem.show(t); let n = Mem.peek(t); n + use8(v)",
+        "let v = Mem.all(s); let n = Mem.count(s); n + use8(v)",
+        "let v = Mem.lend(mut x.tree); let n = Mem.peek(x.other); n + use8(v)",
+        // Nothing of another language is behind a plain value.
+        "let v = Mem.number(mut p); let n = Mem.seen(p); n + use8(v)",
+    ] {
+        let said = alone_verdict(body)?
+        std.r#test.assert_msg(said == "accepted", "$body: $said")
+    }
+}

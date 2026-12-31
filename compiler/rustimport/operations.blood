@@ -1,0 +1,148 @@
+/// `async` functions that Blood starts, and waits for later.
+///
+/// What makes them safe, next to what [[render]] says about every call:
+///
+/// - An operation is a `linear` struct, so it ends, and once: with `wait` or `cancel`. After that Rust has dropped the
+///   future and uses nothing of Blood's.
+/// - Until then it holds a lender for each object that it was started with as `&T`, so the checker refuses to release,
+///   move or change one. A text or a slice is copied, and any other object is the operation's own.
+/// - No other view has the type of such a lender, a `[Lender]`. The checker tells by types what a value may borrow from,
+///   and a loop that starts operations with texts of its own would be refused if the lender looked like a text.
+/// - It may move to another thread, and only one thread at a time may ask for its state. Rust has checked that what it
+///   works on is `Send`, so another thread may use what it holds as `&T`.
+namespace blood.rustimport
+
+/// The function that starts `f`, with the name it has for Rust and Blood.
+priv fn starting(f: Function) -> Function { Function { name: "start_${f.name}", ..f.clone() } }
+
+/// The type of the operation, its methods, and the functions that start it: `f` can be a method of what Rust lends, too.
+priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+    let type = blood.print.escape_ident(start.type)
+    let of = "`${krate.name}::${rust_name(f)}`"
+    let starter = starting(f)
+    need_name("${start.type}")?
+    need_function_name(krate, starter)?
+
+    // The result, by `wait`: first, because it can have no place in Blood. It borrows from nothing
+    // that has to stay, or `f` could not be started.
+    if f.borrows.any({ sources => sources.len() > 0 }) { fail bad_view("`${rust_name(f)}` borrows from a parameter, and can be started") }
+    let ended = Function { params: [], ..f.clone() }
+    let wait = Call.new(krate, ended)
+    let this = fresh(mut wait.names, "this")
+    let operation = fresh(mut wait.names, "operation")
+    let given = Call.add_result(mut wait, krate, ended)?
+    Call.tie_result(wait, krate, ended, mut given)?
+    wait.declared.push("operation: u64")
+    wait.passed.push(operation.clone())
+
+    for i in start.lent {
+        if i >= f.params.len() { fail bad_view("`${rust_name(f)}` lends a parameter it does not have") }
+        let is_lent = match f.params[i].type {
+            .Ref { mutable, .. } => !mutable
+            .Option(some) => some.view() is .Ref { mutable: false, .. }
+            _ => false
+        }
+        if !is_lent { fail bad_view("`${rust_name(f)}` lends a parameter that is no `&T`") }
+    }
+    // Nothing goes to `source` before it is known that Blood can have all of it.
+    let (starters, its_ops): (str, Vec<str>) = ("", [])
+    put_start(krate, f, start, .Own, mut streaming, mut starters, mut its_ops)?
+    for by in lent_forms(krate, f)? { put_start(krate, f, start, by, mut streaming, mut starters, mut its_ops)? }
+    ops.append_move(move its_ops)
+    let fields = std.text.join([ "    priv lender_$i: [${krate.lender}]\n" for i in start.lent], "")
+    source.push("""
+
+/// A call of $of that goes on in Rust. It ends with `wait` or `cancel`.
+pub linear struct $type {
+    priv operation: u64
+    priv pin: std.Unshared
+$fields}
+
+""")
+    source.push(starters)
+
+    let others = std.text.join([ ", lender_$i: _" for i in start.lent], "")
+    source.push("""
+
+/// Waits for the result of $of.
+pub fn $type.wait(move $this: $type)${given.returns} needs { $SERVICE }${given.fails_with} {
+    let $type { operation: $operation, pin: _$others } = move $this
+
+""")
+    Call.put_body(mut wait, krate, ended, given, start.wait, mut streaming, mut source)?
+    ops.push(wrapper_op(krate, op_name(krate, start.wait)?, wait.declared, start.wait))
+
+    let .Some(shared) = krate.operations else { fail bad_view("it has no `operations`") }
+    let (wait_for, cancel) = ("$SERVICE.${op_name(krate, shared.wait_for)?}", "$SERVICE.${op_name(krate, shared.cancel)?}")
+    source.push("""
+
+/// Whether `wait` would return at once.
+pub fn $type.is_finished(this: $type) -> bool needs { $SERVICE } {
+    let reply = $wait_for(this.operation, 0)
+    assert reply.status == 0
+    reply.word != 0
+}
+
+/// Waits, but not longer than `timeout`. Says whether `wait` would return at once.
+pub fn $type.wait_timeout(this: $type, timeout: std.time.Duration) -> bool needs { $SERVICE } {
+    let token = std.rust.wait_begins()
+    let reply = $wait_for(this.operation, std.num.max(timeout.ns, 0).to_u64())
+    std.rust.wait_ends(token)
+    assert reply.status == 0
+    reply.word != 0
+}
+
+/// Ends the operation where it is, and drops what it has. Rust doesn't use its arguments any more when this returns.
+pub fn $type.cancel(move this: $type) needs { $SERVICE } {
+    let $type { operation, pin: _$others } = move this
+    let token = std.rust.wait_begins()
+    let reply = $cancel(operation)
+    std.rust.wait_ends(token)
+    assert reply.status == 0
+}
+
+""")
+}
+
+/// The function that starts `f`, with `self` as `by` says.
+priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+    let type = blood.print.escape_ident(start.type)
+    let call = Call.new(krate, f)
+    Call.name_params(mut call, f)
+    let reply = fresh(mut call.names, "reply")
+    for i in 0..f.params.len() {
+        let shared: Shared = if !(by is .Own) && i == 0 { by } else if start.lent.contains(i) { .Own } else { .Either }
+        Call.add_param(mut call, krate, f.params[i], i, shared, mut streaming)?
+    }
+    Call.end_params(mut call, krate)?
+    let (lenders, names, hands_on): (str, Vec<str>, bool) = ("", [], false)
+    for i in start.lent {
+        let name = call.called[i].clone()
+        names.push(name.clone())
+        let owner = name.clone()
+        if f.params[i].type is .Option(_) || (i == 0 && by is .Ref) {
+            hands_on = true
+            owner = Call.lender(call, krate, f, [Source { param: i, lifetime: .None }], true)?
+        }
+        lenders.push(", lender_$i: ${krate.lender_of}($owner, 0, 0)")
+    }
+    // A clause would name the `Option` or the `TRef`. Without one, the checker finds the object behind it.
+    let from = if names.len() > 0 && !hands_on { " from { ${std.text.join(names, ", ")} }" } else { "" }
+    let op = op_name(krate, start.symbol)?
+    source.push("""
+
+/// Starts `${krate.name}::${rust_name(f)}` and doesn't wait for it.
+pub fn ${function_path(starting(f), by)}${Call.signature(call)} -> $type$from needs { $SERVICE } {
+
+""")
+    for line in call.before { source.push("    $line\n") }
+    put_waiting_call(op, call.passed, reply, false, mut call.names, mut source)
+    source.push("    assert $reply.status == 0\n    $type { operation: $reply.word, pin: std.Unshared {}$lenders }\n}\n")
+    if by is .Own { ops.push(wrapper_op(krate, op, call.declared, start.symbol)) }
+}
+
+/// The wrappers that work for every operation.
+priv fn put_operation_ops(krate: Crate, shared: Operations, mut ops: Vec<str>) fails { RustImportFault } {
+    ops.push(wrapper_op(krate, op_name(krate, shared.wait_for)?, ["operation: u64", "nanoseconds: u64"], shared.wait_for))
+    ops.push(wrapper_op(krate, op_name(krate, shared.cancel)?, ["operation: u64"], shared.cancel))
+}

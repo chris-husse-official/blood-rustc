@@ -1,0 +1,72 @@
+/// A `for` over an iterator of a Rust library calls the iterator's own `next`, and its `release` on every way out.
+namespace blood.rustimport
+
+/// `next` for two types that the crate `geom` has: one counts to 3, the other never says that it is at the end.
+priv const NEXT_VIEW: str = """
+{"owner": "DropCounter", "name": "next", "symbol": "__blood_geom__DropCounter__next", "params": [{"name": "self", "type": {"kind": "ref", "mut": true, "to": {"kind": "named", "name": "DropCounter"}}}], "result": {"kind": "option", "of": {"kind": "u64"}}, "error": null, "borrows": null},
+{"owner": "Polygon", "name": "next", "symbol": "__blood_geom__Polygon__next", "params": [{"name": "self", "type": {"kind": "ref", "mut": true, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "u64"}, "error": null, "borrows": null},
+"""
+priv const NEXT_C: str = """
+WRAPPER(DropCounter__next)(uint64_t *out, DropCounter *self) {
+    if (self->shared->drops >= 3) return ok(0);
+    out[1] = ++self->shared->drops;
+    return ok(1);
+}
+WRAPPER(Polygon__next)(Polygon *self) { return ok(++self->touches); }
+"""
+
+priv const LOOP_APP: str = r#"namespace geomapp
+
+/// Nothing here says `next`, `release` or any other name after a dot of a value.
+fn sum(move c: geom.DropCounter) -> u64 needs { geom.Rust } {
+    let all: u64 = 0
+    for n in c { all += n }
+    all
+}
+
+fn first_above(low: u64) -> u64 needs { geom.Rust } {
+    for n in geom.DropCounter.new() { if n > low { return n } }
+    0
+}
+
+test "loops" {
+    provide { geom.Rust } {
+        assert sum(geom.DropCounter.new()) == 6 && first_above(1) == 2 && first_above(3) == 0
+        let c = geom.DropCounter.new()
+        let _ = c.next()
+        assert [n for n in c] == [2, 3]
+        for _ in 0..1000 { for n in geom.DropCounter.new() { if n == 2 { continue } } }
+    }
+}
+"#
+
+/// `body` in a function that owns the counter `c`.
+priv fn loop_use(body: str) -> str { "namespace geomapp\npub fn extra(move c: geom.DropCounter, p: geom.Polygon) needs { geom.Rust } { $body }\n" }
+
+test "for_asks_the_crates_iterator" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout_with(LOOP_APP, NEXT_VIEW, NEXT_C)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let r = c.run()?
+        assert r.ok && r.passed == 1 && r.refused == 0
+        for body in ["for _ in c { }", "for _ in move c { }", "while c.next() is .Some(_) { }; c.release()"] {
+            let said = c.check_with(loop_use(body))?
+            std.r#test.assert_msg(said == "ok: check\n", "$body: $said")
+        }
+        for (body, says) in [
+            // The loop has released it.
+            ("for _ in c { }; c.release()", "rejected use_after_move"),
+            ("for _ in c { c.release() }", "rejected use_after_move"),
+            // It is somebody else's to release.
+            ("each(c); c.release() }\nfn each(c: geom.DropCounter) needs { geom.Rust } { for _ in c { }", "rejected linear_copy"),
+            ("for _ in p { }; c.release()", "rejected linear_copy"),
+            ("each(geom.Polygon.new(\"p\") catch { _ => { c.release(); return } }); c.release() }\nfn each(move q: geom.Polygon) needs { geom.Rust } { for _ in q { }", "a `for` needs a `next` that gives an `Option`"),
+        ] {
+            let said = c.check_with(loop_use(body))?
+            std.r#test.assert_msg(said.contains(says), "$body: $said")
+        }
+    }
+}

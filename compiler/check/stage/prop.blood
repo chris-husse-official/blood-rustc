@@ -141,6 +141,7 @@ priv fn seal_patch_original(p: SealPatch, orig_len: u64) -> bool {
         SealPatch.LetLocal { expr, .. }
         | SealPatch.ClosureTy { expr, .. }
         | SealPatch.ForTy { expr, .. }
+        | SealPatch.ForCall { expr, .. }
         | SealPatch.LoopInitTy { expr, .. }
         | SealPatch.ResultTy { expr, .. }
         | SealPatch.ImplicitInit { expr, .. }

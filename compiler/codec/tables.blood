@@ -34,6 +34,8 @@ priv const OPS_WITH_PARAM_ATTRS: u64 = 4294967282
 priv const SERVICE_SEALED: u64 = 4294967281
 /// Marks a `@sealed` trait right before its operation signatures (in the interface zone).
 priv const TRAIT_SEALED: u64 = 4294967280
+/// Marks the C functions of a Rust library right before its operation signatures (in the interface zone).
+priv const SERVICE_WRAPS_RUST: u64 = 4294967279
 priv const OPS_MAX: u64 = 16777215
 
 /// Shared `SERVICE_BODIES` ordinal-list reader for Service and Trait decoding.
@@ -66,13 +68,20 @@ priv fn read_defaults(bs: [u8], mut r: Reader, mut d: blood.Def, ops: Vec<blood.
     Option.Some { value: blood.ServiceDefaults { receiver, bodies } }
 }
 
+/// Only a service in Blood can be `@sealed`, and only C functions are a Rust library's wrappers.
+priv fn service_marks_ok(ops: Vec<blood.DefOpSig>, sealed: bool, wraps_rust: bool) -> bool {
+    let foreign = ops.any(|op| op.symbol is .Some)
+    !(sealed && foreign) && (!wraps_rust || foreign)
+}
+
 priv fn read_service_core(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: Vec<u8>) -> (blood.DefKind, u64) fails { Unsupported, Malformed } {
     let origin = read_origin(bs, mut r)?
     let shareable = peek_marker(bs, mut r, SERVICE_SHAREABLE)?
     let sealed_at = r.at
     let sealed = peek_marker(bs, mut r, SERVICE_SEALED)?
+    let wraps_rust = peek_marker(bs, mut r, SERVICE_WRAPS_RUST)?
     let ops = read_sigs(bs, mut r, mut d, SigKind.Service)?
-    if sealed && ops.any(|op| op.symbol is .Some) { fail Malformed { at: sealed_at } }
+    if !service_marks_ok(ops, sealed, wraps_rust) { fail Malformed { at: sealed_at } }
     let attrs = if r.at + 4 <= bs.len && peek_marker(bs, mut r, SERVICE_ATTRS)? {
         let at = r.at
         let xs = read_attrs(bs, mut r, mut d)?
@@ -88,7 +97,7 @@ priv fn read_service_core(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: 
     let defaults = read_defaults(bs, mut r, mut d, ops, ordinals)?
     let default_layer: Option<std.meta.Def> = if r.at + 4 <= bs.len && peek_marker(bs, mut r, SERVICE_DEFAULT_LAYER)? { Option.Some { value: read_not_self(bs, mut r, mut d)? } } else { Option.None }
     r.in_iface = true
-    (blood.DefKind.Service { origin, ops, shareable, sealed, default_layer, defaults, attrs }, iface_end)
+    (blood.DefKind.Service { origin, ops, shareable, sealed, wraps_rust, default_layer, defaults, attrs }, iface_end)
 }
 
 priv fn read_table_item(
@@ -259,12 +268,13 @@ priv fn put_defaults(mut out: Vec<u8>, d: blood.Def, ops: Vec<blood.DefOpSig>, d
 
 priv fn put_table_item(d: blood.Def, mut out: Vec<u8>) fails { Unsupported, Malformed } {
     match d.kind {
-        blood.DefKind.Service { origin, ops, shareable, sealed, default_layer, defaults, attrs } => {
-            if sealed && ops.any(|op| op.symbol is .Some) { fail Malformed { at: out.len() } }
+        blood.DefKind.Service { origin, ops, shareable, sealed, wraps_rust, default_layer, defaults, attrs } => {
+            if !service_marks_ok(ops, sealed, wraps_rust) { fail Malformed { at: out.len() } }
             out.push(def_tag_byte(DefTag.Service))
             put_origin(mut out, origin)
             if shareable { put_le(mut out, SERVICE_SHAREABLE, 4) }
             if sealed { put_le(mut out, SERVICE_SEALED, 4) }
+            if wraps_rust { put_le(mut out, SERVICE_WRAPS_RUST, 4) }
             put_sigs(d, ops, mut out, SigKind.Service)?
             if attrs.len() != 0 { put_le(mut out, SERVICE_ATTRS, 4); put_attrs(d, attrs, mut out)? }
             put_defaults(mut out, d, ops, defaults, SigKind.Service)?

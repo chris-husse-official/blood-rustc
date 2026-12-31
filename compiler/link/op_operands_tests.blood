@@ -315,7 +315,7 @@ priv fn legacy_map_ids(bir_op: compiler.BirOp, maps: compiler.BirIdMap) -> compi
         .LendPlace { dst, place } => .LendPlace { dst: compiler.mapped_id(maps.regs, dst), place: legacy_mapped_place(maps, place) }
         .BufIntoStr { dst, src, len, bounds } => .BufIntoStr { dst: compiler.mapped_id(maps.regs, dst), src: compiler.mapped_id(maps.regs, src), len: compiler.mapped_id(maps.regs, len), bounds }
         .VolatileZero { place } => .VolatileZero { place: legacy_mapped_place(maps, place) }
-        .RtSliceFromParts { dst, elem_ty, place, data, len } => .RtSliceFromParts { dst: compiler.mapped_id(maps.regs, dst), elem_ty: compiler.mapped_id(maps.types, elem_ty), place: legacy_mapped_place(maps, place), data: compiler.mapped_id(maps.regs, data), len: compiler.mapped_id(maps.regs, len) }
+        .RtSliceFromParts { dst, elem_ty, place, data, len, elems } => .RtSliceFromParts { elems, dst: compiler.mapped_id(maps.regs, dst), elem_ty: compiler.mapped_id(maps.types, elem_ty), place: legacy_mapped_place(maps, place), data: compiler.mapped_id(maps.regs, data), len: compiler.mapped_id(maps.regs, len) }
         .LaneOp { dst, ty, kind, args, place, bounds } => .LaneOp {
             dst: compiler.mapped_optional_id(maps.regs, dst),
             ty: compiler.mapped_id(maps.types, ty),

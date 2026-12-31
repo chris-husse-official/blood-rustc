@@ -1547,6 +1547,21 @@ test "dev_native_inputs fingerprints libs in search order and fails closed when 
         let .Some(mem_pin) = p1.native_pin else { assert false; return }
         assert !dev_native_pin_holds(mem_pin)
 
+        // An x64 provider links copies of the libraries that the program was compiled for, whatever stood at their
+        // paths during the proof: the key has both.
+        let x64 = blood.drive_core.LINUX_X64
+        let cc_x64 = CcIdentity { version: "clang-21", target: x64.triple(), flags: [] }
+        blood.drive_core.disk_replace(mut disk, "/rust/libr.a", lpt_valid_ar_for(x64.triple(), "rust"))?
+        let x64_opts = ConductBuildOptions { target: x64.triple(), ..base_opts.clone() }
+        let built: Vec<DevPackage> = []
+        for digest in ["one", "two"] {
+            let lib = blood.drive_core.LinkLibFile { path: "/rust/libr.a", digest: digest.clone() }
+            let link = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_files: [lib] } }
+            built.push(dev_native_inputs(mut disk, ConductBuildOptions { link, ..x64_opts.clone() }, .Test, cc_x64)?)
+        }
+        assert built[0].proved && built[1].proved && built[0].args == built[1].args
+        assert built[0].dependencies != built[1].dependencies
+
         // 2. lib_dirs precedence: earlier dir shadows later dir; edits behind the winner reuse.
         blood.drive_core.disk_replace(mut disk, "/dir_b/liborder.a", lpt_valid_ar_for(target, "ord-b1"))?
         let opts_order = ConductBuildOptions {

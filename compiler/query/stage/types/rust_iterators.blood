@@ -1,0 +1,29 @@
+namespace blood.query;
+
+/// Asks for `next` and `release` of every type of a Rust library in the closure of a definition with a `for`: the loop
+/// calls them without naming them (`blood.check.for_rust`). A definition that reaches no such type asks for nothing.
+priv fn qt_rust_iterators<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: R, mut w: QtClosure) fails { blood_core.ReadFault } {
+    let waiting: Option<blood_core.ReadFault> = .None
+    let end = v.edges.len()
+    for r in w.rust_rows..end {
+        if v.env.sig_view(r).node is .Struct { origin, .. } && qt_lineage(v.env.lineages[r]) is .Some(lin) {
+            let head = ImplHead.from_origin(origin)
+            try {
+                if qt_is_rust(mut ctx, as_id(lin))? {
+                    for member in ["next", "release"] {
+                        let bucket = qt_method_key(mut ctx, w.scope, member, head)
+                        let _ = qt_probe_method_bucket(mut v, mut ctx, member, move bucket, .Some(head), mut w, mut waiting)?
+                    }
+                }
+            } catch { fault => record_need(mut ctx, mut waiting, fault)? }
+        }
+    }
+    if waiting is .Some(fault) { fail fault }
+    w.rust_rows = end
+}
+
+/// Whether the definition is of a package that the compiler rendered for a Rust library.
+priv fn qt_is_rust<R: blood_core.Reads + FrontReads>(mut ctx: R, id: blood_core.DefId) -> bool fails { blood_core.ReadFault } {
+    let .Some(name) = qt_read_name(mut ctx, id)? else { return false }
+    qt_pkg_trust(FrontReads.pkg_meta(mut ctx, name.pkg)?) is .RustImport
+}

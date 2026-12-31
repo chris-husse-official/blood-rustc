@@ -12,6 +12,26 @@ priv const RUST_GNU_LIBS: [str; 6] = ["gcc_s", "util", "rt", "pthread", "m", "dl
 pub struct RustSpec {
     /// The package-relative directory that holds the library and its view.
     pub dir: str
+    /// The targets whose library is in a directory of its own. Every other one uses `dir`.
+    pub targets: Vec<RustTarget> = []
+}
+
+/// Where the library for the target `triple` is. No two targets share a directory.
+pub struct RustTarget { pub triple: str, pub dir: str }
+
+/// The same package with the library for `target` as the only one.
+priv fn RustSpec.built_for(rust: RustSpec, target: Target) -> RustSpec {
+    for own in rust.targets {
+        if own.triple == target.triple() { return RustSpec { dir: own.dir.clone() } }
+    }
+    RustSpec { dir: rust.dir.clone() }
+}
+
+/// Every directory that holds a library of the package.
+priv fn RustSpec.dirs(rust: RustSpec) -> Vec<str> {
+    let dirs = [rust.dir.clone()]
+    for own in rust.targets { dirs.push(own.dir.clone()) }
+    dirs
 }
 
 /// The view of a package's Rust library.
@@ -56,7 +76,7 @@ priv struct RustViewHead {
 }
 
 /// The `schema_version` of a view that this compiler reads.
-pub const RUST_VIEW_SCHEMA: u64 = 1
+pub const RUST_VIEW_SCHEMA: u64 = 2
 
 @derive(Copy, std.Json)
 priv struct RustViewVersion { priv schema_version: u64 }
@@ -89,10 +109,58 @@ priv fn pkg_rust_view_paths(mut disk: Disk, root: str, dirs: Vec<str>) -> Vec<st
     for dir in dirs {
         let read = try pkg_read_package(mut disk, pkg_file_of(root, dir))
         if read is .Ok(manifest) && manifest.ffi is .Some(FfiSpec { rust: .Some(rust), .. }) {
-            paths.push(rust_view_path(".", dir, rust))
+            for any in rust.dirs() { paths.push(rust_view_path(".", dir, RustSpec { dir: any.clone() })) }
         }
     }
     paths
+}
+
+/// The library that names the crate of a package at `dir` before a command has said what it builds for: the
+/// host's, or the first one that is there if nobody has built that. [[pkg_rust_for_target]] takes the right one.
+priv fn rust_any_built(mut disk: Disk, root: str, dir: str, rust: RustSpec) -> RustSpec needs { std.os.Libc } fails { WorkspaceFault } {
+    let host = rust.built_for(host_target())
+    if pkg_has_file(mut disk, rust_view_path(root, dir, host))? { return host }
+    for any in rust.dirs() {
+        let other = RustSpec { dir: any.clone() }
+        if pkg_has_file(mut disk, rust_view_path(root, dir, other))? { return other }
+    }
+    host
+}
+
+/// Makes `program` one for the target `triple`: the crate of each Rust library is then imported from the
+/// directory that its package names for this target. Whether a library is there, and which crate it holds,
+/// is for [[pkg_rust_view]] to say.
+pub fn pkg_rust_for_target(mut disk: Disk, root: str, mut program: PkgProgram, triple: str) needs { std.os.Libc } {
+    program.target = triple.clone()
+    let target = (try Target.parse(triple)).ok() ?? return
+    for i in 0..program.files.len() {
+        if !is_rust_view(program.files[i].path) { continue }
+        let home = pkg_member_dir(program, program.files[i].path)
+        // The program was made from this manifest, so whoever loads it has reported what is wrong with it.
+        let manifest = (try pkg_read_package(mut disk, pkg_file_of(root, home))).ok() ?? continue
+        let .Some(FfiSpec { rust: .Some(rust), .. }) = manifest.ffi else { continue }
+        let own = rust.built_for(target)
+        let path = rust_view_path(".", home, own)
+        if path == program.files[i].path { continue }
+        let old = blood.ingest.pkg_id_of_path(program.pkgs, program.files[i].path)
+        let dir = pkg_src(home, own.dir)
+        let id = blood.PackageId.of_root(dir)
+        program.files[i].path = path
+        if program.names.remove(old) is .Some(name) { program.names.insert(id, name) }
+        for p in 0..program.pkgs.len() {
+            if program.pkgs[p].id == old {
+                program.pkgs[p].id = id
+                program.pkgs[p].root = dir.clone()
+            }
+            if program.pkgs[p].allow_ffi_deps.contains(old) {
+                program.pkgs[p].allow_ffi_deps.retain(|dep| dep != old)
+                pkg_id_insert_sorted(mut program.pkgs[p].allow_ffi_deps, id)
+            }
+        }
+        for d in 0..program.dependencies.len() {
+            if program.dependencies[d].1 == old { program.dependencies[d].1 = id }
+        }
+    }
 }
 
 /// Adds a package for the crate of each Rust library that the packages `found` link. It is named like
@@ -105,17 +173,23 @@ priv fn pkg_add_rust_crates(mut disk: Disk, root: str, found: Vec<PkgFound>, mut
         if pkg_external_dir(f.dir) {
             fail WorkspaceFault.Malformed { path: pkg_manifest_name(f.dir), at: "a fetched package may not link a Rust library (Ffi.rust)" }
         }
-        let head = rust_view_file(mut disk, root, f.dir, rust)?.head
+        let (built, dirs) = (rust_any_built(mut disk, root, f.dir, rust)?, rust.dirs())
+        let head = rust_view_file(mut disk, root, f.dir, built)?.head
         let name = head.r#crate.clone()
-        let path = rust_view_path(".", f.dir, rust)
-        let dir = pkg_src(f.dir, rust.dir)
+        let path = rust_view_path(".", f.dir, built)
+        let dir = pkg_src(f.dir, built.dir)
         let id = blood.PackageId.of_root(dir)
         if pkg_external_name_refusal(name) is .Some {
             fail WorkspaceFault.Malformed { path, at: "describes the crate `$name`, and Blood cannot have a package of that name: rename the crate" }
         }
         for other in program.pkgs {
-            if other.id == id {
-                fail WorkspaceFault.Malformed { path, at: "is in the source directory of the package `${other.name}`: give the Rust library a directory of its own" }
+            for any in dirs {
+                if other.id == blood.PackageId.of_root(pkg_src(f.dir, any)) {
+                    fail WorkspaceFault.Malformed {
+                        path: rust_view_path(".", f.dir, RustSpec { dir: any.clone() })
+                        at: "is in the source directory of the package `${other.name}`: give the Rust library a directory of its own"
+                    }
+                }
             }
             if other.name == name || blood.pkg_name_under(other.name, name) {
                 fail WorkspaceFault.Malformed {
@@ -131,12 +205,19 @@ priv fn pkg_add_rust_crates(mut disk: Disk, root: str, found: Vec<PkgFound>, mut
             id, trust: .RustImport, allow_ffi: program.pkgs[i].allow_ffi, is_external: true, caps, root: dir.clone(), entry: "", name: name.clone()
         })
         for file in program.files {
-            if blood.pkg_root_holds(dir, file.path) && blood.ingest.pkg_id_of_path(program.pkgs, file.path) == id {
+            let owner = blood.ingest.pkg_id_of_path(program.pkgs, file.path)
+            if (owner == id || owner == program.pkgs[i].id) && dirs.any(|any| blood.pkg_root_holds(pkg_src(f.dir, any), file.path)) {
                 fail WorkspaceFault.Malformed { path: file.path.clone(), at: "is in the directory of a Rust library, which holds the crate `$name` alone: move it out" }
             }
         }
         program.names.insert(id, name.clone())
         program.files.push(ManifestFile { path, batch: name, is_test: false })
+        // The reach of a link, whose refusal this foretells: no fetched package needs one of the checkout's.
+        for user in 0..found.len() {
+            if user != i && pkg_ffi_reachable_order_with(found, [user], [], load_purpose_takes_tests(program.purpose)).contains(i) {
+                program.rust_dependents.push((program.pkgs[user].id, program.pkgs[i].id))
+            }
+        }
     }
 }
 
@@ -154,15 +235,14 @@ priv fn rust_in_dependency(name: str) -> str {
     "'$name' is a dependency here, and only the package that is built may link a Rust library (Ffi.rust)"
 }
 
-/// The packages of `program` that no build accepts, because they grant its FFI to a dependency that
+/// The packages of `program` that no build or test accepts, because a dependency that their grants reach
 /// links a Rust library, each with the refusal. The dependency itself can be built.
 pub fn pkg_rust_dependents(program: PkgProgram) -> Vec<(blood.PkgMeta, str)> {
     let refused: Vec<(blood.PkgMeta, str)> = []
-    for (linking, needed) in program.dependencies {
-        if !program.pkgs.any(|p| p.id == needed && p.trust is .RustImport) { continue }
+    for (dependent, linking) in program.rust_dependents {
+        let name = program.names.get_cloned(linking) ?? continue
         for user in program.pkgs {
-            if user.allow_ffi_deps.contains(linking) {
-                let name = program.names.get_cloned(linking) ?? continue
+            if user.id == dependent {
                 refused.push((user.clone(), "${pkg_manifest_name(pkg_member_dir(program, user.root))}: ${rust_in_dependency(name)}"))
             }
         }
@@ -179,6 +259,10 @@ pub fn pkg_rust_view(mut disk: Disk, root: str, program: PkgProgram, path: str, 
     let rust = RustSpec { dir: path[from..path.len() - RUST_VIEW_FILE.len() - 1].clone() }
     let view = rust_view_file(mut disk, root, home, rust)?
     rust_view_current(mut disk, view, pkg_link_path(root, home, rust.dir), target)?
+    let imported = program.names.get_cloned(blood.ingest.pkg_id_of_path(program.pkgs, path)) ?? view.head.r#crate.clone()
+    if view.head.r#crate != imported {
+        fail WorkspaceFault.Malformed { path: view.path.clone(), at: "describes the crate `${view.head.r#crate}`, and the library for another target holds the crate `$imported`: build the same crate for every target" }
+    }
     RustView { text: view.text.clone(), pin: RustPin { view: path.clone(), digest: rust_view_digest(view) }, r#crate: view.head.r#crate.clone(), skipped: view.head.skipped.clone() }
 }
 
@@ -186,7 +270,8 @@ pub fn pkg_rust_view(mut disk: Disk, root: str, program: PkgProgram, path: str, 
 /// unless its view is the one `pins` say the program was compiled from, and the library, the target and
 /// every Rust source are the ones the view records.
 priv fn pkg_rust_library(mut disk: Disk, root: str, f: PkgFound, target: Target, pins: [RustPin]) -> Option<LinkSpec> needs { std.os.Libc } fails { WorkspaceFault } {
-    let .Some(FfiSpec { rust: .Some(rust), .. }) = f.manifest.ffi else { return .None }
+    let .Some(FfiSpec { rust: .Some(all), .. }) = f.manifest.ffi else { return .None }
+    let rust = all.built_for(target)
     let view = rust_view_file(mut disk, root, f.dir, rust)?
     let out = pkg_link_path(root, f.dir, rust.dir)
     let library = "$out/$RUST_LIB_FILE"
@@ -222,7 +307,11 @@ priv fn rust_view_file(mut disk: Disk, root: str, dir: str, rust: RustSpec) -> R
 /// from the Rust sources as they are now.
 priv fn rust_view_current(mut disk: Disk, view: RustViewFile, out: str, target: Target) needs { std.os.Libc } fails { WorkspaceFault } {
     if !((try Target.parse(view.head.target)) is .Ok(built) && built.triple() == target.triple()) {
-        fail rust_stale(view.path, "describes a library built for ${view.head.target}, not for ${target.triple()}")
+        let cause = "describes a library built for ${view.head.target}, not for ${target.triple()}"
+        if target.triple() == host_target().triple() { fail rust_stale(view.path, cause) }
+        fail WorkspaceFault.Malformed {
+            path: view.path.clone(), at: "$cause: run `cargo blood build --target ${target.triple()}` into a directory of its own, and name that in `targets` of `Ffi.rust`"
+        }
     }
     for source in view.head.sources {
         if path_is_abs(source.path) { fail rust_stale(view.path, "names the source ${source.path} by an absolute path") }

@@ -180,8 +180,9 @@ pub enum BirOp {
     /// Overwrites every byte of a mutable `[u8]` slice with `0` via volatile `llvm.memset` so
     /// dead-store elimination cannot remove the wipe.
     VolatileZero { @compiler.BirIds(access: "write") place: BirPlace },
-    /// Borrowed typed slice projection `{ ptr, i64 }` tied by a view loan to `place` (`ReadMap`/`ReadView`).
-    RtSliceFromParts { @compiler.BirIds(role: "reg", access: "def") dst: u32, @compiler.BirIds(role: "type") elem_ty: u32, @compiler.BirIds(access: "read") place: BirPlace, @compiler.BirIds(role: "reg", access: "read") data: u32, @compiler.BirIds(role: "reg", access: "read") len: u32 },
+    /// Borrowed typed slice projection `{ ptr, i64 }` tied by a view loan to `place` (`ReadMap`/`ReadView`), and what
+    /// a Rust library lends, which can also be a `view str`.
+    RtSliceFromParts { @compiler.BirIds(role: "reg", access: "def") dst: u32, @compiler.BirIds(role: "type") elem_ty: u32, @compiler.BirIds(access: "read") place: BirPlace, @compiler.BirIds(role: "reg", access: "read") data: u32, @compiler.BirIds(role: "reg", access: "read") len: u32, elems: PartsElems = .PlainBytes },
     /// Portable SIMD vector operation (`ty` is the primary vector type; `place` is set for `Store`/`StoreSlice`).
     LaneOp { @compiler.BirIds(role: "reg", access: "def") dst: Option<u32>, @compiler.BirIds(role: "type") ty: u32, kind: LaneOpKind, @compiler.BirIds(role: "reg", access: "read", order: 1) args: Vec<u32>, @compiler.BirIds(access: "write") place: Option<BirPlace>, bounds: Bounds },
     /// In-place FIPS 180-4 SHA-256 compression of `blocks.len / 64` 64-byte blocks into `state[0..8]`.
@@ -319,6 +320,11 @@ pub enum RtCell { Root, Tls }
 
 @derive(Eq, Hash, bind.Pack, Copy, compiler.BirIds)
 pub enum LayoutQuery { Size, Align, FieldOffset { @compiler.BirIds(role: "plain") field: u32 } }
+
+/// What lies at the address of `RtSliceFromParts`: bytes that may hold any pattern, or elements that Rust vouches
+/// for, `bool`s and structs too.
+@derive(Eq, bind.Pack, Copy)
+pub enum PartsElems { PlainBytes, FromRust }
 
 @derive(Eq, bind.Pack, Copy)
 pub enum LaneOpKind {

@@ -186,6 +186,7 @@ priv fn tm_crossing_nominal_open(dh: blood.Hash, types: blood.Types, env: blood.
     match rule {
         NominalCrossing.AlwaysShared => walked_at(0, depth)
         NominalCrossing.Pinned => walked_at(1, depth)
+        NominalCrossing.Unshared => walked_at(if q is CrossingQ.Portable { 0 } else { 1 }, depth)
         NominalCrossing.ScopeBound => walked_at(if q is CrossingQ.Portable { 1 } else { 0 }, depth)
         NominalCrossing.Guard => {
             if m.keys[ki].args.len() != 1 { fail own_gap(dh, node, blood.Feature.Generics) }

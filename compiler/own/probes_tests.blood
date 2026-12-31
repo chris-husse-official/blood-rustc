@@ -78,9 +78,10 @@ priv enum ProbeSlots { Legacy, Closed }
 
 /// How the checker sees a probe body: `Anonymous`, without a home, or `Named`, bound under its
 /// own name in `std/own_probe.blood`. The fixture's standard library definitions are always named
-/// and carry that package's authority, so their own private fields stay readable.
+/// and carry that package's authority, so their own private fields stay readable. `RustLibrary` is
+/// `Anonymous` with every item outside `std` resolved as the source that the compiler renders for a Rust crate.
 @derive(Copy)
-priv enum ProbeHome { Anonymous, Named }
+pub enum ProbeHome { Anonymous, Named, RustLibrary }
 
 /// Compiles `src` (after `OWN_STD`) into checked `Cfg`s and returns the `ProbeBody` whose full
 /// name ends with `want`, with the verdict the front end or `check_body` gave it.
@@ -89,7 +90,12 @@ pub fn compile_probe(src: str, want: str) -> ProbeBody fails { std.Malformed, No
 }
 
 pub fn compile_probe_closed(src: str, want: str) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
-    compile_probe_slots(src, want, ProbeSlots.Closed, ProbeHome.Anonymous)?
+    compile_probe_closed_from(src, want, .Anonymous)?
+}
+
+/// `compile_probe_closed` for a body in `home`.
+pub fn compile_probe_closed_from(src: str, want: str, home: ProbeHome) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    compile_probe_slots(src, want, ProbeSlots.Closed, home)?
 }
 
 /// `compile_probe_closed` after `blood.cfg.expand_cfg`: a block literal spliced where it stands
@@ -108,6 +114,17 @@ priv fn compile_probe_closed_home(src: str, want: str) -> ProbeBody fails { std.
     compile_probe_slots(src, want, ProbeSlots.Closed, ProbeHome.Named)?
 }
 
+/// Item `i` of a probe's source as `home` has it resolved.
+priv fn probe_resolve(source: blood.Surface, i: u32, names: blood.Names, home: ProbeHome) -> blood.Draft fails { blood.Rejected, blood.Unsupported } {
+    if !(home is .RustLibrary) || blood.resolve.realm_name(source.items[i.to_u64()].ns) {
+        return blood.resolve.resolve_at(source, i, names, "std/own_probe.blood")?
+    }
+    let snap = blood.resolve.DotSnapshot { names: names.clone(), path: "own_probe.bview.json", trust: .Some(.RustImport) }
+    let draft = blood.resolve.resolve_unsealed(source, i, blood.resolve.doc_index(source), mut snap)?.draft
+    let def = blood.resolve.seal_def(draft.def, source.items[i.to_u64()].span)?
+    blood.Draft { def, ..draft }
+}
+
 priv fn compile_probe_slots(src: str, want: str, slots: ProbeSlots, home: ProbeHome) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
     let full = "${OWN_STD}\n${src}"
     let names = blood.Names { bindings: Map.new(), by_hash: Map.new(), prelude: blood.resolve.std_prelude() }
@@ -121,7 +138,7 @@ priv fn compile_probe_slots(src: str, want: str, slots: ProbeSlots, home: ProbeH
         for i in 0..source.items.len() {
             if round == 0 {
                 let _ = try {
-                    let d = blood.resolve.resolve_at(source, i.to_u32(), names, "std/own_probe.blood")?
+                    let d = probe_resolve(source, i.to_u32(), names, home)?
                     names.bind(probe_name_of(source, i), blood.resolve.group_plain_hash(d.def, blood.TextSpan { lo: 0, hi: 0 })?)
                     true
                 } catch { blood.Rejected { .. } => false, blood.Unsupported { .. } => false }
@@ -129,7 +146,7 @@ priv fn compile_probe_slots(src: str, want: str, slots: ProbeSlots, home: ProbeH
             }
             let name = probe_name_of(source, i)
             let draft = try {
-                blood.resolve.resolve_at(source, i.to_u32(), names, "std/own_probe.blood")?
+                probe_resolve(source, i.to_u32(), names, home)?
             } catch {
                 blood.Rejected { diags } => {
                     if name.ends_with(want) {
@@ -156,7 +173,7 @@ priv fn compile_probe_slots(src: str, want: str, slots: ProbeSlots, home: ProbeH
             let checked = try {
                 match home {
                     .Named => blood.check.check_draft_at(draft, env0, name, "std/own_probe.blood", std_authority)?
-                    .Anonymous => if blood.resolve.realm_name(if name != "" { name } else { source.items[i].ns }) {
+                    .Anonymous | .RustLibrary => if blood.resolve.realm_name(if name != "" { name } else { source.items[i].ns }) {
                         let std_env = blood.Sigs { names: row_names.clone(), ..env0.clone() }
                         blood.check.check_draft_at(draft, std_env, name, "std/own_probe.blood", std_authority)?
                     } else {

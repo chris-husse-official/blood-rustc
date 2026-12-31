@@ -57,6 +57,7 @@ priv fn stream_name(type: TypeUse) -> str {
         .Unit => "unit"
         .Scalar(name) => name.clone()
         .Char => "char"
+        .Ordering => "Ordering"
         .Text | .OwnedText => "str"
         .Named(name) => if name.contains("_") || name.byte(0) >= 97 { "${name.len()}$name" } else { name.clone() }
         .Option(some) => "Option_${stream_name(some.view())}"
@@ -86,7 +87,7 @@ priv fn unstreamed(type: TypeUse) -> TypeUse { match type { .Stream(of) => of.vi
 /// Whether the values of a type are copied by `=`: they own nothing.
 priv fn is_copied(krate: Crate, type: TypeUse) -> bool {
     match type {
-        .Unit | .Scalar(_) | .Char => true
+        .Unit | .Scalar(_) | .Char | .Ordering => true
         .Option(some) => is_copied(krate, some.view())
         .Outcome { ok, error } => is_copied(krate, ok.view()) && is_copied(krate, error.view())
         .Tuple(parts) => parts.all({ part => is_copied(krate, part) })
@@ -170,6 +171,7 @@ priv fn Streaming.reading(mut s: Streaming, type: TypeUse) -> str {
         .Scalar(name) => scalar_of_word(name, "from.word()")
         // Traps if it is no character.
         .Char => "std.text.Char(from.word().to_u32())"
+        .Ordering => "match from.word() { 0 => .Less, 1 => .Equal, _ => .Greater }"
         .OwnedText => "from.text()"
         .Option(some) => "if from.word() == 0 { .None } else { .Some(${s.reading(some.view())}) }"
         .Outcome { ok, error } => "if from.word() == 0 { .Ok(${s.reading(ok.view())}) } else { .Err(${s.reading(error.view())}) }"
@@ -273,8 +275,9 @@ priv fn lend_block(names: StreamNames, element: str) -> str { "${names.lend_word
 priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines: Vec<str>) {
     match type {
         .Unit => ()
-        .Scalar(name) => lines.push("$to.words.push(${word_of_scalar(name, value)})")
+        .Scalar(name) => lines.push("$to.words.push(${scalar_word(name, value)})")
         .Char => lines.push("$to.words.push($value.to_u64())")
+        .Ordering => lines.push("$to.words.push(match $value { .Less => 0, .Equal => 1, .Greater => 2 })")
         .OwnedText => lines.push("$to.text($value)")
         .Boxed(of) => {
             lines.push("$to.deeper()")
@@ -409,7 +412,7 @@ priv fn put_streams(krate: Crate, mut s: Streaming, mut source: str, mut ops: Ve
         source.push(lend_source(LendName { type: "[u64]", name: names.lend_words.clone() }))
         source.push(lend_source(LendName { type: "view str", name: names.lend_texts.clone() }))
         for element in s.lent.items_view() { source.push(lend_source(LendName { type: "[$element]", name: lend_block(names, element) })) }
-        ops.push("priv fn ${names.release}(@ptr parts: [u64]) -> u8 = \"${names.symbol}\"")
+        ops.push(wrapper_op(krate, names.release, ["@ptr parts: [u64]"], names.symbol))
     }
     if writes { source.push(sent_source(names)) }
 }
@@ -437,8 +440,8 @@ priv fn ${names.received}.open(out: [u64]) -> ${names.received} from { out } {
 /// Gives back buffers that Rust doesn't keep for its next result.
 priv fn ${names.received}.close(out: [u64]) needs { $SERVICE } {
     if out[4] != 0 || out[5] != 0 {
-        let status = $SERVICE.${names.release}(out)
-        assert status == 0
+        let reply = $SERVICE.${names.release}(out)
+        assert reply.status == 0
     }
 }
 

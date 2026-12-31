@@ -15,10 +15,7 @@ priv const TEXT_BYTE_VIEW: str = """
 {"owner": null, "name": "text_byte", "symbol": "__blood_geom__text_byte", "params": [{"name": "text", "type": {"kind": "str"}}, {"name": "at", "type": {"kind": "u64"}}], "result": {"kind": "u64"}, "error": null, "borrows": null},
 """
 priv const TEXT_BYTE_C: str = """
-WRAPPER(text_byte)(uint64_t *out, const uint8_t *text, uint64_t len, uint64_t at) {
-    out[0] = at < len ? text[at] : 256;
-    return OK;
-}
+WRAPPER(text_byte)(const uint8_t *text, uint64_t len, uint64_t at) { return ok(at < len ? text[at] : 256); }
 """
 
 /// The fixture's checkout, whose package `geomapp` holds `app` and finds a standard library.
@@ -202,10 +199,53 @@ test "stale_view_refused_by_check" {
         assert c.check()?.contains("describes a library built for aarch64-apple-darwin")
         blood.drive.b2b_put(repo, view, text.replace("__blood_geom__midpoint", "system"))
         assert c.check()?.contains("the symbol `system` is not one of `geom`")
-        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 1", "\"schema_version\": 2"))
-        assert c.check()?.contains("schema_version 2")
+        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 2", "\"schema_version\": 1"))
+        assert c.check()?.contains("schema_version 1")
         std.sys.Fs.remove("$repo/$view")?
         assert c.check()?.contains("$view: is missing: rerun `cargo blood build`")
+    }
+}
+
+/// The crate that a build of `repo` for WASI imports, or why there is none.
+priv fn wasi_crate(repo: str) -> str needs { std.os.Libc } fails { blood.drive.ManifestRefusal, blood.drive_core.PkgCacheMiss } {
+    let disk = blood.drive_core.system_disk()
+    try {
+        let program = blood.drive_core.pkg_discover_with_overlays(mut disk, repo, .Checkout, [], .None)?
+        blood.drive_core.pkg_rust_for_target(mut disk, repo, mut program, "wasm32-wasip1")
+        let target = blood.drive_core.Target.parse("wasm32-wasip1")?
+        blood.drive_core.pkg_rust_view(mut disk, repo, program, "rust-wasi/view.bview.json", target)?.r#crate.clone()
+    } catch {
+        blood.drive_core.WorkspaceFault.Malformed { path, at } => "$path: $at"
+        blood.drive_core.WorkspaceFault.Missing { path } => "$path: missing"
+        blood.drive_core.WorkspaceFault.Unreadable { path } => "$path: unreadable"
+        blood.drive_core.TargetInvalid.Unrecognized { text } => text
+        _ => ?
+    }
+}
+
+test "the crate of a target is its own directory's" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let repo = c.on_disk.repo.clone()
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\", targets: [RustTarget { target: \"wasm32-wasi\", dir: \"rust-wasi\" }] } } }\n")
+        // Nobody has built that one, and a command for the host does not need it.
+        assert c.check()? == "ok: check\n"
+        let host = std.sys.Fs.read_text("$repo/rust-out/view.bview.json")?
+        let wasi = host.replace("x86_64-unknown-linux-gnu", "wasm32-wasip1")
+        assert wasi_crate(repo)?.contains("rust-wasi/view.bview.json: is missing")
+        blood.drive.b2b_put(repo, "rust-wasi/view.bview.json", wasi)
+        assert wasi_crate(repo)? == "geom"
+        blood.drive.b2b_put(repo, "rust-wasi/view.bview.json", wasi.replace("\"crate\": \"geom\"", "\"crate\": \"other\""))
+        assert wasi_crate(repo)?.contains("build the same crate for every target")
+        // With the library for wasm alone, the crate still has its name.
+        blood.drive.b2b_put(repo, "rust-wasi/view.bview.json", wasi)
+        std.sys.Fs.remove("$repo/rust-out/view.bview.json")?
+        assert wasi_crate(repo)? == "geom"
+        assert c.check()?.contains("rust-out/view.bview.json: is missing: rerun `cargo blood build`")
     }
 }
 
@@ -222,22 +262,25 @@ test "unsafe_uses_refused" {
         let c = import_checkout(SMALL_APP)?
         defer { std.os.remove_all(c.on_disk.dir) ?? () }
         assert c.check_with(using("p.push(geom.Point { x: 1.0, y: 2.0 }); q.touch()"))? == "ok: check\n"
+        // A worker may call Rust; what it may take there, the types say.
+        assert c.check_with("namespace geomapp\npub fn extra(xs: [f64]) needs { geom.Rust, std.tasks.Tasks } { let _ = std.tasks.par_map(xs, { x => geom.midpoint(geom.Point { x, y: x }, geom.Point { x, y: x }).x }) }\n")? == "ok: check\n"
         for (name, use_of, code) in [
             ("clone_refused", "let c = q.clone(); c.release()", "not_copyable"),
             ("raw_op_refused", "let _ = geom.Rust.Polygon__drop([])", "privacy_violation"),
             ("storage_read_refused", "let _ = q.cell", "sealed_field_read"),
-            ("worker_call_refused", "let _ = std.tasks.par_map([1.0], { x => geom.midpoint(geom.Point { x, y: x }, geom.Point { x, y: x }) })", "service_wiring"),
             ("aliased_mut_refused", "both(mut p, p)", "aliased_call_arguments"),
         ] {
             let said = c.check_with("${using(use_of)}priv fn both(mut a: geom.Polygon, b: geom.Polygon) needs { geom.Rust } { a.push(geom.Point { x: 0.0, y: 0.0 }); b.touch() }\n")?
             std.r#test.assert_msg(said.contains("rejected $code"), "$name: $said")
         }
+        let shared = c.check_with("namespace geomapp\npub fn extra(q: geom.Polygon) needs { geom.Rust, std.tasks.Tasks } { std.tasks.par_for([1.0f64], { _ => q.touch() }) }\n")?
+        std.r#test.assert_msg(shared.contains("rejected worker_violation"), "pinned_in_a_worker_refused: $shared")
     }
 }
 
-/// A function that lends an object, which the crate `geom` does not have.
+/// A function that lends an object to change, which the crate `geom` does not have.
 priv const COUNTER_VIEW: str = """
-{"owner": "Polygon", "name": "counter", "symbol": "__blood_geom__Polygon__counter", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "DropCounter"}}, "error": null, "borrows": 0},
+{"owner": "Polygon", "name": "counter", "symbol": "__blood_geom__Polygon__counter", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "slice", "mut": true, "of": {"kind": "u64"}}, "error": null, "borrows": [[{"param": 0}]]},
 """
 
 test "diagnostic_names_view" {
@@ -249,7 +292,7 @@ test "diagnostic_names_view" {
         defer { std.os.remove_all(c.on_disk.dir) ?? () }
         // What the crate has and Blood does not says why, whichever side left it out.
         let borrowed = c.check_with(using("let _ = p.counter()"))?
-        std.r#test.assert_msg(borrowed.contains("`geom::Polygon::counter` is not imported: returns a reference to a `DropCounter`") && borrowed.contains("src/extra.blood:2:"), borrowed)
+        std.r#test.assert_msg(borrowed.contains("`geom::Polygon::counter` is not imported: returns a `&mut`") && borrowed.contains("src/extra.blood:2:"), borrowed)
         let marked = c.check_with(using("let _ = p.debug_dump()"))?
         std.r#test.assert_msg(marked.contains("`geom::Polygon::debug_dump` is not imported: marked `blood::skip`"), marked)
         let mistyped = c.check_with(using("let _ = p.lenn()"))?
@@ -321,6 +364,34 @@ test "check_refuses_a_grant_to_a_rust_dependency" {
         }
         // The package that links the library is built as before.
         assert c.check()? == "ok: check\n"
+    }
+}
+
+/// What a build of a package reaches decides, over any number of packages, and what its tests reach for a check,
+/// which covers them.
+test "check_refuses_a_grant_that_reaches_a_rust_dependency" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SEVEN_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let repo = c.on_disk.repo.clone()
+        blood.drive.b2b_put(repo, "workspace.blood", "Workspace { members: [${c.members}, \"mid\", \"app\", \"tool\", \"plain\"] }\n")
+        blood.drive.b2b_put(repo, "mid/package.blood", "Package { name: \"mid\", deps: [Dep { name: \"geomapp\", allow_ffi: true }] }\n")
+        blood.drive.b2b_put(repo, "mid/mid.blood", "namespace mid\npub fn eight() -> u64 { geomapp.seven() + 1 }\n")
+        blood.drive.b2b_put(repo, "app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"mid\", allow_ffi: true }] }\n")
+        blood.drive.b2b_put(repo, "app/main.blood", "namespace app\npub fn main() -> u64 { mid.eight() }\n")
+        blood.drive.b2b_put(repo, "tool/package.blood", "Package { name: \"tool\", test_deps: [Dep { name: \"geomapp\", allow_ffi: true }] }\n")
+        blood.drive.b2b_put(repo, "tool/main.blood", "namespace tool\npub fn main() -> u64 { 9 }\ntest \"seven\" { assert geomapp.seven() == 7 }\n")
+        blood.drive.b2b_put(repo, "plain/package.blood", "Package { name: \"plain\", deps: [Dep { name: \"mid\" }] }\n")
+        blood.drive.b2b_put(repo, "plain/main.blood", "namespace plain\npub fn main() -> u64 { mid.eight() }\n")
+        for user in ["app", "tool"] {
+            let said = c.check_of(["$user/"])?
+            std.r#test.assert_msg(said.contains("$user/package.blood: 'geomapp' is a dependency here, and $ONLY_THE_BUILT"), said)
+        }
+        let said = c.check_of(["src/", "plain/"])?
+        std.r#test.assert_msg(said == "ok: check\n", said)
     }
 }
 

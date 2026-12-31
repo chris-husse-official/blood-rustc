@@ -1,0 +1,72 @@
+/// `for` over an iterator of a Rust library, a type with `next` that the compiler rendered for it. `std.Iter` can't say
+/// what such an iterator does: its items borrow, its `next` needs the library's service, and most have to be released.
+/// So the loop calls the type's own `next` for each item, and its `release` on every way out.
+namespace blood.check
+
+/// What the loop does about the iterator beyond asking it. `cleanup` is the depth of the defer that releases it.
+@derive(Copy)
+pub struct ForRust { cleanup: Option<u64> }
+
+/// Whether `t` is such an iterator. Its `next` is among the dot candidates, because the closure of a definition with a
+/// `for` asks for it.
+pub fn for_is_rust(env: Env, s: State, t: blood.TyId) -> bool {
+    let .Named { slot, .. } = s.b.g.types.nodes[blood.Ordinal.index(t)] else { return false }
+    let .Some(row) = blood.row_at(env.sigs, slot) else { return false }
+    let r = row.to_u64()
+    if r >= env.row_trusts.len() || !(env.row_trusts[r] is .RustImport) { return false }
+    let type_hash = env.sigs.defs[r]
+    env.open.dots.any({ d => d.member == "next" && d.owner is .Nominal { hash } && hash.eq(type_hash) })
+}
+
+/// Starts the walk of the iterator `n`. The loop has to own one that is released, so it takes a place that this
+/// function owns, and refuses one that is only borrowed.
+pub fn for_rust(env: Env, mut s: State, r: Request, n: u32, source: blood.TyId, access: std.meta.Convention, seq: std.meta.Expr) -> ForWalk fails { blood.Rejected, blood.Unsupported } {
+    let at = site(seq)
+    let linear = ref_linear(env, mut s, source, at)?
+    if linear && !(access is .Move) && !flow_dead(s, n) && pat_linear_input(env, mut s, r, seq, n)? is .View {
+        fail reject(at, .LinearCopy, [.Word("a `for` releases the iterator when it ends, and this one is only borrowed: ask it with `while it.next() is .Some(x)`")])
+    }
+    let cursor = for_save(env, mut s, n, source)?
+    let cleanup: Option<u64> = if linear { .Some(for_rust_push_release(env, mut s, r, cursor, source, seq)?) } else { .None }
+    ForWalk { item: .None, step: .Iter { cursor, rust: .Some(ForRust { cleanup }) } }
+}
+
+/// One turn's `next`.
+pub fn for_rust_next(env: Env, mut s: State, r: Request, cursor: u32) -> IterStep fails { blood.Rejected, blood.Unsupported } {
+    let at = site(r.expr)
+    let source = known_local_ty(mut s, cursor, at)?
+    let call = for_rust_call(env, mut s, r, cursor, source, "next", .Mut, r.expr)?
+    let option = known_ty(mut s, call, at)?
+    if !failure_is_std_enum(env, s, option, blood.STD_OPTION_ORIGIN, at)? {
+        fail reject(at, .TypeMismatch, [.Word("a `for` needs a `next` that gives an `Option`"), scalar_arg(s.b.g.types, option)])
+    }
+    let parts = failure_parts(env, mut s, option, blood.STD_OPTION_ORIGIN, at)?
+    if parts.len() != 2 || parts[1].len() != 1 { fail missing(at, .Malformed) }
+    IterStep { call, item: parts[1][0] }
+}
+
+/// Installs the release, which runs on every exit, and returns its depth.
+priv fn for_rust_push_release(env: Env, mut s: State, r: Request, cursor: u32, source: blood.TyId, origin: std.meta.Expr) -> u64 fails { blood.Rejected, blood.Unsupported } {
+    let depth = s.b.unwinds.len()
+    let scope = s.b.begin_defer()
+    let call = for_rust_call(env, mut s, r, cursor, source, "release", .Move, origin) catch {
+        err => { s.b.abort_defer(move scope); fail err }
+    }
+    let _ = v_value(env, mut s, call)?
+    let _ = s.b.end_cleanup(move scope, .Always, false)?
+    depth
+}
+
+/// Calls the iterator's method `member` on the saved iterator, as a written `cursor.member()` would.
+priv fn for_rust_call(env: Env, mut s: State, r: Request, cursor: u32, source: blood.TyId, member: str, access: blood.Binder, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    let at = site(origin)
+    let place = v_new(mut s, .Place { local: cursor, path: [] }, source, origin)
+    let value = v_new(mut s, .Use { place, access: if access is .Move { .Move } else { .View }, copy: false }, source, origin)
+    let .Known { head } = dot_head(mut s.elab.inf, s.b.g.types, env.sigs, source) else { fail missing(at, .Malformed) }
+    let t = resolve_dot(env, mut s, .Method { receiver: value }, member, env.open.dots, source, .Some(source), head, .Synth, at, .Some(1))?
+    // The loop has no place for the name of what it calls, so the sealed definition only gets the slot.
+    seal_patch(mut s, .ForCall { expr: r.expr.id.to_u32(), callee: t.callee })
+    let inner = child(r, origin, .None)
+    let inf = fn_call_start(env, mut s, inner, t, [], .None)?
+    fn_call_finish(env, mut s, inner, t, inf, [CArg { value, access }])?
+}

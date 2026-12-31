@@ -510,7 +510,8 @@ pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.S
         },
         Option.None => Option.None,
     }
-    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, sealed, default_layer: resolved_default, defaults, attrs }
+    let wraps_rust = c.trust is .Some(.RustImport) && ops.any(|op| op.symbol is .Some)
+    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, sealed, wraps_rust, default_layer: resolved_default, defaults, attrs }
 }
 
 /// Bind the signatures first. A helper referenced by the first body cannot

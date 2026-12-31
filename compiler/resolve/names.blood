@@ -193,19 +193,27 @@ fn std_rt_refused(c: Ctx, first: str, second: str) -> bool {
 @inline
 priv fn std_rt_refused_realm(ns: str, bind_ns: str, path: str, trust: Option<blood.PackageTrust>, first: str, second: str) -> bool {
     is_std_rt_path(first, second) && !in_std_realm_trusted(ns, bind_ns, path, trust)
+        && !(trust is .Some(.RustImport) && is_std_child(first, second, "rust"))
 }
 
-/// Whether `first` (or `first.second` when `first == "std"`) names `std.rt` or `std.rt.*`.
+/// Whether the path names one of the namespaces that `std` keeps from applications: `std.rt`, or `std.rust`,
+/// which only the source that the compiler renders for a Rust library may name as well.
 @inline
 priv fn is_std_rt_path(first: str, second: str) -> bool {
+    is_std_child(first, second, "rt") || is_std_child(first, second, "rust")
+}
+
+/// Whether `first` (or `first.second` when `first == "std"`) names `std.<child>` or something in it.
+@inline
+priv fn is_std_child(first: str, second: str, child: str) -> bool {
     let root = "std"
     if first.len() < root.len() || first.byte(0) != 's' || !is_ns_or_child(first, root) {
         return false
     }
     if first.len() == root.len() {
-        is_ns_or_child(second, "rt")
+        is_ns_or_child(second, child)
     } else {
-        is_ns_or_child(first[root.len() + 1..first.len()], "rt")
+        is_ns_or_child(first[root.len() + 1..first.len()], child)
     }
 }
 

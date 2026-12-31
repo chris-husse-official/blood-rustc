@@ -300,7 +300,7 @@ priv fn qv2_project_frozen_ordinary(
     }
     if !(program_ord.purpose is .Ordinary) { return .Err(qv2_frozen_drift(fmt)) }
     if qv2_same_program_surface(program, program_ord) { return .Ok(.None) }
-    program_ord.target = program.target.clone()
+    blood.drive_core.pkg_rust_for_target(mut disk, root, mut program_ord, program.target)
     let capture_ord = query_v2_capture_profiled(mut disk, root, program_ord, mut ord_stats, false, mut prof)
     if capture_ord.faults.len() > 0 {
         blood.drive_core.advance_span(mut prof, mut phase, .Render)
@@ -990,7 +990,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     }
     let manifest_hash = discovered.manifest
     let program = move discovered.program
-    program.target = triple.clone()
+    blood.drive_core.pkg_rust_for_target(mut disk, root, mut program, triple)
     let local_std_cand = take_local_std_candidate(mut lib)
     if initial_selection && !script_default_ns {
         if std.mem.replace<Option<QueryStd>>(mut local_std_cand, .None) is .Some(cand) {

@@ -1,0 +1,87 @@
+/// What the import lets other threads do with a type: exactly what rustc says of it.
+namespace blood.rustimport
+
+/// A view with one object, and one `Copy` type that is opaque, whose `send` and `sync` are written as in `says`.
+priv fn crossing_view(says: str) -> str {
+    let types = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Rope__drop\"$says}, {\"name\": \"Cut\", \"kind\": \"inline\", \"size\": 16, \"lifetimes\": 1$says}"
+    let functions: Vec<str> = [
+        demo_fn("", "rope", "", demo_returns(demo_named("Rope")))
+        demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), "\"result\": ${demo_named("Cut")}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
+        demo_fn("", "eat", demo_param("rope", demo_named("Rope")), demo_returns(U64))
+    ]
+    demo_view(types, std.text.join(functions, ", "))
+}
+
+priv fn has_all(source: str, parts: [str]) needs { std.test.Asserts } {
+    for part in parts { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+test "a type that is `Send` and `Sync` can be shared, and still has to be released once" {
+    let source = render(crossing_view(", \"send\": true, \"sync\": true"))?.source
+    has_all(source, [
+        "pub struct Rope {\n    priv cell: std.Box<RopeRaw>\n    priv pin: std.Linear\n}"
+        "    let Rope { cell, pin: pin } = move this\n    std.Linear.consume(move pin)\n    let reply"
+        "    Rope { cell: move slot, pin: std.Linear.new() }\n"
+        "    let Rope { cell: rope_cell, pin: rope_pin } = move rope\n    std.Linear.consume(move rope_pin)\n"
+        "pub struct Cut {\n    priv raw: CutRaw\n    priv lender_0: view str\n}"
+        "    Cut { raw: slot, lender_0: lend_str(this, 0, 0) }\n"
+        "pub shareable extern service Rust {"
+    ])
+    assert !source.contains("std.Pinned") && !source.contains("std.Unshared")
+}
+
+test "a type that is only `Send` moves to a thread, and a `Copy` one stays" {
+    let source = render(crossing_view(", \"send\": true, \"sync\": false"))?.source
+    has_all(source, [
+        "pub linear struct Rope {\n    priv cell: std.Box<RopeRaw>\n    priv pin: std.Unshared\n}"
+        "    let Rope { cell, pin: _ } = move this\n"
+        "    Rope { cell: move slot, pin: std.Unshared {} }\n"
+        "pub struct Cut {\n    priv raw: CutRaw\n    priv pin: std.Pinned\n"
+    ])
+}
+
+test "every other type stays on its thread" {
+    for says in [", \"send\": false, \"sync\": false", ", \"send\": false, \"sync\": true", ""] {
+        let source = render(crossing_view(says))?.source
+        has_all(source, ["pub linear struct Rope {\n    priv cell: std.Box<RopeRaw>\n    priv pin: std.Pinned\n}", "priv raw: CutRaw\n    priv pin: std.Pinned\n"])
+        assert !source.contains("std.Linear") && !source.contains("std.Unshared")
+    }
+}
+
+/// What Rust lends of an object, and what `says` lets other threads do with it.
+priv fn lending_view(says: str) -> str {
+    let functions: Vec<str> = [
+        demo_fn("Rope", "part", demo_param("self", demo_ref("Rope", false)), demo_lent(demo_ref("Rope", false), ["0"]))
+        demo_lent_fn("half", "__blood_demo__0lent__Rope__half", demo_lent(demo_ref("Rope", true), ["0"]))
+    ]
+    let types = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Rope__drop\"$says}"
+    demo_view(types, std.text.join(functions, ", "))
+}
+
+/// The type of a `&mut` borrow, declared `linear` or with a mark that is.
+priv fn rope_mut(linear: str, pin: str) -> str {
+    "pub ${linear}struct RopeMut {\n    /// Where it is.\n    priv slot: [u64; 1]\n    priv pin: std.$pin\n    priv lender_0: view str\n}\n"
+}
+
+test "a borrow goes where Rust lets a `&T` and a `&mut T` go" {
+    let shared = "pub struct RopeRef {\n    priv cell: [RopeRaw]\n    priv lender_0: view str\n}\n"
+    let pinned = "pub struct RopeRef {\n    priv cell: [RopeRaw]\n    priv pin: std.Pinned\n    priv lender_0: view str\n}\n"
+    has_all(render(lending_view(", \"send\": true, \"sync\": true"))?.source, [
+        shared.clone(), rope_mut("", "Linear")
+        "    RopeRef { cell: lend_RopeRaw(lender_0, address, 1), lender_0 }\n"
+        "    RopeMut { slot: [address], pin: std.Linear.new(), lender_0 }\n"
+        "    let RopeMut { slot: _, pin: pin, lender_0: _ } = move this\n    std.Linear.consume(move pin)\n}\n"
+    ])
+    // Several threads may read what no other thread may own, as a guard of a lock.
+    has_all(render(lending_view(", \"send\": false, \"sync\": true"))?.source, [shared, rope_mut("linear ", "Pinned")])
+    has_all(render(lending_view(", \"send\": true, \"sync\": false"))?.source, [pinned.clone(), rope_mut("linear ", "Unshared")])
+    has_all(render(lending_view(""))?.source, [pinned, rope_mut("linear ", "Pinned")])
+}
+
+test "an object in an `Option` ends its mark as well" {
+    let shared = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Rope__drop\", \"send\": true, \"sync\": true}"
+    has_all(render(demo_view(shared, demo_takes("owned", demo_named("Rope"))))?.source, [
+        "    .Some(some) => { let Rope { cell, pin: pin } = move some; std.Linear.consume(move pin); cell }\n"
+        "    .None => std.rust.slot<RopeRaw>()\n"
+    ])
+}

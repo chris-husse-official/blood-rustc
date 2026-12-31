@@ -82,17 +82,17 @@ priv fn dc_settle(root: str) -> bool needs { std.os.Libc } {
     dc_wait_one(root.clone()) && dc_wait_one("$root/.settle")
 }
 
-priv fn dc_probe(root: str, saved: Vec<u8>) -> Option<DiscoveryProbe> needs { std.os.Libc } {
+priv fn dc_probe(root: str, saved: Vec<u8>, mode: DiscoveryPurpose = .Checkout) -> Option<DiscoveryProbe> needs { std.os.Libc } {
     let d = system_disk()
-    probe_discovery_at(mut d, root.clone(), saved.view_of(), probe_cutoff(), .Checkout, .None, .Linux)
+    probe_discovery_at(mut d, root.clone(), saved.view_of(), probe_cutoff(), mode, .None, .Linux)
 }
 
 /// One probe that must have produced an answer; a refusal fails the test.
-priv fn dc_expect(root: str, saved: Vec<u8>) -> DiscoveryProbe needs { std.os.Libc, std.test.Asserts } {
+priv fn dc_expect(root: str, saved: Vec<u8>, mode: DiscoveryPurpose = .Checkout) -> DiscoveryProbe needs { std.os.Libc, std.test.Asserts } {
     let no_files: Vec<ManifestFile> = []
     let no_pkgs: Vec<blood.PkgMeta> = []
     let empty = PkgProgram { root: Option<PackageManifest>.None, files: no_files, pkgs: no_pkgs }
-    let Option.Some(probe) = dc_probe(root.clone(), saved.clone()) else {
+    let Option.Some(probe) = dc_probe(root.clone(), saved.clone(), mode) else {
         assert false
         return DiscoveryProbe { program: empty.clone(), manifest: blood.zero_hash(), replacement: Option.None }
     }
@@ -108,8 +108,8 @@ priv fn dc_kept(probe: DiscoveryProbe) -> Vec<u8> {
 }
 
 /// One probe that must be a validated hit: it kept the bytes it was handed.
-priv fn dc_expect_hit(root: str, saved: Vec<u8>) -> DiscoveryProbe needs { std.os.Libc, std.test.Asserts } {
-    let probe = dc_expect(root.clone(), saved.clone())
+priv fn dc_expect_hit(root: str, saved: Vec<u8>, mode: DiscoveryPurpose = .Checkout) -> DiscoveryProbe needs { std.os.Libc, std.test.Asserts } {
+    let probe = dc_expect(root.clone(), saved.clone(), mode)
     assert probe.replacement is Option.None
     probe
 }
@@ -464,7 +464,7 @@ test "discovery cache: a manifest edit invalidates the evidence and moves the id
 
 /// A view of the crate `name` with nothing in it. A checkout with one is discovered, never linked.
 priv fn dc_rust_view(name: str) -> str {
-    "{\"schema_version\": 1, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
+    "{\"schema_version\": 2, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
 }
 
 /// The view of a Rust library is an input of its package: one that appears, changes or goes is a
@@ -497,6 +497,41 @@ test "discovery cache: a rust view edit invalidates the evidence and moves the i
         }
         std.os.remove_all(view)?
         assert dc_probe(root, kept) is .None
+    }
+}
+
+/// Which packages no build accepts is found from the manifests, which a hit does not read again.
+test "discovery cache: a package whose grants reach a rust library stays refused from the evidence" {
+    provide { std.os.Libc } {
+        let root = dc_checkout("dc-rust-reach")?
+        defer { std.os.remove_all(root) ?? () }
+        dc_put("$root/app/package.blood", "Package { name: \"app\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")?
+        std.os.mkdir_all("$root/app/rust-out")?
+        dc_put("$root/app/rust-out/view.bview.json", dc_rust_view("geom"))?
+        for (name, dep) in [
+            ("direct", "deps: [Dep { name: \"app\", allow_ffi: true }]")
+            ("far", "deps: [Dep { name: \"direct\", allow_ffi: true }]")
+            ("no_grant", "deps: [Dep { name: \"direct\" }]")
+            ("tested", "test_deps: [Dep { name: \"app\", allow_ffi: true }]")
+            ("uses_tested", "deps: [Dep { name: \"tested\", allow_ffi: true }]")
+        ] {
+            std.os.mkdir_all("$root/libs/$name")?
+            dc_put("$root/libs/$name/package.blood", "Package { name: \"$name\", $dep }\n")?
+            dc_put("$root/libs/$name/$name.blood", "namespace $name; fn n() -> u64 { 1 }\n")?
+        }
+        dc_stamp(root)?
+        assert dc_settle(root)
+        let cold = dc_expect(root, [], .CheckoutWithTests)
+        let hit = dc_expect_hit(root, dc_kept(cold), .CheckoutWithTests)
+        for program in [cold.program, hit.program] {
+            let refused = pkg_rust_dependents(program)
+            assert [user.name.clone() for (user, _) in refused] == ["direct", "far", "tested", "uses_tested"]
+            assert refused[1].1.starts_with("libs/far/package.blood: 'app' is a dependency here")
+        }
+        // A build leaves the tests out, and what only they reach.
+        let disk = system_disk()
+        let build = pkg_discover_for(mut disk, root, .Ordinary)?
+        assert [user.name.clone() for (user, _) in pkg_rust_dependents(build)] == ["direct", "far"]
     }
 }
 
@@ -622,6 +657,7 @@ test "discovery cache: malformed evidence is a miss and is replaced" {
         let known = decoded.pkgs[0].id
         assert dc_ext_rejects(ProbeEvidence { dependencies: [(unknown, known)], ..decoded.clone() })
         assert dc_ext_rejects(ProbeEvidence { dependencies: [(known, unknown)], ..decoded.clone() })
+        assert dc_ext_rejects(ProbeEvidence { rust_dependents: [(unknown, known)], ..decoded.clone() })
         // 19 predates the `Package.name` rule; 20/21/22 predate source `workspace.blood` discovery (v23).
         assert dc_ext_rejects(ProbeEvidence { version: 19, ..decoded.clone() })
         assert dc_ext_rejects(ProbeEvidence { version: 20, ..decoded.clone() })
@@ -650,6 +686,8 @@ test "discovery cache: malformed evidence is a miss and is replaced" {
         let link_mark_list: Vec<ProbeMark> = [ProbeMark { path: "aa_a/workspace.blood", st: .Some(link_st) }]
         for m in decoded.marks { link_mark_list.push(m.clone()) }
         assert dc_ext_rejects(ProbeEvidence { marks: link_mark_list, nested_manifests: ["aa_a/workspace.blood"], ..decoded.clone() })
+        // 35 predates cached `PkgProgram.rust_dependents`.
+        assert dc_ext_rejects(ProbeEvidence { version: 35, ..decoded.clone() })
         // 31 predates cached `PkgProgram.unloaded`.
         assert PROBE_VERSION >= 33u8
         assert dc_ext_rejects(ProbeEvidence { version: 31, ..decoded.clone() })
