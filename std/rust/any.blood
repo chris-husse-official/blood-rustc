@@ -11,6 +11,7 @@ priv const MOST_WORDS: u64 = 8
 @interior_mut
 priv struct Code { priv code: u64, priv captured: u64 }
 
+@derive(Copy)
 @repr(C)
 priv struct Asked { priv function: fn(u64, u64, u64) -> u64 }
 
@@ -157,3 +158,9 @@ pub fn cmp_values<T: std.Ord>(a: u64, b: u64) -> u64 {
 
 @inline
 pub fn hash_value<T: std.Hash>(a: u64) -> u64 { std.Hash.hash<T>(lent<T, str>("", a)) }
+
+/// Rust asks for nothing that the type parameter does not say.
+pub fn not_asked() -> u64 {
+    assert false
+    0
+}

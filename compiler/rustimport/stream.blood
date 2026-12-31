@@ -62,7 +62,7 @@ priv fn stream_name(type: TypeUse) -> str {
         .Char => "char"
         .Ordering => "Ordering"
         .Text | .OwnedText => "str"
-        .Named(name) => if name.contains("_") || name.byte(0) >= 97 { "${name.len()}$name" } else { name.clone() }
+        .Named { name, .. } => if name.contains("_") || name.byte(0) >= 97 { "${name.len()}$name" } else { name.clone() }
         .Option(some) => "Option_${stream_name(some.view())}"
         .List { of, flat } => "${if flat { "Block" } else { "Vec" }}_${stream_name(of.view())}"
         .Boxed(of) => "Box_${stream_name(of.view())}"
@@ -73,7 +73,7 @@ priv fn stream_name(type: TypeUse) -> str {
         .Set { of, sorted } => "${if sorted { "BTreeSet" } else { "Set" }}_${stream_name(of.view())}"
         .OwnedList { element } => "Block_$element"
         .Stream(of) => stream_name(of.view())
-        .Slice { .. } | .Ref { .. } => ""
+        .Slice { .. } | .Ref { .. } | .Element(_) => ""
     }
 }
 
@@ -96,7 +96,7 @@ priv fn is_copied(krate: Crate, type: TypeUse) -> bool {
         .Tuple(parts) => parts.all({ part => is_copied(krate, part) })
         .Array { of, .. } => is_copied(krate, of.view())
         // Ends: a type that holds itself does so in a list, a box or a map.
-        .Named(name) => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).all({ f => is_copied(krate, f.type) })
+        .Named { name, .. } => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).all({ f => is_copied(krate, f.type) })
         _ => false
     }
 }
@@ -120,7 +120,7 @@ priv fn is_deep(krate: Crate, type: TypeUse) -> bool {
 
 /// The line with which the method for a type that holds itself begins, if `type` is one.
 priv fn stack_check(krate: Crate, type: TypeUse, stream: str) -> Vec<str> {
-    if type is .Named(name) && krate.index.lookup(name) is .Some(i) && krate.types[i].def.is_recursive
+    if type is .Named { name, .. } && krate.index.lookup(name) is .Some(i) && krate.types[i].def.is_recursive
         && krate.streams is .Some(names) && names.stack is .Some(stack) {
         return ["assert std.rust.stack_left($stream.stack) >= ${stack.margin}"]
     }
@@ -130,7 +130,7 @@ priv fn stack_check(krate: Crate, type: TypeUse, stream: str) -> Vec<str> {
 /// Every named type in `type`, outside of other named types.
 priv fn put_named(type: TypeUse, mut names: Set<str>) {
     match type {
-        .Named(name) => {
+        .Named { name, .. } => {
             let _ = names.insert(name.clone())
         }
         .Option(some) => put_named(some.view(), mut names)
@@ -262,7 +262,7 @@ priv fn Streaming.reader(mut s: Streaming, krate: Crate, names: StreamNames, typ
             "assert set.len() == len"
             "set"
         ]
-        .Named(name) => {
+        .Named { name, .. } => {
             let .Some(i) = krate.index.lookup(name) else { return [] }
             let made = blood.print.escape_ident(name)
             match krate.types[i].def.kind {
@@ -363,7 +363,7 @@ priv fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<s
             s.writing_in(of.view(), "one", mut lines, "    ")
             lines.push(if sorted { "})" } else { "}" })
         }
-        .Named(name) => if krate.index.lookup(name) is .Some(i) {
+        .Named { name, .. } => if krate.index.lookup(name) is .Some(i) {
             match krate.types[i].def.kind {
                 .Struct { fields } => for f in fields { writing(mut s, f.type, "value.${field_name(f)}", "to", mut lines) }
                 .Enum { variants } => {
