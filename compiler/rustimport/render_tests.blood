@@ -336,7 +336,7 @@ test "renders_references_to_objects" {
     assert r.source.contains("""
 @derive(std.Copy)
 pub struct RopeRef {
-    priv cell: [RopeRaw]
+    priv cell: [u8]
     priv pin: std.Pinned
     priv lender_0: view str
 }
@@ -358,6 +358,29 @@ pub struct RopeRef {
     assert why_skipped(r, "Rope::part").contains("the crate has a type of that name")
     // It is the only one of its name, and nothing makes the other one.
     assert r.source.split("struct RopeRef {").len() == 2 && !r.source.contains("AnyRope")
+}
+
+/// Rust keeps a `T` in a `Vec` at any address that suits a `T`, and all that have no bytes at the same one.
+test "what_rust_lends_is_as_large_as_it_is" {
+    for (size, words) in [(0u64, 8u64), (2, 8), (12, 16), (16, 16)] {
+        let object = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": $size, \"drop\": \"__blood_demo__Rope__drop\"}"
+        let some = "{\"kind\": \"option\", \"of\": ${demo_ref("Rope", false)}}"
+        let functions: Vec<str> = [
+            demo_lent_fn("half", "__blood_demo__0lent__Rope__half", demo_lent(demo_ref("Rope", true), ["0"])),
+            demo_fn("Rope", "part", demo_param("self", demo_ref("Rope", false)), demo_lent(demo_ref("Rope", false), ["0"])),
+            demo_fn("", "size", demo_param("rope", some), demo_returns(U64)),
+        ]
+        let source = render(demo_view(object, std.text.join(functions, ", ")))?.source
+        for part in [
+            "\n@align(8) @repr(C)\npriv struct RopeRaw { priv bytes: [u8; $words] }\n"
+            "    RopeRef { cell: lend_RopeRaw(lender_0, address, $size), pin: std.Pinned {}, lender_0 }\n"
+            "    fn shared(x: Self) -> [u8] { lend_RopeRaw(x, x.slot[0], $size) }\n"
+            "    fn shared(x: Self) -> [u8] { bytes_RopeRaw(x.cell.view_of()) }\n"
+            "Rust.Rope__part(bytes_RopeRaw(this.cell.view_of()))\n"
+            "    let rope_cell: [u8] = if rope is .Some(some) { bytes_RopeRaw(some.cell.view_of()) } else { [] }\n"
+            "priv fn Rope__part(@ptr a0: [u8]) -> Reply"
+        ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+    }
 }
 
 /// What borrows from a type that is left out can still be there, with all that it hands on.
@@ -403,7 +426,7 @@ test "renders_mutable_references_to_objects" {
     assert r.source.contains("Rust.op0lent__Rope__part(mut out, mut this.slot)")
     assert r.source.contains("priv fn op0lent__Rope__part(@ptr mut out: [u64], @ptr mut a0: [u64]) -> Reply = \"__blood_demo__0lent__Rope__part\"")
     assert r.source.contains("pub fn RopeMut.text(this: RopeMut) -> view str from { this } needs { Rust } {")
-    assert r.source.contains("Rust.Rope__text(mut out, lend_RopeRaw(this, this.slot[0], 1))")
+    assert r.source.contains("Rust.Rope__text(mut out, lend_RopeRaw(this, this.slot[0], 12))")
     assert r.source.contains("pub fn size<T0: AnyRope + ?std.Discard>(rope: T0)") && !r.source.contains("RopeRef")
     for lent in ["__blood_demo__Rope__other", "__blood_demo__0lent__Rope__other"] {
         let wrong = refusal(demo_view(OPAQUE, demo_lent_fn("part", lent, demo_lent(some, ["0"]))))
