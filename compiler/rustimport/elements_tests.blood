@@ -42,6 +42,17 @@ test "a_function_with_a_parameter" {
     assert source.contains("out[0] = reply.word\n    std.rust.take<T>(out, 0)\n")
 }
 
+/// `send` of a channel gives back what nobody takes. A failure holds no value of just any type, so that is a `Result`.
+test "a_value_that_comes_back" {
+    let send = demo_fn("", "send", demo_param("a", OF_T), "\"result\": $UNIT, \"error\": $OF_T, \"borrows\": null")
+    let swap = demo_fn("", "swap", demo_param("a", OF_T), "\"result\": $OF_T, \"error\": $OF_T, \"borrows\": null")
+    let one = "{\"name\": \"T\", \"needs\": []}"
+    let source = render(demo_view("", "${demo_elements(one, send)}, ${demo_elements(one, swap)}"))?.source
+    assert source.contains("(move a: T) -> std.Result<(), T> needs { Rust } {")
+    assert source.contains("    assert reply.status < 2\n    out[0] = reply.word\n    if reply.status == 1 { return .Err(std.rust.take<T>(out, 0)) }\n    .Ok(())\n}")
+    assert source.contains("(move a: T) -> std.Result<T, T> needs { Rust } {") && source.contains("    .Ok(std.rust.take<T>(out, 0))\n}")
+}
+
 /// What is wrong with a function that has these type parameters.
 priv fn refused_elements(elements: str) -> str { refusal(demo_view("", demo_elements(elements, demo_fn("", "f", "", demo_returns(UNIT))))) }
 

@@ -1098,6 +1098,9 @@ priv struct Given {
     /// The value that is no words, or the owners of what the result borrows: see [[decoded]].
     priv rest: Vec<str>
     priv failure: Option<Known>
+    /// The type parameter whose value comes back if Rust has not taken it. No failure in Blood can hold one of any type,
+    /// so that is a `Result`.
+    priv back: str
     /// The parts of the signature.
     priv returns: str
     priv fails_with: str
@@ -1109,8 +1112,11 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
     let out = fresh(mut call.names, "out")
     let reply = fresh(mut call.names, "reply")
     let opaque = need_result(krate, f.result)?
-    let failure = need_failure(krate, f)?
-    let words = std.num.max(words_of(krate, f.result), match failure { .Some(e) => if e.def.is_streamed { 6 } else { e.words }, .None => 0 })
+    let back = if f.error is .Some(.Element(name)) { name.clone() } else { "" }
+    if back != "" && f.result is .Stream(_) { fail LeftOut { why: "returns data of any size or a `$back`: Blood has no form for both" } }
+    let failure = if back == "" { need_failure(krate, f)? } else { Option<Known>.None }
+    let failure_words = match failure { .Some(e) => if e.def.is_streamed { 6 } else { e.words }, .None => if back == "" { 0 } else { ELEMENT_WORDS } }
+    let words = std.num.max(words_of(krate, f.result), failure_words)
     if words > 1 {
         call.before.push("let $out: [u64; $words] = [0; $words]")
         call.declared.push("@ptr mut out: [u64]")
@@ -1131,7 +1137,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
         slots.push(slot)
     }
     let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
-    Given { words, out, reply, opaque, slots, rest: [], failure, returns: "", fails_with }
+    Given { words, out, reply, opaque, slots, rest: [], failure, back, returns: "", fails_with }
 }
 
 /// Adds what the words of the result don't say: what is in the slot, and what a borrow comes from.
@@ -1169,6 +1175,11 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
         let pin = if known.def.kind is .Object { .. } || !is_shared(known) { ", pin: ${pin_value(known)}" } else { "" }
         given.rest.push("${blood.print.escape_ident(known.def.name)} { $storage$pin${lender_fields(known, { n => lenders[n].clone() })} }")
     }
+    if given.back != "" {
+        // The value that comes back is no borrow, and what the call lends it lends in both cases.
+        given.returns = " -> std.Result<${if f.result is .Unit { "()" } else { result_text(f.result) }}, ${blood.print.escape_ident(given.back)}>"
+        return
+    }
     if f.result is .Unit { return }
     // The checker finds the rest itself, and more exactly than a clause can say it: for each part of the result.
     let from = if f.borrows.len() == 1 && f.borrows[0].len() == 1 && f.borrows[0][0].lifetime is .None
@@ -1184,16 +1195,21 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     let (reply, out) = (given.reply.clone(), given.out.clone())
     put_waiting_call(op_name(krate, symbol)?, call.passed, reply, f.is_async, mut call.names, mut source)
     for line in call.after { source.push("    $line\n") }
-    source.push(if given.failure is .Some(_) { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
+    let can_fail = given.failure is .Some(_) || given.back != ""
+    source.push(if can_fail { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
     // Neither `()` nor an object alone has words to look at.
-    let is_read = given.words > 0 || given.failure is .Some(_) || (given.opaque.is_empty() && !(f.result is .Unit))
+    let is_read = given.words > 0 || can_fail || (given.opaque.is_empty() && !(f.result is .Unit))
     if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
     if given.failure is .Some(e) {
         let failed = if e.def.is_streamed { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
         source.push("    if $reply.status == 1 { fail $failed }\n")
     }
-    if f.result is .Stream(of) { source.push("    ${taking(mut streaming, krate, of.view(), out)?}\n") }
+    if given.back != "" {
+        source.push("    if $reply.status == 1 { return .Err(std.rust.take<${blood.print.escape_ident(given.back)}>($out, 0)) }\n")
+        let result = if f.result is .Unit { "()" } else { decoded(krate, f.result, out, "", 0, given.rest)? }
+        source.push("    .Ok($result)\n")
+    } else if f.result is .Stream(of) { source.push("    ${taking(mut streaming, krate, of.view(), out)?}\n") }
     else if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, given.rest)?}\n") }
     source.push("}\n")
 }
