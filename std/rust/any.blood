@@ -126,8 +126,15 @@ pub fn replace_at<T>(address: u64, move value: T) -> T {
 /// traps and only its job ends.
 @inline
 pub fn change_at<T, R: ?Discard>(address: u64, change: (mut T) -> R from { change } fails E) -> R fails E {
+    // A list starts at a whole word, and a number that Rust has as itself need not. It owns nothing, so it can be in two
+    // places for a while.
+    let is_apart = address % 8 != 0
+    let apart = ListWords { words: [0; 4] }
+    let place = if is_apart { list_words_address(mut apart) } else { value_address<T>(address) }
+    if is_apart { std.rt.cell_store_at<T>(place, move std.rt.cell_load_at<T>(address)) }
+    defer { if is_apart { std.rt.cell_store_at<T>(address, move std.rt.cell_load_at<T>(place)) } }
     // A list of the one value. It never ends: its words go to where nobody drops them.
-    let held = std.Vec<T> { items: from_parts<T>(value_address<T>(address), 1, 1) }
+    let held = std.Vec<T> { items: from_parts<T>(place, 1, 1) }
     defer forget_list<T>(move held)
     change(mut held[0])?
 }

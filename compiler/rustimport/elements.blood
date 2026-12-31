@@ -87,11 +87,20 @@ priv fn element_parameter(e: Element) -> str {
 /// `list` between `<` and `>`, and nothing if it is empty.
 priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std.text.join(list, ", ")}>" } }
 
+/// How many words Rust keeps a `T` in, or which type of its own it has for that. A function can have values of several
+/// containers, so this only depends on `T`.
+priv fn size_source(krate: Crate, exact: Vec<Exact>) -> str {
+    let source = "\n@inline\npriv fn ${krate.size_of}<T>() -> u64 {\n"
+    for e in exact { source.push("    if std.mem.same_type<T, ${e.type}>() { return ${e.size} }\n") }
+    source.push("    std.rust.size_of<T>()\n}\n")
+    source
+}
+
 /// How many words Rust keeps the values of each type parameter in, with a byte for each.
-priv fn element_sizes(elements: Vec<Element>) -> str {
+priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
     let parts: Vec<str> = []
     for i in 0..elements.len() {
-        let size = "std.rust.size_of<${blood.print.escape_ident(elements[i].name)}>()"
+        let size = "${krate.size_of}<${blood.print.escape_ident(elements[i].name)}>()"
         parts.push(if i == 0 { size } else { "$size << ${8 * i}" })
     }
     std.text.join(parts, " | ")
@@ -217,7 +226,7 @@ pub fn Call.add_elements(mut call: Call, krate: Crate, f: Function) fails { Left
     call.generics.append_move(move element_parameters(f.elements))
     for e in f.elements { call.names.insert(e.name.clone()) }
     call.declared.push("sizes: u64")
-    call.passed.push(element_sizes(f.elements))
+    call.passed.push(element_sizes(krate, f.elements))
     for i in 0..f.elements.len() {
         let e = f.elements[i]
         if !takes_element(f, e) { continue }

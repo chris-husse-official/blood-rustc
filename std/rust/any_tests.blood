@@ -94,6 +94,18 @@ test "what a change fails with leaves the value there" {
     assert here.len() == 8
 }
 
+/// A list of numbers in Rust has one behind the other.
+test "a number changes between two others" {
+    let here = words_of()
+    here[0] = 7 + (8 << 32)
+    here[1] = 9
+    let at = words_address(here.view_of()) + 4
+    assert change_like<u32, u32>(0, at, { mut x => { x += 1; x * 2 } }) == 18
+    let failed = try { let _ = change_like<u32, u64>(0, at, { mut x => x = 5; first_of([])? })?; false } catch { std.NotFound {} => true }
+    assert failed && replace_at<u32>(at, 6) == 5
+    assert here[0] == 7 + (6 << 32) && here[1] == 9
+}
+
 test "sizes" {
     assert size_of<()>() == 1 && size_of<u8>() == 1 && size_of<u64>() == 1
     assert size_of<str>() == 3 && size_of<Vec<u64>>() == 3
