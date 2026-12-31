@@ -504,7 +504,10 @@ priv fn is_ever_lent(known: Known) -> bool { known.is_lent || known.is_lent_mut 
 /// What a wrapper takes for a `&T`. An object that Rust has made may be anywhere, a `T` of 12 bytes in a `Vec` for
 /// example, and the storage claims an address for words. Bytes claim nothing. A `T` without any gets an address that
 /// Blood makes up, which is as good as any to Rust.
-priv fn shared_type(known: Known) -> str { if is_ever_lent(known) { "[u8]" } else { "[${known.raw}]" } }
+///
+/// They are `i8`, because a `view str` or a `[u8]` could look at bytes that are `u8`: what a method gives that only
+/// borrows from a text would then seem to borrow from the object as well, and could not outlive it.
+priv fn shared_type(known: Known) -> str { if is_ever_lent(known) { "[i8]" } else { "[${known.raw}]" } }
 
 /// The same of the object that Blood owns in `cell`.
 priv fn shared_cell(known: Known, cell: str) -> str { if is_ever_lent(known) { "bytes_${known.raw}($cell.view_of())" } else { "$cell.view_of()" } }
@@ -522,17 +525,17 @@ priv fn put_any(known: Known, mut source: str) {
 /// A `$name`, or one that Rust lends.
 @sealed
 pub trait $any {
-    fn shared(x: Self) -> [u8] from { x }
+    fn shared(x: Self) -> [i8] from { x }
 }
 impl $any for $name {
-    fn shared(x: Self) -> [u8] { bytes_$raw(x.cell.view_of()) }
+    fn shared(x: Self) -> [i8] { bytes_$raw(x.cell.view_of()) }
 }
 
 /// The bytes of an object in storage of Blood's own.
-priv fn bytes_$raw(cell: [$raw]) -> [u8] from { cell } { cell[0].bytes }
+priv fn bytes_$raw(cell: [$raw]) -> [i8] from { cell } { cell[0].bytes }
 
 /// The bytes of the object at `address`, which `owner` keeps where it is.
-priv fn lend_$raw<O: ?std.Discard>(owner: O, address: u64, length: u64) -> [u8] from { owner } = @intrinsic("rust_lend")
+priv fn lend_$raw<O: ?std.Discard>(owner: O, address: u64, length: u64) -> [i8] from { owner } = @intrinsic("rust_lend")
 
 """)
 }
@@ -556,10 +559,10 @@ priv fn put_ref(krate: Crate, known: Known, mut source: str) {
 /// A `${krate.name}::${known.def.name}` that stays in Rust, as a `&` of it.
 @derive(std.Copy)
 pub struct $borrowed {
-    priv cell: [u8]
+    priv cell: [i8]
 $pin${lender_declarations(known.def.lifetimes + 1)}}
 impl $any for $borrowed {
-    fn shared(x: Self) -> [u8] { x.cell }
+    fn shared(x: Self) -> [i8] { x.cell }
 }
 
 priv fn ref_${known.def.name}($params, address: u64) -> $borrowed {
@@ -586,7 +589,7 @@ pub ${linear}struct $borrowed {
     priv pin: ${pin_type(known)}
 ${lender_declarations(known.def.lifetimes + 1)}}
 impl $any for $borrowed {
-    fn shared(x: Self) -> [u8] { ${shared_slot(known, "x")} }
+    fn shared(x: Self) -> [i8] { ${shared_slot(known, "x")} }
 }
 
 /// Lets go of the object.
@@ -603,7 +606,7 @@ priv fn mut_${known.def.name}($params, address: u64) -> $borrowed {
 /// Words, or bytes as aligned as words, so that Rust finds the alignment it needs. A value of size 0 needs an address
 /// as well.
 priv fn put_storage(krate: Crate, known: Known, size: u64, attrs: str, mut source: str) {
-    let (align, field) = if is_ever_lent(known) { ("@align(8) ", "bytes: [u8; ${8 * storage_words(size)}]") } else { ("", "words: [u64; ${storage_words(size)}]") }
+    let (align, field) = if is_ever_lent(known) { ("@align(8) ", "bytes: [i8; ${8 * storage_words(size)}]") } else { ("", "words: [u64; ${storage_words(size)}]") }
     source.push("\n/// Storage for a `${krate.name}::${known.def.name}`. Its padding is undefined.\n$align$attrs\npriv struct ${known.raw} { priv $field }\n")
 }
 
