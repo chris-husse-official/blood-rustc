@@ -164,6 +164,18 @@ test "an operation with values of any type" {
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
 
+/// What Rust calls for such a closure is a function of its own, which stands behind the one that takes the closure.
+test "an operation with a closure that gives an object" {
+    let closure = giving("fn", "\"type\": ${demo_named("Rope")}, \"put\": \"__blood_demo__0put2\"")
+    let f = demo_fn("", "f", demo_param("g", closure), demo_returns(UNIT))
+    let view = closure_view(closure).replace(f, demo_async(f, "StartedF", "[]")).replace("\"skipped\": []", "\"skipped\": [], $OPERATIONS")
+    let source = render(view)?.source
+    let calls = source.split("std.rust.with_function<fn(State, u64) -> Rope, Reply>(place) { run => ")
+    // `f`, `start_f` and `f_with_end`.
+    assert calls.len() == 4
+    for call in calls[1..] { assert source.contains("\npriv fn ${call[..call.find("<") ?? 0]}<State: ") }
+}
+
 test "an operation without objects holds nothing" {
     let nap = demo_async(demo_fn("", "nap", demo_param("this", U64), demo_returns(UNIT)), "StartedNap", "[]")
     let source = render(demo_operations("", nap))?.source

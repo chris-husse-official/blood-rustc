@@ -143,6 +143,16 @@ priv fn is_object(krate: Crate, name: str) -> bool {
     krate.index.lookup(name) is .Some(i) && krate.types[i].def.kind is .Object { .. }
 }
 
+/// Whether a value of this type has an object in it.
+priv fn holds_object(krate: Crate, type: TypeUse) -> bool {
+    match type {
+        .Option(some) => holds_object(krate, some.view())
+        .Tuple(parts) => parts.any({ part => holds_object(krate, part) })
+        .Named { name, .. } => is_object(krate, name)
+        _ => false
+    }
+}
+
 /// Whether a function takes a value of this type as `move`.
 priv fn is_moved(krate: Crate, type: TypeUse) -> bool {
     match type {
@@ -174,8 +184,9 @@ priv struct Literal {
 fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
     let name = call.called[i].clone()
     let (in_room, in_place) = (c.result.room || c.error is .Some(e) && e.room, c.result.put != "" || c.error is .Some(e) && e.put != "")
-    // An object that a closure gives is moved to Rust, see [[Call.put_apart]].
-    let is_apart = in_room || is_given(krate, c.result.type) || c.error is .Some(e) && is_given(krate, e.type)
+    // An object is moved to Rust as it is, and a state that Rust still has could be what it borrows: see [[Call.put_apart]].
+    let has_state = c.kept is .Some(k) && !(k.call is .Once)
+    let is_apart = in_room || has_state && (holds_object(krate, c.result.type) || c.error is .Some(e) && holds_object(krate, e.type))
     let made = Literal {
         words: [], lines: [], types: [], passed: [], after: [], here: fresh(mut call.names, "here"), lends: false,
         answer: fresh(mut call.names, "answer"), room: fresh(mut call.names, "room"), parted: in_room && c.error is .Some(_)

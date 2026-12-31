@@ -201,6 +201,7 @@ pub fn ${function_path(starting(f), by)}${Call.signature(call)} -> $type$from ne
     for line in call.before { source.push("    $line\n") }
     put_waiting_call(op, call.passed, reply, false, mut call.names, mut source)
     source.push("    assert $reply.status == 0\n    $started { operation: $reply.word, pin: std.Unshared {}$lenders }\n}\n")
+    for function in call.apart { source.push(function) }
     if by is .Own { ops.push(wrapper_op(krate, op, call.declared, start.symbol)) }
     held
 }
