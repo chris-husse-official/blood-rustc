@@ -11,8 +11,8 @@
 ///   box, and the elements of a list are in a block of their own.
 /// - No other view has the type of such a lender, a `[Lender]`. The checker tells by types what a value may borrow from,
 ///   and a loop that starts operations with texts of its own would be refused if the lender looked like a text.
-/// - What it gives can be a value of one of Blood's types that the caller has chosen. Then its type says which, so
-///   `wait` reads the type that Rust was told to make.
+/// - What it gives can be a value of one of Blood's types that the caller has chosen, and what it has can be a container
+///   of them. Then its type says which, so `wait` and `cancel` read the type that Rust was told to make.
 /// - Who waits for several operations has a [[Crate.pending]] of each, which borrows from it: until that is gone nobody
 ///   can wait for the operation or cancel it. The bell by which Rust wakes the thread is Rust's, and stays for as long as
 ///   Rust may ring it, however the wait ends. A Blood task that is cancelled stops to wait, and the operation goes on
@@ -27,8 +27,12 @@ priv fn starting(f: Function) -> Function { Function { name: "start_${f.name}", 
 /// The type of the operation, its methods, and the functions that start it: `f` can be a method of what Rust lends, too.
 priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     let started = blood.print.escape_ident(start.type)
-    let given_types = result_params(f)
-    let (type, bounds) = ("$started${in_brackets(given_types, "")}", in_brackets(given_types, ": std.Serde"))
+    let type = operation_type(f, start)
+    let given_types = [ "$t: std.Serde" for t in result_params(f)]
+    given_types.append_move(move element_parameters(f.elements))
+    let bounds = angled(given_types)
+    let held_types = result_params(f)
+    held_types.append_move(move held_parameters(f.elements))
     let of = "`${krate.name}::${rust_name(f)}`"
     let starter = starting(f)
     need_name("${start.type}")?
@@ -76,7 +80,7 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     source.push("""
 
 /// A call of $of that goes on in Rust. It ends with `wait` or `cancel`.
-pub linear struct $type {
+pub linear struct $started${angled(held_types)} {
     priv operation: u64
     priv pin: std.Unshared
 $fields}
@@ -90,7 +94,8 @@ $fields}
     if !held.is_empty() {
         let types = held.clone()
         let result = if ended.result is .Unit { "" } else { result_text(ended.result) }
-        if given.failure is .Some(e) { types.push("std.Result<${if result == "" { "()" } else { result }}, ${blood.print.escape_ident(e.def.name)}>") } else if result != "" { types.push(result) }
+        let failure = if given.failure is .Some(e) { e.def.name.clone() } else { given.back.clone() }
+        if failure != "" { types.push("std.Result<${if result == "" { "()" } else { result }}, ${blood.print.escape_ident(failure)}>") } else if result != "" { types.push(result) }
         given.returns = " -> ${group(types)}"
         given.fails_with = ""
     }
@@ -146,17 +151,20 @@ ${if held.is_empty() { "" } else { "    ${group(given.held)}\n" }}}
 """)
 }
 
-/// A list of type parameters, each with `bound`.
-priv fn in_brackets(types: Vec<str>, bound: str) -> str {
-    if types.is_empty() { "" } else { "<${std.text.join([ "$t$bound" for t in types], ", ")}>" }
+/// The type of the operation, with the type parameters that say what it gives and has.
+priv fn operation_type(f: Function, start: Start) -> str {
+    let types = result_params(f)
+    for e in f.elements { types.push(blood.print.escape_ident(e.name)) }
+    "${blood.print.escape_ident(start.type)}${angled(types)}"
 }
 
 /// The function that starts `f`, with `self` as `by` says. Returns the types of what the operation has until it ends.
 priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) -> Vec<str> fails { RustImportFault, LeftOut } {
     let started = blood.print.escape_ident(start.type)
-    let type = "$started${in_brackets(result_params(f), "")}"
+    let type = operation_type(f, start)
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
+    Call.add_elements(mut call, krate, f)?
     let reply = fresh(mut call.names, "reply")
     Call.add_types(mut call, krate, f)?
     let held: Vec<str> = []
@@ -193,6 +201,7 @@ pub fn ${function_path(starting(f), by)}${Call.signature(call)} -> $type$from ne
     for line in call.before { source.push("    $line\n") }
     put_waiting_call(op, call.passed, reply, false, mut call.names, mut source)
     source.push("    assert $reply.status == 0\n    $started { operation: $reply.word, pin: std.Unshared {}$lenders }\n}\n")
+    for function in call.apart { source.push(function) }
     if by is .Own { ops.push(wrapper_op(krate, op, call.declared, start.symbol)) }
     held
 }

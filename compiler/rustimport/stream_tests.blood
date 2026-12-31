@@ -29,7 +29,7 @@ priv fn data_types() -> str {
 
 priv fn data_view(functions: str) -> str {
     let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}"
-    "{\"schema_version\": 5, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
+    "{\"schema_version\": 6, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
 }
 
 priv fn data_fn(name: str, params: str, result: str, error: str) -> str {
@@ -135,6 +135,14 @@ priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
     // What cannot hold itself needs no look at the stack, and no call that says where it ends.
     let r = render(data_view(data_fn("take", one_field("a", of("stream", list_of(STR, false))), of("stream", named_type("Path")), "null")))?
     assert !r.source.contains("stack_end") && r.source.contains("    let sent = Sent {}\n")
+}
+
+/// Such a value is written where the function is, by no method.
+test "renders_an_optional_text_in_a_stream_alone" {
+    let maybe = data_fn("greet", "{\"name\": \"name\", \"type\": ${of("stream", of("option", STR))}}", "{\"kind\": \"unit\"}", "null")
+    let r = render(data_view(maybe))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("let sent = Sent {}") && r.source.contains("priv struct Sent {")
 }
 
 /// What both languages lay out alike goes over in one piece, as it comes back.
