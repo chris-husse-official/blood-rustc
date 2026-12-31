@@ -3,7 +3,7 @@ namespace std.rust
 priv struct Total { priv name: str, priv parts: Vec<u64> }
 
 /// More than Rust keeps in place.
-priv struct Wide { priv name: str, priv parts: [u64; 8] }
+priv struct WideState { priv name: str, priv parts: [u64; 8] }
 
 /// What Rust does with the words: it moves them to where the closure lives.
 priv fn words_there(words: [u64]) -> Vec<u64> { words.to_vec() }
@@ -55,16 +55,16 @@ test "a state that is only looked at" {
 
 test "a large state is in a box" {
     let words: [u64; 16] = [0; 16]
-    let function: fn(mut Wide) -> u64 = { mut w => w.parts[3] += 1; w.parts[3] }
-    put_closure<Wide, fn(mut Wide) -> u64>(move Wide { name: "wide", parts: [7; 8] }, function, mut words)
+    let function: fn(mut WideState) -> u64 = { mut w => w.parts[3] += 1; w.parts[3] }
+    put_closure<WideState, fn(mut WideState) -> u64>(move WideState { name: "wide", parts: [7; 8] }, function, mut words)
     let there = words_there(words)
     let place = words_address(there.view_of())
-    let run = function_of<fn(mut Wide) -> u64>(place)
+    let run = function_of<fn(mut WideState) -> u64>(place)
     for n in 8..10 {
-        let state = borrow_state<Wide>(place)
+        let state = borrow_state<WideState>(place)
         assert run(mut state) == n
-        return_state<Wide>(place, move state)
+        return_state<WideState>(place, move state)
     }
-    drop_state<Wide>(place)
+    drop_state<WideState>(place)
     assert there.len() == 16
 }
