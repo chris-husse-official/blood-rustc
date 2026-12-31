@@ -18,8 +18,12 @@ priv struct View {
     priv operations: Option<Operations>
 }
 
-/// What the crate has for streams: the symbol of the wrapper that frees one, and how deep a value may be nested.
-priv struct Streams { priv release: str, priv depth: u64 }
+/// What the crate has for streams: the symbol of the wrapper that frees one, and what it takes to look at the stack.
+priv struct Streams { priv release: str, priv stack: Option<Stack> }
+
+/// The symbol of the wrapper that says where the stack of the thread ends, and how many bytes of it have to be left
+/// for a value of a type that can hold itself. Only there if a function has such a value.
+priv struct Stack { priv symbol: str, priv margin: u64 }
 
 /// The symbols of the wrappers that wait for an operation for some time, and that end it.
 priv struct Operations { priv wait_for: str, priv cancel: str }
@@ -31,6 +35,8 @@ priv struct TypeDef {
     priv is_message: bool
     /// Whether its values have no fixed size, so that they only cross in a stream.
     priv is_streamed: bool
+    /// Whether a value can hold others of its type, so that it can be nested without an end.
+    priv is_recursive: bool
     /// Whether a map or a set has it in its keys.
     priv is_key: bool
     /// How many lifetimes an opaque type has. For each, a value keeps what it borrows from.
@@ -156,7 +162,13 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
         .None => .None
     }
     let streams: Option<Streams> = match view.opt_field("stream")? {
-        .Some(s) => .Some(Streams { release: s.field("release")?.as_str()?, depth: s.field("depth")?.as_u64()? })
+        .Some(s) => {
+            let stack: Option<Stack> = match s.opt_field("stack")? {
+                .Some(symbol) => .Some(Stack { symbol: symbol.as_str()?, margin: s.field("margin")?.as_u64()? })
+                .None => .None
+            }
+            .Some(Streams { release: s.field("release")?.as_str()?, stack: move stack })
+        }
         .None => .None
     }
     let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, streams, operations }
@@ -168,7 +180,10 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
     for f in view.functions { if f.lent_symbol is .Some(lent) { symbols.push(lent.clone()) } }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
-    if view.streams is .Some(s) { symbols.push(s.release.clone()) }
+    if view.streams is .Some(s) {
+        symbols.push(s.release.clone())
+        if s.stack is .Some(stack) { symbols.push(stack.symbol.clone()) }
+    }
     for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
     if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
     let seen: Set<str> = Set.new()
@@ -201,7 +216,7 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
     }
     TypeDef {
         name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes,
-        is_streamed: read_mark(c, "stream")?, is_key: read_mark(c, "key")?
+        is_streamed: read_mark(c, "stream")?, is_recursive: read_mark(c, "recursive")?, is_key: read_mark(c, "key")?
     }
 }
 

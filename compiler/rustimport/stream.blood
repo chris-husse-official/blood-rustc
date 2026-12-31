@@ -11,7 +11,8 @@
 /// - Every read is checked against the length of its buffer, and a text against its boundaries. That the texts are
 ///   UTF-8 is Rust's promise, as for a text that Rust lends.
 /// - A list of numbers, or of structs with C's layout, is copied in one piece.
-/// - Rust refuses to send, and [[SENT]] to write, what is nested too deeply, so no reader runs out of stack.
+/// - A value of a type that holds itself can be nested as deeply as there is stack for. The reader and the writer of
+///   such a type look at how much is left, and trap in time. What a call can nest depends on its thread's stack.
 ///
 /// The functions are methods of two structs, so that no parameter of a function can hide them. Only those that the
 /// crate's functions need are rendered, one for each type.
@@ -28,7 +29,9 @@ priv struct StreamNames {
     /// The wrapper that frees the buffers of a result.
     priv release: str
     priv symbol: str
-    priv depth: u64
+    /// The wrapper that says where the stack ends.
+    priv stack_end: str
+    priv stack: Option<Stack>
 }
 
 /// The readers and writers in the source so far, and those it still lacks.
@@ -96,6 +99,32 @@ priv fn is_copied(krate: Crate, type: TypeUse) -> bool {
         .Named(name) => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).all({ f => is_copied(krate, f.type) })
         _ => false
     }
+}
+
+/// Whether a value of `type` can be nested without an end.
+priv fn is_deep(krate: Crate, type: TypeUse) -> bool {
+    let seen: Set<str> = Set.new()
+    put_named(type, mut seen)
+    let next: Vec<str> = [name.clone() for name in seen.items_view()]
+    let at: u64 = 0
+    while at < next.len() {
+        at += 1
+        let .Some(i) = krate.index.lookup(next[at - 1]) else { continue }
+        if krate.types[i].def.is_recursive { return true }
+        let held: Set<str> = Set.new()
+        for f in plain_fields(krate.types[i].def) { put_named(f.type, mut held) }
+        for other in held.items_view() { if seen.insert(other.clone()) { next.push(other.clone()) } }
+    }
+    false
+}
+
+/// The line with which the method for a type that holds itself begins, if `type` is one.
+priv fn stack_check(krate: Crate, type: TypeUse, stream: str) -> Vec<str> {
+    if type is .Named(name) && krate.index.lookup(name) is .Some(i) && krate.types[i].def.is_recursive
+        && krate.streams is .Some(names) && names.stack is .Some(stack) {
+        return ["assert std.rust.stack_left($stream.stack) >= ${stack.margin}"]
+    }
+    []
 }
 
 /// Every named type in `type`, outside of other named types.
@@ -280,9 +309,7 @@ priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines:
         .Ordering => lines.push("$to.words.push(match $value { .Less => 0, .Equal => 1, .Greater => 2 })")
         .OwnedText => lines.push("$to.text($value)")
         .Boxed(of) => {
-            lines.push("$to.deeper()")
             writing(mut s, of.view(), "$value.view()", to, mut lines)
-            lines.push("$to.depth -= 1")
         }
         // In place, as it is read: a method for each optional type would be a third more of them.
         .Option(some) => {
@@ -314,11 +341,9 @@ priv fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<s
         .Tuple(parts) => for i in 0..parts.len() { writing(mut s, parts[i], "value.$i", "to", mut lines) }
         .List { of, .. } => {
             lines.push("to.words.push(value.len())")
-            lines.push("to.deeper()")
             lines.push("for one in value {")
             s.writing_in(of.view(), "one", mut lines, "    ")
             lines.push("}")
-            lines.push("to.depth -= 1")
         }
         .Array { of, len } => {
             lines.push("for i in 0..$len {")
@@ -327,12 +352,10 @@ priv fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<s
         }
         .Map { key, value, .. } => {
             lines.push("to.words.push(value.len())")
-            lines.push("to.deeper()")
             lines.push("value.for_each({ key, one =>")
             s.writing_in(key.view(), "key", mut lines, "    ")
             s.writing_in(value.view(), "one", mut lines, "    ")
             lines.push("})")
-            lines.push("to.depth -= 1")
         }
         .Set { of, sorted } => {
             lines.push("to.words.push(value.len())")
@@ -392,20 +415,27 @@ priv fn put_streams(krate: Crate, mut s: Streaming, mut source: str, mut ops: Ve
         let want = Wanted { name: s.wanted[next].name.clone(), type: s.wanted[next].type.clone(), role: s.wanted[next].role }
         next += 1
         let type = type_text(want.type)
+        let checks = stack_check(krate, want.type, if want.role == .Write { "to" } else { "from" })
         let (head, lines): (str, Vec<str>) = match want.role {
-            .Take => ("${names.received}.${want.name}(out: [u64]) -> $type needs { $SERVICE }", [
-                "let from = ${names.received}.open(out)"
-                "let value = ${s.reading(want.type)}"
-                "assert from.at == from.words.len()"
-                "${names.received}.close(out)"
-                "value"
-            ])
+            .Take => {
+                let lines: Vec<str> = ["let from = ${names.received}.open(out)"]
+                if is_deep(krate, want.type) { lines.push("from.stack = $SERVICE.${names.stack_end}().word") }
+                lines.push("let value = ${s.reading(want.type)}")
+                lines.push("assert from.at == from.words.len()")
+                lines.push("${names.received}.close(out)")
+                lines.push("value")
+                ("${names.received}.${want.name}(out: [u64]) -> $type needs { $SERVICE }", lines)
+            }
             .Read => ("${names.received}.${want.name}(mut from: ${names.received}) -> $type", s.reader(krate, names, want.type))
             .Write => ("${names.sent}.${want.name}(mut to: ${names.sent}, value: ${sent_type(want.type)})", s.writer(krate, want.type))
         }
         source.push("\npriv fn $head {\n")
+        if want.role != .Take { for line in checks { source.push("    $line\n") } }
         for line in lines { source.push("    $line\n") }
         source.push("}\n")
+    }
+    if names.stack is .Some(stack) && s.wanted.any({ w => is_deep(krate, w.type) }) {
+        ops.push(wrapper_op(krate, names.stack_end, [], stack.symbol))
     }
     if reads {
         source.push(received_source(names))
@@ -431,10 +461,12 @@ priv struct ${names.received} {
     priv at: u64
     priv texts: view str
     priv texts_at: u64
+    /// Where the stack ends, if a value needs to know.
+    priv stack: u64
 }
 
 priv fn ${names.received}.open(out: [u64]) -> ${names.received} from { out } {
-    ${names.received} { words: ${names.lend_words}(out, out[0], out[1]), start: out[0], at: 0, texts: ${names.lend_texts}(out, out[2], out[3]), texts_at: 0 }
+    ${names.received} { words: ${names.lend_words}(out, out[0], out[1]), start: out[0], at: 0, texts: ${names.lend_texts}(out, out[2], out[3]), texts_at: 0, stack: 0 }
 }
 
 /// Gives back buffers that Rust doesn't keep for its next result.
@@ -469,18 +501,13 @@ priv fn sent_source(names: StreamNames) -> str {
 priv struct ${names.sent} {
     priv words: std.Vec<u64> = []
     priv texts: str = ""
-    priv depth: u64 = 0
+    /// Where the stack ends, if a value needs to know.
+    priv stack: u64 = 0
 }
 
 priv fn ${names.sent}.text(mut to: ${names.sent}, text: str) {
     to.words.push(text.len())
     to.texts.push(text)
-}
-
-/// Traps if the value is nested more than ${names.depth} levels deep: reading it could take more stack than there is.
-priv fn ${names.sent}.deeper(mut to: ${names.sent}) {
-    to.depth += 1
-    assert to.depth <= ${names.depth}
 }
 
 """

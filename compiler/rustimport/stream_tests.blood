@@ -18,7 +18,7 @@ priv fn data_types() -> str {
         "{\"name\": \"All\", \"fields\": [${one_field("by", map)}]}"
     ]
     let types: Vec<str> = [
-        "{\"name\": \"Tree\", \"kind\": \"enum\", \"variants\": [${std.text.join(variants, ", ")}], \"stream\": true}"
+        "{\"name\": \"Tree\", \"kind\": \"enum\", \"variants\": [${std.text.join(variants, ", ")}], \"stream\": true, \"recursive\": true}"
         "{\"name\": \"Key\", \"kind\": \"struct\", \"fields\": [${one_field("0", CHAR)}], \"stream\": true, \"key\": true}"
         "{\"name\": \"Path\", \"kind\": \"struct\", \"fields\": [${one_field("points", list_of(named_type("Point"), true))}], \"stream\": true}"
         "{\"name\": \"Point\", \"kind\": \"struct\", \"fields\": [${one_field("x", WORD)}]}"
@@ -28,7 +28,7 @@ priv fn data_types() -> str {
 }
 
 priv fn data_view(functions: str) -> str {
-    let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"depth\": 1000}"
+    let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}"
     "{\"schema_version\": 2, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
 }
 
@@ -61,6 +61,7 @@ pub fn parse() -> Tree needs { Rust } fails { Path } {
     assert r.source.contains("""
 priv fn Received.take_Tree(out: [u64]) -> Tree needs { Rust } {
     let from = Received.open(out)
+    from.stack = Rust.stack_end().word
     let value = from.read_Tree()
     assert from.at == from.words.len()
     Received.close(out)
@@ -69,6 +70,7 @@ priv fn Received.take_Tree(out: [u64]) -> Tree needs { Rust } {
 """)
     assert r.source.contains("""
 priv fn Received.read_Tree(mut from: Received) -> Tree {
+    assert std.rust.stack_left(from.stack) >= 70000
     let number = from.word()
     assert number < 3
     match number {
@@ -99,7 +101,7 @@ test "renders_arguments_in_a_stream" {
     assert r.skipped.is_empty()
     assert r.source.contains("""
 pub fn take(a: [str], n: u64, b: std.Option<Tree>) needs { Rust } {
-    let sent = Sent {}
+    let sent = Sent { stack: Rust.stack_end().word }
     sent.write_Vec_str(a)
     if b is .Some(some) {
         sent.words.push(1)
@@ -111,19 +113,20 @@ pub fn take(a: [str], n: u64, b: std.Option<Tree>) needs { Rust } {
 """)
     assert r.source.contains("""
 priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
+    assert std.rust.stack_left(to.stack) >= 70000
     let number: u64 = match value {
         .Leaf => 0
         .In(f0, f1) => {
             to.words.push(1)
-            to.deeper()
             to.write_Tree(f0.view())
-            to.depth -= 1
             to.text(f1)
             return
         }
 """)
-    assert r.source.contains("    assert to.depth <= 1000\n")
     assert !r.source.contains("Received")
+    // What cannot hold itself needs no look at the stack, and no call that says where it ends.
+    let r = render(data_view(data_fn("take", one_field("a", of("stream", list_of(STR, false))), of("stream", named_type("Path")), "null")))?
+    assert !r.source.contains("stack_end") && r.source.contains("    let sent = Sent {}\n")
 }
 
 /// A type of the crate can be called like what a list or a pair of others is called here.
@@ -141,7 +144,7 @@ test "types_do_not_share_a_reader" {
 
 test "streams_are_the_view's" {
     let tree = data_fn("parse", "", of("stream", named_type("Tree")), "null")
-    assert refusal(data_view(tree).replace("{\"release\": \"__blood_demo__0release\", \"depth\": 1000}", "null")).contains("has no `stream`")
+    assert refusal(data_view(tree).replace("{\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}", "null")).contains("has no `stream`")
     assert refusal(data_view(tree).replace("__blood_demo__0release", "free")) == "bad view: the symbol `free` is not one of `demo`"
     assert refusal(data_view(tree).replace("__blood_demo__0release", "__blood_demo__parse")).contains("two functions have the symbol")
     assert refusal(data_view(data_fn("parse", "", CHAR, "null"))).contains("a `std.text.Char` crosses outside of a stream")

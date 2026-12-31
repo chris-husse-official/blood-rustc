@@ -249,10 +249,15 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         .Some(s) => {
             let rest = symbol_rest(name, s.release)
             if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `${s.release}` is not one of `$name`") }
+            if s.stack is .Some(stack) {
+                let rest = symbol_rest(name, stack.symbol)
+                if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `${stack.symbol}` is not one of `$name`") }
+            } else if view.types.any({ t => t.is_recursive }) { fail bad_view("a type holds itself, and the `stream` has no `stack`") }
             .Some(StreamNames {
                 received: head(mut taken, mut heads, "Received"), sent: head(mut taken, mut heads, "Sent"),
                 lend_words: head(mut taken, mut heads, "lend_words"), lend_texts: head(mut taken, mut heads, "lend_texts"),
-                release: head(mut taken, mut heads, "release_stream"), symbol: s.release.clone(), depth: s.depth
+                release: head(mut taken, mut heads, "release_stream"), symbol: s.release.clone(),
+                stack_end: head(mut taken, mut heads, "stack_end"), stack: s.stack.clone()
             })
         }
         .None => .None
@@ -879,11 +884,13 @@ priv struct Call {
     /// The stream with the arguments that cross in one, `""` if none does, and the lines that write them.
     priv sent: str
     priv writes: Vec<str>
+    /// Whether one of them can be nested without an end.
+    priv sends_deep: bool
 }
 
 pub fn Call.new(krate: Crate, f: Function) -> Call {
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
-    Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: [], has_self, sent: "", writes: [] }
+    Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: [], has_self, sent: "", writes: [], sends_deep: false }
 }
 
 /// The other types that get the method `f` as well: what Rust lends of its object, as `&` if it has `&self`, and as
@@ -1215,6 +1222,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             call.params.push("$name: ${sent_type(of.view())}")
             if call.sent == "" { call.sent = fresh(mut call.names, "sent") }
             let to = call.sent.clone()
+            if is_deep(krate, of.view()) { call.sends_deep = true }
             writing(mut streaming, of.view(), name, to, mut call.writes)
         }
         .Char | .List { .. } | .Boxed(_) | .Outcome { .. } | .Tuple(_) | .Array { .. } | .Map { .. } | .Set { .. } => {
@@ -1297,7 +1305,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
 pub fn Call.end_params(mut call: Call, krate: Crate) fails { RustImportFault } {
     if call.sent == "" { return }
     let .Some(names) = krate.streams else { fail bad_view("a value crosses in a stream, and it has no `stream`") }
-    call.before.push("let ${call.sent} = ${names.sent} {}")
+    call.before.push("let ${call.sent} = ${names.sent} {${if call.sends_deep { " stack: $SERVICE.${names.stack_end}().word " } else { "" }}}")
     call.before.append_cloned(call.writes)
     call.declared.push("@ptr words: [u64], words_len: u64, @ptr texts: [u8], texts_len: u64")
     call.passed.push("${call.sent}.words, ${call.sent}.words.len(), ${krate.text_bytes}(${call.sent}.texts), ${call.sent}.texts.len()")
