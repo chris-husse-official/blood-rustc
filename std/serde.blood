@@ -222,6 +222,13 @@ pub fn std.serde.sent<T: std.Serde>(value: T) -> std.serde.Sink {
     to
 }
 
+/// The same for a list, whatever holds its elements.
+pub fn std.serde.sent_all<T: std.Serde>(values: [T]) -> std.serde.Sink {
+    let to = std.serde.Sink.new()
+    serde_write_all(values, mut to)
+    to
+}
+
 /// The value that Rust has written into `words` and `text`. The code for an imported library calls this.
 pub fn std.serde.taken<T: std.Serde>(move words: std.Vec<u64>, move text: str) -> T {
     let from = std.serde.Source.new(move words, move text)
