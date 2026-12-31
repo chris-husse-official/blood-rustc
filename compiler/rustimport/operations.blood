@@ -5,11 +5,18 @@
 /// - An operation is a `linear` struct, so it ends, and once: with `wait` or `cancel`. After that Rust has dropped the
 ///   future and uses nothing of Blood's.
 /// - Until then it holds a lender for each object that it was started with as `&T`, so the checker refuses to release,
-///   move or change one. A text or a slice is copied, and any other object is the operation's own.
+///   move or change one. A text or a `&` slice is copied, and any other object is the operation's own.
+/// - What Rust may change until then, an object or a list, is a field of the operation. It is moved in, so nobody can
+///   read it, let alone free it, and `wait` and `cancel` give it back. It stays where it is in memory: an object is in a
+///   box, and the elements of a list are in a block of their own.
 /// - No other view has the type of such a lender, a `[Lender]`. The checker tells by types what a value may borrow from,
 ///   and a loop that starts operations with texts of its own would be refused if the lender looked like a text.
 /// - What it gives can be a value of one of Blood's types that the caller has chosen. Then its type says which, so
 ///   `wait` reads the type that Rust was told to make.
+/// - Who waits for several operations has a [[Crate.pending]] of each, which borrows from it: until that is gone nobody
+///   can wait for the operation or cancel it. The bell by which Rust wakes the thread is Rust's, and stays for as long as
+///   Rust may ring it, however the wait ends. A Blood task that is cancelled stops to wait, and the operation goes on
+///   until the task ends it: only then does it get back what the operation has.
 /// - It may move to another thread, and only one thread at a time may ask for its state. Rust has checked that what it
 ///   works on is `Send`, so another thread may use what it holds as `&T`.
 namespace blood.rustimport
@@ -48,12 +55,24 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
         }
         if !is_lent { fail bad_view("`${rust_name(f)}` lends a parameter that is no `&T`") }
     }
+    for i in start.taken {
+        let is_changed = i < f.params.len() && match f.params[i].type {
+            .Ref { mutable, .. } => mutable && Crate.known(krate, lent_object(f.params[i].type))?.def.kind is .Object { .. }
+            .Slice { mutable, .. } => mutable
+            _ => false
+        }
+        if !is_changed { fail bad_view("`${rust_name(f)}` takes a parameter that is no `&mut`") }
+    }
     // Nothing goes to `source` before it is known that Blood can have all of it.
     let (starters, its_ops): (str, Vec<str>) = ("", [])
-    put_start(krate, f, start, .Own, mut streaming, mut starters, mut its_ops)?
-    for by in lent_forms(krate, f)? { put_start(krate, f, start, by, mut streaming, mut starters, mut its_ops)? }
+    let held = put_start(krate, f, start, .Own, mut streaming, mut starters, mut its_ops)?
+    // What Rust lends is nobody's to give away.
+    if !start.taken.contains(0) {
+        for by in lent_forms(krate, f)? { let _ = put_start(krate, f, start, by, mut streaming, mut starters, mut its_ops)? }
+    }
     ops.append_move(move its_ops)
     let fields = std.text.join([ "    priv lender_$i: [${krate.lender}]\n" for i in start.lent], "")
+    for k in 0..held.len() { fields.push("    priv held_${start.taken[k]}: ${held[k]}\n") }
     source.push("""
 
 /// A call of $of that goes on in Rust. It ends with `wait` or `cancel`.
@@ -66,6 +85,15 @@ $fields}
     source.push(starters)
 
     let others = std.text.join([ ", lender_$i: _" for i in start.lent], "")
+    for i in start.taken { others.push(", held_$i: held_$i") }
+    given.held = [ "move held_$i" for i in start.taken]
+    if !held.is_empty() {
+        let types = held.clone()
+        let result = if ended.result is .Unit { "" } else { result_text(ended.result) }
+        if given.failure is .Some(e) { types.push("std.Result<${if result == "" { "()" } else { result }}, ${blood.print.escape_ident(e.def.name)}>") } else if result != "" { types.push(result) }
+        given.returns = " -> ${group(types)}"
+        given.fails_with = ""
+    }
     source.push("""
 
 /// Waits for the result of $of.
@@ -96,14 +124,24 @@ pub fn $started.wait_timeout$bounds(this: $type, timeout: std.time.Duration) -> 
     reply.word != 0
 }
 
+/// The same, until the caller's task is cancelled: that ends the wait early. `None` is no limit.
+pub fn $started.wait_cancel$bounds(this: $type, timeout: std.Option<std.time.Duration>) -> bool needs { $SERVICE } {
+    (try ${krate.wait_any}([this.pending()], timeout)) is .Ok(.Some(_))
+}
+
+/// For `${krate.wait_any}`: the operation stays as it is until then.
+pub fn $started.pending$bounds(this: $type) -> ${krate.pending} from { this } {
+    ${krate.pending} { operation: this.operation, pin: std.Pinned {}, lender: ${krate.lender_of}(this, 0, 0) }
+}
+
 /// Ends the operation where it is, and drops what it has. Rust doesn't use its arguments any more when this returns.
-pub fn $started.cancel$bounds(move this: $type) needs { $SERVICE } {
+pub fn $started.cancel$bounds(move this: $type)${if held.is_empty() { "" } else { " -> ${group(held)}" }} needs { $SERVICE } {
     let $started { operation, pin: _$others } = move this
     let token = std.rust.wait_begins()
     let reply = $cancel(operation)
     std.rust.wait_ends(token)
     assert reply.status == 0
-}
+${if held.is_empty() { "" } else { "    ${group(given.held)}\n" }}}
 
 """)
 }
@@ -113,15 +151,20 @@ priv fn in_brackets(types: Vec<str>, bound: str) -> str {
     if types.is_empty() { "" } else { "<${std.text.join([ "$t$bound" for t in types], ", ")}>" }
 }
 
-/// The function that starts `f`, with `self` as `by` says.
-priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+/// The function that starts `f`, with `self` as `by` says. Returns the types of what the operation has until it ends.
+priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) -> Vec<str> fails { RustImportFault, LeftOut } {
     let started = blood.print.escape_ident(start.type)
     let type = "$started${in_brackets(result_params(f), "")}"
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
     let reply = fresh(mut call.names, "reply")
     Call.add_types(mut call, krate, f)?
+    let held: Vec<str> = []
     for i in 0..f.params.len() {
+        if start.taken.contains(i) {
+            held.push(Call.add_taken(mut call, krate, f.params[i], i)?)
+            continue
+        }
         let shared: Shared = if !(by is .Own) && i == 0 { by } else { .Either }
         Call.add_param(mut call, krate, f.params[i], i, shared, start.lent.contains(i), mut streaming)?
     }
@@ -137,6 +180,7 @@ priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut strea
         }
         lenders.push(", lender_$i: ${krate.lender_of}($owner, 0, 0)")
     }
+    for i in start.taken { lenders.push(", held_$i: move ${call.called[i]}") }
     // A clause would name the `Option` or the `TRef`. Without one, the checker finds the object behind it.
     let from = if names.len() > 0 && !hands_on { " from { ${std.text.join(names, ", ")} }" } else { "" }
     let op = op_name(krate, start.symbol)?
@@ -150,10 +194,52 @@ pub fn ${function_path(starting(f), by)}${Call.signature(call)} -> $type$from ne
     put_waiting_call(op, call.passed, reply, false, mut call.names, mut source)
     source.push("    assert $reply.status == 0\n    $started { operation: $reply.word, pin: std.Unshared {}$lenders }\n}\n")
     if by is .Own { ops.push(wrapper_op(krate, op, call.declared, start.symbol)) }
+    held
+}
+
+/// The view of an operation, and the function that waits for the first of several.
+priv fn put_wait_any(krate: Crate, shared: Operations, mut source: str) fails { RustImportFault } {
+    let (first, listen, leave) = (op_name(krate, shared.first)?, op_name(krate, shared.listen)?, op_name(krate, shared.leave)?)
+    source.push("""
+
+/// An operation that goes on, while `${krate.wait_any}` waits for it.
+@derive(std.Copy)
+pub struct ${krate.pending} {
+    priv operation: u64
+    priv pin: std.Pinned
+    priv lender: [${krate.lender}]
+}
+
+/// Waits until one of these operations has ended, so that its `wait` returns at once, and says which: the first in the
+/// list, if there are several. The others go on. `None` at the end of `timeout`, if there is one. It fails when the task
+/// of the caller is cancelled.
+pub fn ${krate.wait_any}(operations: [${krate.pending}], timeout: std.Option<std.time.Duration>) -> std.Option<u64> needs { $SERVICE } fails { std.tasks.Cancelled } {
+    let all: std.Vec<u64> = [each.operation for each in operations]
+    let look = $SERVICE.$first(all, all.len())
+    assert look.status == 0
+    if look.word != 0 { return .Some(look.word - 1) }
+    let bell = $SERVICE.$listen(all, all.len(), { (bell: u64, _: std.ffi.Ctx) -> () => std.rust.ring(bell) }, std.ffi.Ctx.null())
+    assert bell.status == 0
+    let found = try std.rust.wait_for_bell(bell.word, timeout) { =>
+        let look = $SERVICE.$first(all, all.len())
+        assert look.status == 0
+        look.word
+    }
+    let left = $SERVICE.$leave(all, all.len(), bell.word)
+    assert left.status == 0
+    let found = found?
+    if found == 0 { .None } else { .Some(found - 1) }
+}
+
+""")
 }
 
 /// The wrappers that work for every operation.
 priv fn put_operation_ops(krate: Crate, shared: Operations, mut ops: Vec<str>) fails { RustImportFault } {
     ops.push(wrapper_op(krate, op_name(krate, shared.wait_for)?, ["operation: u64", "nanoseconds: u64"], shared.wait_for))
     ops.push(wrapper_op(krate, op_name(krate, shared.cancel)?, ["operation: u64"], shared.cancel))
+    let several = "@ptr operations: [u64], operations_len: u64"
+    ops.push(wrapper_op(krate, op_name(krate, shared.first)?, [several.clone()], shared.first))
+    ops.push(wrapper_op(krate, op_name(krate, shared.listen)?, [several.clone(), "ring: (u64, std.ffi.Ctx) -> ()", "ring_context: std.ffi.Ctx"], shared.listen))
+    ops.push(wrapper_op(krate, op_name(krate, shared.leave)?, [several, "bell: u64"], shared.leave))
 }

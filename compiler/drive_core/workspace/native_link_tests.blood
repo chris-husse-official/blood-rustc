@@ -636,7 +636,7 @@ test "unknown_view_refused" {
         // The number is read before anything a later schema may have moved.
         blood.drive.b2b_put(repo, "rust-out/view.bview.json", "{\"schema_version\": 7}")
         assert rust_says(rust_refusal(repo, RUST_LINUX), "schema_version 7")
-        blood.drive.b2b_put(repo, "rust-out/view.bview.json", "{\"schema_version\": 3}")
+        blood.drive.b2b_put(repo, "rust-out/view.bview.json", "{\"schema_version\": 4}")
         assert rust_says(rust_refusal(repo, RUST_LINUX), "cannot be read")
     }
 }

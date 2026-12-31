@@ -69,6 +69,9 @@ priv struct Crate {
     /// The struct that every wrapper returns.
     priv reply: str
     priv operations: Option<Operations>
+    /// The view of an operation, and the function that waits for several.
+    priv pending: str
+    priv wait_any: str
     /// What an operation keeps of an object is an empty slice of this struct: see [[put_operation]].
     priv lender: str
     /// The function that makes one.
@@ -145,6 +148,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
             }
         }
     }
+    if view.functions.any({ f => f.start is .Some(_) }) && krate.operations is .Some(o) { put_wait_any(krate, o, mut source)? }
     put_helpers(krate, mut streaming, mut source, mut ops)?
     put_streams(krate, mut streaming, mut source, mut ops)
     put_values(krate, mut source, mut ops)?
@@ -291,10 +295,11 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         .Some(v) => .Some(ValueNames { shape_of: head(mut taken, mut heads, "shape_of"), symbols: v.clone() })
         .None => .None
     }
+    let (pending, wait_any): (str, str) = if view.operations is .Some(_) { (head(mut taken, mut heads, "Pending"), head(mut taken, mut heads, "wait_any")) } else { ("", "") }
     let apart = "called_"
     while taken.items().any({ t => t.starts_with(apart) }) || view.functions.any({ f => f.params.any({ p => p.name.starts_with(apart) }) }) { apart.push("_") }
     let size_of = if view.exact.is_empty() { "std.rust.size_of" } else { head(mut taken, mut heads, "size_of") }
-    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values, size_of }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), pending, wait_any, lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values, size_of }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -353,7 +358,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
         .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } | .Closure(_) => 0
         .Value { .. } => fail bad_view("a field has the type of a type parameter")
         .Unit => 0
-        .Scalar(_) | .Char | .Ordering => 1
+        .Scalar(_) | .Char | .Duration | .Ordering => 1
         .Tuple(parts) => {
             let sum: u64 = 0
             for part in parts { sum += field_words(view, index, part, depth)? }
@@ -591,6 +596,7 @@ priv fn type_text(type: TypeUse) -> str {
         .Element(name) => blood.print.escape_ident(name)
         .Stream(of) => type_text(of.view())
         .Char => "std.text.Char"
+        .Duration => "std.time.Duration"
         .List { of, .. } => "std.Vec<${type_text(of.view())}>"
         .Boxed(of) => "std.Box<${type_text(of.view())}>"
         .Outcome { ok, error } => "std.Result<${type_text(ok.view())}, ${type_text(error.view())}>"
@@ -684,7 +690,7 @@ priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: V
 /// The words of a type the source has. An object has none: it is in its own slot.
 priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     match type {
-        .Scalar(_) | .Char | .Ordering | .Ref { .. } => 1
+        .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
         .Text | .Slice { .. } => 2
         .OwnedText | .OwnedList { .. } => 3
         .Element(_) => ELEMENT_WORDS
@@ -712,6 +718,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
         .Scalar(name) => scalar_of_word(name, word)
         // Traps if it is no character.
         .Char => "std.text.Char($word.to_u32())"
+        .Duration => "std.time.Duration { ns: $word.to_i64() }"
         .Tuple(parts) => {
             let (values, at, lent): (Vec<str>, u64, u64) = ([], offset, 0)
             for part in parts {
@@ -790,6 +797,7 @@ priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> 
     match type {
         .Scalar(name) => .Some([scalar_word(name, value)])
         .Char => .Some(["$value.to_u64()"])
+        .Duration => .Some(["$value.ns.to_u64()"])
         .Tuple(_) | .Array { .. } => {
             let words: Vec<str> = []
             for (of, part) in parts_of(type, value) {
@@ -818,6 +826,7 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
     match type {
         .Scalar(name) => ["$words[$at] = ${scalar_word(name, value)}"]
         .Char => ["$words[$at] = $value.to_u64()"]
+        .Duration => ["$words[$at] = $value.ns.to_u64()"]
         .Tuple(_) | .Array { .. } => {
             let (lines, next): (Vec<str>, u64) = ([], offset)
             for (of, part) in parts_of(type, value) {
@@ -970,6 +979,8 @@ priv struct Given {
     /// The parts of the signature.
     priv returns: str
     priv fails_with: str
+    /// What the call gives back in front of its result, which is then a `Result` if it can fail.
+    priv held: Vec<str>
 }
 
 /// Makes room for the result and passes it to the wrapper, which has that in front of the arguments. The parameters of
@@ -981,7 +992,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
     let back = if f.error is .Some(.Element(name)) { name.clone() } else { "" }
     if back != "" && f.result is .Stream(_) { fail LeftOut { why: "returns data of any size or a `$back`: Blood has no form for both" } }
     let failure = if back == "" { need_failure(krate, f)? } else { Option<Known>.None }
-    let failure_words = match failure { .Some(e) => if e.def.is_streamed { 6 } else { e.words }, .None => if back == "" { 0 } else { ELEMENT_WORDS } }
+    let failure_words = match failure { .Some(e) => if f.error is .Some(.Stream(_)) { 6 } else { e.words }, .None => if back == "" { 0 } else { ELEMENT_WORDS } }
     let words = std.num.max(words_of(krate, f.result), failure_words)
     if words > 1 {
         call.before.push("let $out: [u64; $words] = [0; $words]")
@@ -1003,7 +1014,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
         slots.push(slot)
     }
     let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
-    Given { words, out, reply, opaque, slots, rest: [], failure, back, returns: "", fails_with }
+    Given { words, out, reply, opaque, slots, rest: [], failure, back, returns: "", fails_with, held: [] }
 }
 
 /// Adds what the words of the result don't say: what is in the slot, and what a borrow comes from.
@@ -1068,10 +1079,21 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
     if given.failure is .Some(e) {
-        let failed = if e.def.is_streamed { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
-        source.push("    if $reply.status == 1 { fail $failed }\n")
+        // Plain data comes in a stream too, where it stands in for a type of another crate.
+        let failed = if f.error is .Some(.Stream(_)) { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
+        let left = if given.held.is_empty() { "fail $failed" } else {
+            let parts = given.held.clone()
+            parts.push(".Err($failed)")
+            "return ${group(parts)}"
+        }
+        source.push("    if $reply.status == 1 { $left }\n")
     }
-    if given.back != "" {
+    if !given.held.is_empty() {
+        let parts = given.held.clone()
+        let result = if f.result is .Unit { "" } else if f.result is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, f.result, out, "", 0, given.rest)? }
+        if given.failure is .Some(_) { parts.push(".Ok(${if result == "" { "()" } else { result }})") } else if result != "" { parts.push(result) }
+        source.push("    ${group(parts)}\n")
+    } else if given.back != "" {
         source.push("    if $reply.status == 1 { return .Err(std.rust.take<${blood.print.escape_ident(given.back)}>($out, 0)) }\n")
         let result = if f.result is .Unit { "()" } else { decoded(krate, f.result, out, "", 0, given.rest)? }
         source.push("    .Ok($result)\n")
@@ -1125,7 +1147,7 @@ priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, L
 /// The opaque types in the result, in its order. Fails if Blood can't take the result.
 priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImportFault, LeftOut } {
     match type {
-        .Unit | .Scalar(_) | .Char | .Ordering | .OwnedText | .OwnedList { .. } | .Element(_) | .Value { .. } => []
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Element(_) | .Value { .. } => []
         .Stream(of) => {
             need_streamed(krate, of.view())?
             []
@@ -1250,7 +1272,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
         }
         .Element(_) => call.add_element(krate, p.type, i)
         .Tuple(_) | .Array { .. } if holds_element(p.type) => call.add_element(krate, p.type, i)
-        .Unit | .Ordering | .Char | .Tuple(_) | .Array { .. } => call.add_plain(krate, p, p.type, i)?
+        .Unit | .Ordering | .Char | .Duration | .Tuple(_) | .Array { .. } => call.add_plain(krate, p, p.type, i)?
         .Value { .. } => call.add_value(krate, p.type, i)
         .Named { name: of, .. } => {
             let known = krate.known(of)?
@@ -1286,6 +1308,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                 return call.add_lent_element(to.view(), i)
             }
             if holds_element(to.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow of a value of a type parameter next to others: take a `&` of the value itself" } }
+            if mutable && (to.view() is .OwnedText | .OwnedList { .. }) { return call.add_changed(krate, to.view(), i)? }
             let .Named { name: of, .. } = to.view() else {
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
                 return call.add_plain(krate, p, to.view(), i)?
@@ -1328,6 +1351,43 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             }
         }
     }
+}
+
+/// A text or a list that Rust may change: it has a copy, and the caller's is what Rust makes of that. The two own their
+/// memory in different ways.
+fn Call.add_changed(mut call: Call, krate: Crate, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    let words = fresh(mut call.names, "${plain_name(name)}_words")
+    call.before.push("let $words: [u64; 3] = [0; 3]")
+    let streaming = Streaming {}
+    Call.add_param(mut call, krate, Field { name: name.clone(), type: type.clone() }, i, .Own, false, mut streaming)?
+    let last = call.params.len() - 1
+    call.params[last] = "mut $name: ${type_text(type)}"
+    call.declared.push("@ptr mut a${i}_out: [u64]")
+    call.passed.push("mut $words")
+    call.after.push("$name = ${decoded(krate, type, words, "", 0, [])?}")
+}
+
+/// An object or a list that a started operation may change: it is the operation's until that ends.
+pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    if p.type is .Slice { mutable: true, element } {
+        need_element(krate, "takes the slice `${p.name}`", element.view())?
+        let type = "std.Vec<${type_text(element.view())}>"
+        call.params.push("move $name: $type")
+        call.declared.push("@ptr mut a$i: ${type_text(p.type)}, a${i}_len: u64")
+        // The list cannot say how long it is while it is lent.
+        let len = fresh(mut call.names, "${plain_name(name)}_len")
+        call.before.push("let $len = $name.len()")
+        call.passed.push("mut $name, $len")
+        return type
+    }
+    let known = krate.known(lent_object(p.type))?
+    let type = type_text(p.type)
+    call.params.push("move $name: $type")
+    call.declared.push("@ptr mut a$i: [${known.raw}]")
+    call.passed.push("mut $name.cell.view_of_mut()")
+    type
 }
 
 /// Passes the stream that the arguments share, after all others.

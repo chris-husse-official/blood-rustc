@@ -29,7 +29,7 @@ priv fn data_types() -> str {
 
 priv fn data_view(functions: str) -> str {
     let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}"
-    "{\"schema_version\": 3, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
+    "{\"schema_version\": 4, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
 }
 
 priv fn data_fn(name: str, params: str, result: str, error: str) -> str {
@@ -93,6 +93,14 @@ priv fn Received.read_Block_Point(mut from: Received) -> std.Vec<Point> {
 """)
     // Nothing for what no function needs.
     assert !r.source.contains("Sent") && !r.source.contains("text_bytes")
+}
+
+/// Such as the plain data that stands in for an error of another crate: its type is plain, and it comes in a stream.
+test "renders_plain_data_that_fails_in_a_stream" {
+    let r = render(data_view(data_fn("open", "", WORD, of("stream", named_type("Point")))))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("let out: [u64; 6] = [0; 6]")
+    assert r.source.contains("if reply.status == 1 { fail Received.take_Point(out) }")
 }
 
 test "renders_arguments_in_a_stream" {
