@@ -30,13 +30,16 @@ test "a value of any type goes to Rust as words and a text" {
 test "a value of any type comes from Rust, too" {
     let read = demo_generic(demo_fn("", "read", demo_param("text", TEXT), "\"result\": $VALUE, \"error\": ${demo_named("Fault")}, \"borrows\": null"), demo_type("T", false, true))
     let next = demo_generic(demo_fn("", "next", "", demo_returns("{\"kind\": \"option\", \"of\": $VALUE}")), demo_type("T", false, true))
-    let source = render(demo_values(MESSAGE, "$read, $next"))?.source
+    let pair = demo_generic(demo_fn("", "pair", "", demo_returns("{\"kind\": \"tuple\", \"parts\": [$VALUE, $STRING]}")), demo_type("T", false, true))
+    let source = render(demo_values(MESSAGE, "$read, $next, $pair"))?.source
     for part in [
         "\npub fn read<T: std.Serde>(text: str) -> T needs { Rust } fails { Fault } {\n"
         "    let out: [u64; 6] = [0; 6]\n"
         "    std.serde.taken<T>(std.rust.vec<u64>(out[0], out[1], out[2]), std.rust.text(out[3], out[4], out[5]))\n"
         "\npub fn next<T: std.Serde>() -> std.Option<T> needs { Rust } {\n"
         "    if out[0] == 0 { .None } else { .Some(std.serde.taken<T>(std.rust.vec<u64>(out[1], out[2], out[3]), std.rust.text(out[4], out[5], out[6]))) }\n"
+        "\npub fn pair<T: std.Serde>() -> (T, str) needs { Rust } {\n"
+        "    (std.serde.taken<T>(std.rust.vec<u64>(out[0], out[1], out[2]), std.rust.text(out[3], out[4], out[5])), std.rust.text(out[6], out[7], out[8]))\n"
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
 

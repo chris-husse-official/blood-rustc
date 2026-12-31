@@ -64,7 +64,7 @@ pub fn call_type_ok(env: Env, mut s: State, t: blood.TyId, rule: CallTypeRule, a
 /// signature) and its arguments as ids of the body's table. Frame 0 is the body itself.
 priv struct BlockerFrame { path: blood.SlotPath, row: Option<u32>, args: Vec<blood.TyId>, id: u32 = 0 }
 
-priv const BLOCKER_MAX_DEPTH: u64 = 128
+priv const BLOCKER_MAX_DEPTH: u64 = blood.TYPE_CHAIN_MOST
 priv const BLOCKER_GENERIC_KEY_BIT: u64 = 1u64 << 63
 
 @derive(Copy)
@@ -194,7 +194,7 @@ priv fn blocker_sig(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, sig
     // reference, linear child or open argument) are never installed as shells.
     if bc.frames[fi].row is .Some(row) && env.sigs.shell(row.to_u64()) is .Some(facts) {
         let sh = bc.active.len() + facts.height().to_u64()
-        if sh > BLOCKER_MAX_DEPTH { fail gap(bc.at, blood.Feature.Ownership) }
+        if sh > BLOCKER_MAX_DEPTH { fail long_chain(bc.at) }
         if sh > bc.cur_high { bc.cur_high = sh }
         if facts.has(blood.SHELL_LINEAR) && !(bc.rule is CallTypeRule.LinearArgument) && !(bc.rule is CallTypeRule.NoReferences) && !(bc.rule is CallTypeRule.NoInteriorMut) {
             return Option.Some(CopyBlocker.Linear)
@@ -276,7 +276,7 @@ priv fn blocker_nominal_enter(env: Env, mut s: State, mut bc: BlockerContext, t:
     // Polymorphic recursion (`struct T<A> { next: Vec<T<Vec<A>>> }`) mints a new instance at every
     // level, so no key repeats: it is refused here, never walked forever.
     let d = bc.active.len()
-    if d >= BLOCKER_MAX_DEPTH { fail gap(bc.at, blood.Feature.Ownership) }
+    if d >= BLOCKER_MAX_DEPTH { fail long_chain(bc.at) }
     let row: Option<u32> = match resolved_row { .Some(r) => .Some(r.to_u32()), .None => .None }
     let generics = match row { Option.Some(r) => { let sig = env.sigs.sig_view(r.to_u64()); sig.generics.len() }, Option.None => env.own.generics.len() }
     if args.len() != generics { fail gap(bc.at, blood.Feature.Generics) }
@@ -597,7 +597,7 @@ priv fn blocker_walk_node(env: Env, mut s: State, mut bc: BlockerContext, fi: u6
 
 /// Shared-context walk over the selected `args`, rolling back temporary interning before returning
 /// or failing. A `State.blocker_cleared` hit skips populating local `cleared`/`cleared_tuples` for
-/// its descendants, so on an `.Ownership` depth refusal after a hit, retry once with `.Bypass` to
+/// its descendants, so on a `.Budget` depth refusal after a hit, retry once with `.Bypass` to
 /// preserve exact cold-walk verdicts.
 priv fn blocker_walk_selected(env: Env, mut s: State, generics: [blood.SigGeneric], args: [blood.TyId], want_linear: bool, rule: CallTypeRule, at: blood.Site) -> Option<(u64, CopyBlocker)> fails { blood.Unsupported } {
     let cut = ty_cut(s)
@@ -611,7 +611,7 @@ priv fn blocker_walk_selected(env: Env, mut s: State, generics: [blood.SigGeneri
         } catch {
             err => {
                 ty_cut_back(mut s, cut)
-                if bc.cache is .Hit && err.feature is .Ownership { continue(.Bypass) }
+                if bc.cache is .Hit && err.feature is .Budget { continue(.Bypass) }
                 fail err
             }
         }

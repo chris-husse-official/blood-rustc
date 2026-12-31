@@ -45,6 +45,7 @@ priv fn with_types(f: Function, type: TypeUse) -> TypeUse fails { RustImportFaul
         }
         .Ref { mutable, to } => .Ref { mutable, to: Box.new(with_types(f, to.view())?) }
         .Option(some) => .Option { some: Box.new(with_types(f, some.view())?) }
+        .Tuple(parts) => .Tuple([with_types(f, part)? for part in parts])
         _ => type.clone()
     }
 }
@@ -66,13 +67,21 @@ pub fn Call.add_types(mut call: Call, krate: Crate, f: Function) fails { RustImp
 }
 
 /// The type parameters of `f` that its result has: what waits for it has to know them.
-priv fn result_params(f: Function) -> Vec<str> { value_names(f.result) }
+priv fn result_params(f: Function) -> Vec<str> {
+    let names: Vec<str> = []
+    put_value_names(f.result, mut names)
+    names
+}
 
-priv fn value_names(type: TypeUse) -> Vec<str> {
+priv fn put_value_names(type: TypeUse, mut names: Vec<str>) {
     match type {
-        .Value { name, .. } => [blood.print.escape_ident(name)]
-        .Option(some) => value_names(some.view())
-        _ => []
+        .Value { name, .. } => {
+            let name = blood.print.escape_ident(name)
+            if !names.contains(name) { names.push(name) }
+        }
+        .Option(some) => put_value_names(some.view(), mut names)
+        .Tuple(parts) => for part in parts { put_value_names(part, mut names) }
+        _ => ()
     }
 }
 
