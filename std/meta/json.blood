@@ -474,6 +474,20 @@ priv fn json_plan_fields(mut b: std.meta.Builder, s: std.meta.Schema, owner_def:
                 }
             }
             let info: std.meta.DefInfo = std.meta.def_info(s, def)
+            if json_takes_the_rest(s, info.path) {
+                if slots.any({ other => other.policy.flatten }) {
+                    fail std.meta.Refused { field: f.name.clone(), reason: "only one map can take all other fields" }
+                }
+                // It has no name of its own, so no key can be meant for it.
+                let policy = JsonFieldPolicy { name: "", alias: "", participates: true, omit_empty: false, flatten: true, raw: false, presence: JsonPresence.Required }
+                let idx: u64 = slots.len()
+                slots.push(JsonSlot { field: f.clone(), policy, slot: std.Option.Some { value: idx } })
+                nodes.push(JsonPlanNode.Leaf { field_name: f.name.clone(), slot_idx: idx })
+                continue
+            }
+            if slots.any({ other => other.policy.flatten }) {
+                fail std.meta.Refused { field: f.name.clone(), reason: "put the map of all other fields after the flattened structs, or it would get their fields, too" }
+            }
             if info.path.starts_with("std.") && !info.path.contains("_tests.") {
                 fail std.meta.Refused {
                     field: f.name.clone(),
@@ -517,6 +531,11 @@ priv fn json_plan_fields(mut b: std.meta.Builder, s: std.meta.Schema, owner_def:
         }
     }
     nodes
+}
+
+/// Whether a `flatten` field of this type holds the fields that the struct does not know. Only `std.Serde` has that.
+priv fn json_takes_the_rest(s: std.meta.Schema, path: str) -> bool {
+    (path == "std.Map" || path == "std.BTreeMap") && std.meta.def_info(s, s.trait_def).path == "std.Serde"
 }
 
 /// Whether pair `(i, j, rank)` is the earlier refusal than `(best_i, best_j, best_rank)`.
