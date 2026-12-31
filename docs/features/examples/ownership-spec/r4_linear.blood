@@ -1,0 +1,16 @@
+namespace spec_r4_linear
+pub linear struct File { priv fd: u64, pub path: str, pub buf: Vec<u8>, pub at: u64 }
+
+/// The next byte, in the file's own buffer.
+pub fn File.next(mut f: File) -> [u8] from { f } {
+    f.at += 1
+    f.buf[f.at - 1..f.at]
+}
+
+/// `f` is lent out as `mut`, and what leads to no linear value stays readable: a text, a number, a list of bytes.
+/// Refused twin (`live_view` reading `f` itself): `r4_linear_refused.blood`.
+pub fn step(mut f: File) -> u64 {
+    let b = f.next()
+    let rest = f.buf.len() - f.at + f.path.len()
+    rest + b.len()
+}

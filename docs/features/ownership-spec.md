@@ -54,6 +54,15 @@ Use `w` after the push and the push is `live_view`. ([`r3`](examples/ownership-s
 With a view of `g.name` live, you can write `g.score`. Writing `g.name` is `live_view`.
 ([`r4`](examples/ownership-spec/r4.blood), [`r4_refused`](examples/ownership-spec/r4_refused.blood))
 
+A view that a call lends out of a `mut` argument also locks every `linear` value in that argument or
+behind it, such as an object of a Rust library. Such a value can't even be read while the view lives,
+because an operation that only reads it may free what the view shows. A public field that leads to no linear
+value stays readable: with `let l = f.line()` live, `f.path` is fine, and `f.size()` is `live_view`. A type
+parameter counts as linear if it is `?Discard`. A plain `T` can stand for a slice of linear values, so it
+counts if the call has a callback or a trait's operation that could use one.
+([`r4_linear`](examples/ownership-spec/r4_linear.blood),
+[`r4_linear_refused`](examples/ownership-spec/r4_linear_refused.blood))
+
 ### 5. A `mut` call conflicts only with what it can change
 
 `advance(mut g)` changes only `g.score`, so a view of `g.name` survives the call. `rename(mut g)` changes

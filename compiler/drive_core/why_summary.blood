@@ -780,6 +780,8 @@ priv struct AccessCause {
     /// Slice-holder tag on `LiveView` (`.Cloneable` advises `.to_vec()`; `.Uncloneable` omits copy
     /// advice).
     priv slice_kind: Option<SliceViewKind> = .None
+    /// Set if the access that `LiveView` refuses changes nothing itself.
+    priv reads: bool = false
     borrow_expr: Option<u32> = Option<u32>.None
     move_expr: Option<u32> = Option<u32>.None
     bind_expr: Option<u32> = Option<u32>.None
@@ -800,7 +802,7 @@ priv struct AccessCause {
 
 @derive(Copy)
 priv enum AccessCauseTag {
-    Local, View, Lender, Param, StorableParam, SliceView,
+    Local, View, Lender, Param, StorableParam, SliceView, Reads,
     BorrowExpr, MoveExpr, BindExpr, ArgExpr, OtherExpr, Binder,
     Overwrite, OverwritePart, OverwriteInPlace, OverwritePartial,
     MovedField, OverwrittenField, Capture,
@@ -814,6 +816,7 @@ priv fn parse_access_cause_tag(w: str) -> Option<AccessCauseTag> {
         "param" => .Some(.Param)
         "storable_param" => .Some(.StorableParam)
         "slice_view" => .Some(.SliceView)
+        "reads" => .Some(.Reads)
         "borrow_expr" => .Some(.BorrowExpr)
         "move_expr" => .Some(.MoveExpr)
         "bind_expr" => .Some(.BindExpr)
@@ -909,6 +912,7 @@ pub fn decode_access_cause(d: blood.Diag) -> AccessCause {
                     2 => .Some(.Uncloneable)
                     _ => .None
                 }
+                .Some(.Reads) => c.reads = val != 0
                 .Some(.BorrowExpr) => c.borrow_expr = .Some(val.to_u32())
                 .Some(.MoveExpr) => c.move_expr = .Some(val.to_u32())
                 .Some(.BindExpr) => c.bind_expr = .Some(val.to_u32())
@@ -1006,9 +1010,30 @@ priv fn aliased_call_verb(args: Vec<blood.DiagArg>) -> str {
     match args[args.len() - 1] { blood.DiagArg.Word { text } => text.clone(), _ => "uses" }
 }
 
+/// The same for a use of `loc` that a view which borrows it alone refuses, though the use itself may only read it. A
+/// value without a name has no `loc`.
+priv fn live_view_alone_clause(c: AccessCause, loc: Option<u64>, pres: Option<blood.Presentation>) -> str {
+    let (what, view) = if c.view is .Some(vw) && c.lender is .None {
+        let v = cause_local_word(c, vw, pres)
+        ("view $v borrows it to change it${at_expr_note("borrowed", c.borrow_expr)}", "using $v")
+    } else {
+        let of = if c.lender is .Some(len) { cause_local_word(c, len, pres) } else { "it" }
+        ("a view that borrows $of to change it is still live", "the view")
+    }
+    let copy = match c.slice_kind {
+        .None => " or `.clone()` it"
+        .Some(.Cloneable) => " or `.to_vec()` it"
+        .Some(.Uncloneable) => ""
+    }
+    let first = if copy == "" || view != "the view" { " first" } else { "" }
+    let used = if loc is .Some(l) { cause_local_word(c, l, pres) } else { "a value that has no name, such as the iterator of a `for`," }
+    "cannot use $used while $what — finish $view$first$copy"
+}
+
 /// Causal clause for `live_view`, switching `.clone()` advice to `.to_vec()` for cloneable slice
 /// holders and dropping copy advice for non-cloneable or linear slice holders.
 priv fn live_view_clause(c: AccessCause, pres: Option<blood.Presentation>) -> Option<str> {
+    if c.reads { return .Some(live_view_alone_clause(c, c.local, pres)) }
     let .Some(loc) = c.local else { return .None }
     if c.lender is .Some(len) {
         let h = cause_local_word(c, loc, pres)
