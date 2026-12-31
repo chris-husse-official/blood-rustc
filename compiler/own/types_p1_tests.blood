@@ -1353,7 +1353,12 @@ test "own types P1: open Kind cache hits still enforce the depth limit" {
     let dh = blood.zero_hash()
     let g = type_grants(dh, types, env, [], [])
     let memo = type_memo_new()
-    assert p1_walk_feature(g, types, env, mut memo, TypeQ.Kind, blood.Ordinal.of(0u64)) is Option.Some(blood.Feature.Budget)
+    let stack: Vec<StackFrame> = [StackFrame { id: 0u32, q: CrossingQ.Portable, guards: 0u32 }]
+    let refused = try { let _ = tm_walk_basic_sub(g, types, env, 0u32, TypeQ.Kind, mut memo, mut stack, 0u32, blood.Ordinal.of(0u64), 0u32, 0u32, 0u64)?; false }
+        catch { blood.Unsupported { feature, .. } => feature is .Budget }
+    assert refused
+    // The whole query then joins the ring's parts instead.
+    assert p1_walk_feature(g, types, env, mut type_memo_new(), TypeQ.Kind, blood.Ordinal.of(0u64)) is .None
 }
 
 priv fn p1_evict_feature(chain_len: u64) -> Option<blood.Feature> {

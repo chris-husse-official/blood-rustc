@@ -2085,16 +2085,122 @@ priv fn x64_provision(move req: DevCold, entries: Map<str, blood.dev.Entry>, glu
     )?
 }
 
-priv fn x64_project_delta(move inputs: Vec<compiler.UnitInput>, graph: DevGraphStamps, mut dir: DevDirectory, mut entries: Map<str, blood.dev.Entry>, mut image: blood.dev_x64.Image) -> bool needs { std.os.Libc } fails { EmitFault } {
+/// What a provider built for `objects` exposes, for [[DevShape]].
+priv fn x64_provider_shape(contract: DevContract, objects: Vec<compiler.ObjImage>) -> DevShape {
+    let shape = DevShape { key: contract.shape }
+    let c_names = Set.new<str>()
+    for image in objects {
+        for r in image.relocs {
+            if r.symbol.starts_with(compiler.X64_C_IMPORT) { let _ = c_names.insert_str_view(r.symbol) }
+            else if contract.consts.by_symbol.lookup(r.symbol) is .Some(digest) { shape.consts.insert_str_view(r.symbol, digest) }
+        }
+    }
+    shape.c_names = compiler.sorted_text(c_names.items_view())
+    shape
+}
+
+/// The constants `objects` read that the provider in `dir` doesn't hold with their current bytes.
+priv fn x64_missing_consts(contract: DevContract, dir: DevDirectory, objects: Vec<compiler.ObjImage>) -> Set<str> {
+    let missing = Set.new<str>()
+    if dir.shape.key == blood.zero_hash() { return missing }
+    for image in objects {
+        for r in image.relocs {
+            if contract.consts.by_symbol.lookup(r.symbol) is .Some(now) && dir.shape.consts.lookup(r.symbol) != .Some(now) {
+                let _ = missing.insert_str_view(r.symbol)
+            }
+        }
+    }
+    missing
+}
+
+/// Bake the constants `missing` names for [[x64_embed_consts]], by symbol.
+priv fn x64_baked_consts(mut cs: blood.query.QuerySession, contract: DevContract, missing: Set<str>) -> Option<Map<str, Vec<blood.dev_x64.StandaloneConst>>> needs { std.sys.Fs } fails { EmitFault } {
+    let prog = match contract.selection {
+        .Single(product) => (try cs.closed(product)).ok()
+        .Batch(batch) => (try cs.closed_test_batch(batch)).ok()
+    } ?? return .None
+    if prog.const_trap is .Trapped { return .None }
+    let nom_env = blood.link.DirectEmitEnv.of_nominals(prog.nominals)
+    let baked = Map.with_capacity<str, Vec<blood.dev_x64.StandaloneConst>>(missing.len())
+    for c in prog.consts {
+        let sym = blood.link.unit_const_sym(c.id) ?? return .None
+        let name = compiler.sym_ident(compiler.unit_sym_text(sym))
+        if !missing.contains(name) { continue }
+        let (row, _, _) = emit_const_shard_prep(c, prog, nom_env, .Value, contract.emitter)?
+        let .Ok(blobs) = x64_const_unit_blobs(row) else { return .None }
+        baked.insert(name, blobs)
+    }
+    if baked.len() != missing.len() { return .None }
+    .Some(baked)
+}
+
+/// Move each constant in `baked` that `image` reads into the image's own read-only data. A read
+/// loads the constant's address from the provider's table, so it gets a cell of its own to load
+/// from. `false` when a constant is out of reach of one unit: a stricter alignment than a unit's
+/// data has, or a pointer to something other than its own strings and buffers.
+priv fn x64_embed_consts(mut image: compiler.ObjImage, baked: Map<str, Vec<blood.dev_x64.StandaloneConst>>) -> bool {
+    let cells = Map.new<str, str>()
+    let sites: Vec<u64> = [i for i in 0u64..image.relocs.len() if baked.contains(image.relocs[i].symbol)]
+    for i in sites {
+        let name = image.relocs[i].symbol.clone()
+        if !(image.relocs[i].kind is .GotPcRel) { return false }
+        if !cells.contains(name) {
+            let blobs = baked.get_view(name) ?? return false
+            let own = Set.with_capacity<str>(blobs.len())
+            for b in blobs { let _ = own.insert_str_view(b.name) }
+            for b in blobs {
+                if b.align > blood.dev_x64.UNIT_RODATA_ALIGN { return false }
+                while image.rodata.len() % (if b.align > 8u64 { b.align } else { 8u64 }) != 0u64 { image.rodata.push(0u8) }
+                let at = image.rodata.len()
+                if b.zeroed { for _ in 0u64..b.size { image.rodata.push(0u8) } } else { image.rodata.append_copy(b.bytes) }
+                image.symbols.push(compiler.ObjSymDef { name: b.name.clone(), kind: .Local, section: .Rodata, at })
+                for r in b.relocs {
+                    let target = match r.target {
+                        .Const(target) => target.clone()
+                        _ => return false
+                    }
+                    if !own.contains(target) { return false }
+                    image.relocs.push(compiler.RelocSite { section: .Rodata, at: at + r.at, symbol: target, kind: .Abs64, addend: r.addend })
+                }
+            }
+            while image.rodata.len() % 8u64 != 0u64 { image.rodata.push(0u8) }
+            let cell = ".u_at_$name"
+            image.symbols.push(compiler.ObjSymDef { name: cell.clone(), kind: .Local, section: .Rodata, at: image.rodata.len() })
+            image.relocs.push(compiler.RelocSite { section: .Rodata, at: image.rodata.len(), symbol: name.clone(), kind: .Abs64, addend: 0i64 })
+            for _ in 0u64..8u64 { image.rodata.push(0u8) }
+            cells.insert(name.clone(), cell)
+        }
+        let cell = cells.get_cloned(name) ?? return false
+        image.relocs[i] = compiler.RelocSite { symbol: cell, kind: .Pc32, ..image.relocs[i].clone() }
+    }
+    true
+}
+
+/// Lower a delta and stage it into `image`, constants the provider lacks included.
+priv fn x64_project_delta(mut cs: blood.query.QuerySession, contract: DevContract, move inputs: Vec<compiler.UnitInput>, graph: DevGraphStamps, mut dir: DevDirectory, mut entries: Map<str, blood.dev.Entry>, mut image: blood.dev_x64.Image) -> bool needs { std.os.Libc, std.sys.Fs } fails { EmitFault } {
     if inputs.len() == 0 { return graph.changes.len() == 0 && dev_delta_fits(dir, graph) }
     let (plan, staged) = dev_stage_units(move inputs, graph, dir, entries, false)? ?? return dev_patch_miss("incompatible delta")
     for gd in plan.pool.defs.values_view() {
         let raw = blood.codec.pack(gd)
         if dir.glue.get_cloned(gd.sym) != .Some(emit_glue_def_key(raw.view_of())) { return dev_patch_miss("new glue") }
     }
+    if image.native {
+        for obj in plan.objects {
+            for r in obj.relocs {
+                if r.symbol.starts_with(compiler.X64_C_IMPORT) && !dir.shape.c_names.contains(r.symbol) { return dev_patch_miss("new C function ${r.symbol}") }
+            }
+        }
+    }
+    let missing = x64_missing_consts(contract, dir, plan.objects)
+    if missing.len() != 0u64 {
+        let baked = x64_baked_consts(mut cs, contract, missing)? ?? return dev_patch_miss("unavailable constant")
+        for i in 0u64..plan.objects.len() {
+            if !x64_embed_consts(mut plan.objects[i], baked) { return dev_patch_miss("constant out of reach") }
+        }
+    }
     x64_entries(mut entries, staged) ?? return dev_patch_miss("slot collision")
     let imports = Set.new<str>()
-    let units = x64_units(move plan.objects, false, mut entries, mut imports) ?? return dev_patch_miss("invalid fixups")
+    let units = x64_units(move plan.objects, image.native, mut entries, mut imports) ?? return dev_patch_miss("invalid fixups")
     blood.dev_x64.stage(mut image, units) ?? return dev_patch_miss("stage edit")
     for id in staged.keys_view() {
         if staged.get_cloned(id) is .Some(body) { dir.bodies.insert(id, body) }

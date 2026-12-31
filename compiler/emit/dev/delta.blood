@@ -96,10 +96,12 @@ priv fn dev_resolve_inlined_dep_hashes(inlined_syms: Vec<str>, sym_to_id: Map<st
     .Some([id.hex() for id in ordered])
 }
 
+/// Every unit of `graph` is a retained body or a change, and every body is a unit of `graph` or in
+/// `dir.shape.retired`.
 priv fn dev_delta_fits(dir: DevDirectory, graph: DevGraphStamps) -> bool {
-    if dir.provider != graph.provider_stamp { return false }
+    if dir.provider != graph.provider_stamp || dir.shape.retired.len() > dir.bodies.len() { return false }
     let seen = Set.with_capacity<blood.Hash>(graph.changes.len())
-    let count = dir.bodies.len()
+    let count = dir.bodies.len() - dir.shape.retired.len()
     let body_vals = dir.bodies.values_view()
     for c in graph.changes {
         if !seen.insert(c.id) || !graph.callees.contains(c.id) { return false }
@@ -110,7 +112,10 @@ priv fn dev_delta_fits(dir: DevDirectory, graph: DevGraphStamps) -> bool {
     if count != graph.callees.len() { return false }
     let body_keys = dir.bodies.keys_view()
     let has_changes = seen.len() != 0u64
+    let retired = Set.with_capacity<blood.Hash>(dir.shape.retired.len())
+    for id in dir.shape.retired { if graph.callees.contains(id) || !retired.insert(id) { return false } }
     for i in 0u64..body_keys.len() {
+        if retired.len() != 0u64 && retired.contains(body_keys[i]) { continue }
         let .Some(now) = graph.callees.lookup(body_keys[i]) else { return false }
         if body_vals[i].signature != now.signature { return false }
         let stamp_changed = body_vals[i].stamp != now.stamp
@@ -162,12 +167,16 @@ priv fn dev_stage_units<V>(move changed_units: Vec<compiler.UnitInput>, graph: D
             changed_syms.push((obj_sym, graph.changes[i].id))
         }
     }
+    // The runtime in a provider has only what some unit of its program used.
+    let provided: u8 = 0
+    for body in body_vals { provided = provided | body.uses }
     let staged = Map.with_capacity<blood.Hash, DevBody>(changed_units.len())
     let names = Set.with_capacity<str>(changed_units.len())
     // Move rather than clone compact type tables.
     for input in move changed_units {
         let c = graph.changes[plan.objects.len()]
         let now = graph.callees.lookup(c.id) ?? return .None
+        let entered_by_c = input.function.signal_safe || input.function.export_name is .Some
         let leaf_owners: Vec<str> = if input.leaves.len() > 0 {
             let is_macho = compiler.target_from_triple(input.target) is .Some(.Aarch64MacOs)
             [sym_to_owner.get(dev_obj_sym_of_raw(lf.sym, is_macho)) ?? "" for lf in input.leaves]
@@ -180,7 +189,8 @@ priv fn dev_stage_units<V>(move changed_units: Vec<compiler.UnitInput>, graph: D
             if body_vals[bi].symbol != symbol || body_vals[bi].uses != uses || !existing.contains_str(symbol) { return .None }
         } else {
             // `names.insert_str_view` above already rejects duplicate symbols within this batch.
-            if (!cold && uses != 0) || existing.contains_str(symbol) { return .None }
+            // C enters a signal handler or an export through the provider, which has no edge to a new one.
+            if !cold && (uses & ~provided != 0 || entered_by_c) || existing.contains_str(symbol) { return .None }
         }
         let inlined_deps: Vec<str> = if inlined_syms.len() > 0u64 {
             if any_leaves && !sym_to_id_ready {

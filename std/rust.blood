@@ -6,13 +6,14 @@ namespace std.rust
 priv fn from_parts<T>(data: u64, len: u64, cap: u64) -> buf<T> = @intrinsic("rt_buf_from_parts")
 
 /// The first `length` elements of the `malloc` block at `address`, which has room for `capacity` and belongs to the
-/// list from here on. There is no block if `capacity` is 0. Only for scalars.
+/// list from here on. There is no block if `capacity` is 0. `T` is a scalar or a struct with C's layout and without
+/// padding, of any size, whose alignment is at most `malloc`'s 16 bytes.
 pub fn vec<T: std.Copy>(address: u64, length: u64, capacity: u64) -> std.Vec<T> {
     if length == 0 {
         if capacity != 0 { std.rt.rt_free(address) }
         return std.Vec.new()
     }
-    let (data, cap) = std.rt.buf_adopt(address, length, capacity, std.mem.size_of<T>(), 0)
+    let (data, cap) = std.rt.buf_adopt(address, length, capacity, std.mem.size_of<T>(), std.mem.align_of<T>(), 0)
     std.Vec<T> { items: from_parts<T>(data, length, cap) }
 }
 
@@ -36,6 +37,23 @@ priv fn word_address(mut word: BoxWord) -> u64 = @intrinsic("atomic_addr")
 pub fn slot<T>() -> std.Box<T> {
     let word = BoxWord { address: std.rt.box_alloc_cell(0, std.mem.size_of<T>(), std.mem.align_of<T>(), 0) }
     std.rt.cell_load_at<std.Box<T>>(word_address(mut word))
+}
+
+/// One word on the stack.
+@derive(Copy)
+@repr(C)
+priv struct StackWord { priv word: u64 }
+
+@overflow(wrap)
+priv fn stack_address(word: StackWord) -> u64 = @intrinsic("atomic_addr")
+
+/// How many bytes of the stack are left, if it ends at the address `end`: about, and far too many for the caller of a
+/// function that is on another stack than that.
+@inline
+@overflow(wrap)
+pub fn stack_left(end: u64) -> u64 {
+    let here = StackWord { word: 0 }
+    stack_address(here) - end
 }
 
 /// The thread starts to wait in Rust: until [[wait_ends]], another one runs the pool's tasks in its place. Next to
