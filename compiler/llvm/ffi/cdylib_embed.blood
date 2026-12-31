@@ -386,20 +386,27 @@ priv fn unwind_cont_store_if_diff(s: UnwindContStore, target: LlvmTarget, st_lbl
     (cmp_insts, st_insts)
 }
 
-/// Saves `std.rt.TLS_CONT_STATE` into the wrapper's volatile `slot` and clears it to
+/// How a wrapper keeps the `std.rt.TLS_CONT_STATE` it was entered with. `Volatile` survives a `longjmp` or an unwind to
+/// the wrapper. `Plain` is for one that is left by its return only: LLVM then drops the save, the clear and the restore
+/// around a body that it has inlined and that does not touch the state.
+@derive(Copy)
+priv enum ContSlot { Volatile, Plain }
+
+/// Saves `std.rt.TLS_CONT_STATE` into the wrapper's `slot` and clears it to
 /// `CONT_STATE_RUNNING` on entry. Returns `(head, clr_insts)`: `head` saves the value and branches
 /// to `cs_sv_clr` only when it is non-running; `clr_insts` clears it to `CONT_STATE_RUNNING` and
 /// continues at `next_lbl`.
-priv fn export_cont_save_clear_blocks(mode: RtMode, target: LlvmTarget, slot: str, next_lbl: str) -> (Vec<str>, Vec<str>) {
+priv fn export_cont_save_clear_blocks(mode: RtMode, target: LlvmTarget, slot: str, next_lbl: str, kept: ContSlot = .Volatile) -> (Vec<str>, Vec<str>) {
     let idx_ty = if target_ptr_width(target) is .B32 { "i32" } else { "i64" }
     let off = std.rt.TLS_CONT_STATE
     let running = std.rt.CONT_STATE_RUNNING
     let tls_call = rt_tls_addr_call(mode, target, "@__blood_rt_tls")
+    let store = match kept { .Volatile => "store volatile", .Plain => "store" }
     let head: Vec<str> = [
         "%css_tp = $tls_call",
         "%css_p = getelementptr inbounds i8, ptr %css_tp, $idx_ty $off",
         "%css_cur = load i64, ptr %css_p, align 8",
-        "store volatile i64 %css_cur, ptr $slot, align 8",
+        "$store i64 %css_cur, ptr $slot, align 8",
         "%css_nz = icmp ne i64 %css_cur, $running",
         "br i1 %css_nz, label %cs_sv_clr, label %$next_lbl",
     ]
@@ -411,8 +418,8 @@ priv fn export_cont_save_clear_blocks(mode: RtMode, target: LlvmTarget, slot: st
 }
 
 /// [[export_cont_save_clear_blocks]] rendered as indented LLVM IR with its `cs_sv_clr` block.
-priv fn export_cont_save_clear_ir(mode: RtMode, target: LlvmTarget, slot: str, next_lbl: str) -> str {
-    let (head, clr_insts) = export_cont_save_clear_blocks(mode, target, slot, next_lbl)
+priv fn export_cont_save_clear_ir(mode: RtMode, target: LlvmTarget, slot: str, next_lbl: str, kept: ContSlot = .Volatile) -> str {
+    let (head, clr_insts) = export_cont_save_clear_blocks(mode, target, slot, next_lbl, kept)
     let out = ""
     for i in move head { out.push("  $i\n") }
     out.push("cs_sv_clr:\n")

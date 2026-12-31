@@ -583,7 +583,8 @@ test "expand_cfg copies, deduplicates, guards, and gates Op.Intrinsic.closure" {
         params: [], captures: [], ret: ty0, body: intrinsic_closure_body([self_id]),
     }
     assert !x_closure_liftable(x, self_outer, 0)
-    assert x_block_ok_in_lifted(x, self_outer.body, 0) is .Some(_)
+    // The caller calls itself out of a closure of its own as well.
+    assert x_block_ok_in_lifted(x, self_outer.body, 0) is .None
 
     let oob_outer = CfgClosure {
         params: [], captures: [], ret: ty0, body: intrinsic_closure_body([oob_id]),
@@ -3671,7 +3672,7 @@ test "P173: @inline callee in lifted closure catches handled failure and refuses
     assert xt_lift_refusal(xt_raising_caller(sigs, err)?, sigs, move bodies_plain).contains("uncaught failure")
 }
 
-test "P173: @inline callee in lifted closure accepts local arena region and refuses caller arena or SelfRef" {
+test "P173: @inline callee in lifted closure accepts local arena region and SelfRef, and refuses caller arena or Member" {
     let sigs = xt_sigs_with_spawn()
 
     // Local `Op.Enter..Op.Leave` inside the block covers slice `Op.Make` cleanly.
@@ -3699,16 +3700,25 @@ test "P173: @inline callee in lifted closure accepts local arena region and refu
     b_arena.return_value(r_arena)?
     assert xt_lift_refusal(b_arena.finish(blood.Sigs.empty())?, sigs, xt_bodies_slots(xt_callee_in_lifted(false)?)).contains("arena")
 
-    // `Callee.SelfRef` inside the block is refused.
-    let b_self = xt_builder(0)
-    let ch_self = b_self.detached_block(blood.Ordinal.of(0), 0)
-    let _ = ch_self.call(blood.Ordinal.of(0), blood.Callee.SelfRef, [], [], [], [])?
-    let u_self = xt_unit(mut ch_self)?
-    ch_self.return_value(u_self)?
-    let ct_self = xt_closure(mut b_self, ch_self.finish(blood.Sigs.empty())?, [], [], [])?
-    let r_self = xt_call(mut b_self, 0, [Arg.Temp { temp: ct_self }], [blood.Binder.Move], [])?
-    b_self.return_value(r_self)?
-    assert xt_lift_refusal(b_self.finish(blood.Sigs.empty())?, sigs, xt_bodies_slots(xt_callee_in_lifted(false)?)).contains("recursive")
+    // `Callee.SelfRef` inside the block still names the caller, in the closure of the callee, and `Member` is refused.
+    for callee in [blood.Callee.SelfRef, blood.Callee.Member { index: 0 }] {
+        let b_self = xt_builder(0)
+        let ch_self = b_self.detached_block(blood.Ordinal.of(0), 0)
+        let _ = ch_self.call(blood.Ordinal.of(0), callee, [], [], [], [])?
+        let u_self = xt_unit(mut ch_self)?
+        ch_self.return_value(u_self)?
+        let ct_self = xt_closure(mut b_self, ch_self.finish(blood.Sigs.empty())?, [], [], [])?
+        let r_self = xt_call(mut b_self, 0, [Arg.Temp { temp: ct_self }], [blood.Binder.Move], [])?
+        b_self.return_value(r_self)?
+        let caller = b_self.finish(blood.Sigs.empty())?
+        if callee is blood.Callee.Member {
+            assert xt_lift_refusal(caller, sigs, xt_bodies_slots(xt_callee_in_lifted(false)?)).contains("recursive")
+        } else {
+            let out = expand_cfg(caller, sigs, blood.zero_hash(), xt_kind(), xt_bodies_slots(xt_callee_in_lifted(false)?))? ?? fail NotFound {}
+            assert out.cfg.closures.rows.any(|c| c.body.ops.rows.any(|op| op is Op.Call { callee: blood.Callee.SelfRef, .. }))
+            out.cfg.validate()?
+        }
+    }
 }
 
 test "P173: calling block formal twice across outer/closure or using it as a value inside a closure is refused" {

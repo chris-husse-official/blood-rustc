@@ -1036,6 +1036,21 @@ test "a block passes to an inline call the value that the inline call around it 
     }
 }
 
+test "a block in a closure of an inline function calls the function that the block is in" {
+    let start = "struct Big { n: u64 }\n$CP4_EACH"
+    let entry = "fn entry() -> u64 { let b = Big { n: 3u64 }; let r = count"
+    let plain = "$start fn count(d: u64, b: Big) -> u64 { if d == 0u64 { 1u64 } else { each(b, |x: u64| -> u64 { x + count(d - 1u64, b) }) } }\n"
+    assert cp4("$plain$entry(2u64, b); r + done(move b) }\n", 5250) == "ok 34"
+    let nested = "$start fn count(d: u64, b: Big) -> u64 { if d == 0u64 { 1u64 } else { each(b, |x: u64| -> u64 { each(b, |y: u64| -> u64 { x * y + count(d - 1u64, b) }) }) } }\n"
+    // One level is 2 * (3 * 3 + ..): 9 + 4 * 1 + 4 * 3 + 2 * 3.
+    assert cp4("$nested$entry(1u64, b); r + done(move b) }\n", 5251) == "ok 34"
+    let generic = "$start fn count<T>(d: u64, t: T, b: Big) -> u64 { if d == 0u64 { 1u64 } else { each(b, |x: u64| -> u64 { x + count<T>(d - 1u64, t, b) }) } }\n"
+    assert cp4("$generic$entry<bool>(2u64, true, b); r + done(move b) }\n", 5253) == "ok 34"
+    // What the block takes from the caller is still refused.
+    let taken = "$start fn count(d: u64, move b: Big) -> u64 { if d == 0u64 { done(move b) } else { each(Big { n: 1u64 }, |x: u64| -> u64 { x + count(d - 1u64, move b) }) } }\n"
+    assert cp4("$taken$entry(2u64, move b); r }\n", 5252).starts_with("rejected ")
+}
+
 test "a block in such a call neither changes nor takes the value" {
     let seed: u64 = 5240
     for call in ["each", "once"] {
