@@ -95,6 +95,14 @@ priv fn Received.read_Block_Point(mut from: Received) -> std.Vec<Point> {
     assert !r.source.contains("Sent") && !r.source.contains("text_bytes")
 }
 
+/// Such as the plain data that stands in for an error of another crate: its type is plain, and it comes in a stream.
+test "renders_plain_data_that_fails_in_a_stream" {
+    let r = render(data_view(data_fn("open", "", WORD, of("stream", named_type("Point")))))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("let out: [u64; 6] = [0; 6]")
+    assert r.source.contains("if reply.status == 1 { fail Received.take_Point(out) }")
+}
+
 test "renders_arguments_in_a_stream" {
     let params = "${one_field("a", of("stream", list_of(STR, false)))}, ${one_field("n", WORD)}, ${one_field("b", of("stream", of("option", named_type("Tree"))))}"
     let r = render(data_view(data_fn("take", params, "{\"kind\": \"unit\"}", "null")))?

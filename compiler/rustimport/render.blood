@@ -981,7 +981,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
     let back = if f.error is .Some(.Element(name)) { name.clone() } else { "" }
     if back != "" && f.result is .Stream(_) { fail LeftOut { why: "returns data of any size or a `$back`: Blood has no form for both" } }
     let failure = if back == "" { need_failure(krate, f)? } else { Option<Known>.None }
-    let failure_words = match failure { .Some(e) => if e.def.is_streamed { 6 } else { e.words }, .None => if back == "" { 0 } else { ELEMENT_WORDS } }
+    let failure_words = match failure { .Some(e) => if f.error is .Some(.Stream(_)) { 6 } else { e.words }, .None => if back == "" { 0 } else { ELEMENT_WORDS } }
     let words = std.num.max(words_of(krate, f.result), failure_words)
     if words > 1 {
         call.before.push("let $out: [u64; $words] = [0; $words]")
@@ -1068,7 +1068,8 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
     if given.failure is .Some(e) {
-        let failed = if e.def.is_streamed { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
+        // Plain data comes in a stream too, where it stands in for a type of another crate.
+        let failed = if f.error is .Some(.Stream(_)) { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
         let left = if given.held.is_empty() { "fail $failed" } else {
             let parts = given.held.clone()
             parts.push(".Err($failed)")
@@ -1364,7 +1365,10 @@ pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fai
         let type = "std.Vec<${type_text(element.view())}>"
         call.params.push("move $name: $type")
         call.declared.push("@ptr mut a$i: ${type_text(p.type)}, a${i}_len: u64")
-        call.passed.push("mut $name, $name.len()")
+        // The list cannot say how long it is while it is lent.
+        let len = fresh(mut call.names, "${plain_name(name)}_len")
+        call.before.push("let $len = $name.len()")
+        call.passed.push("mut $name, $len")
         return type
     }
     let known = krate.known(lent_object(p.type))?

@@ -90,7 +90,7 @@ test "an operation has what it changes, and gives it back" {
     for part in [
         "\npub linear struct StartedRopeRead {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv held_0: Rope\n    priv held_1: std.Vec<u8>\n}\n"
         "\npub fn Rope.start_read(move this: Rope, move into: std.Vec<u8>) -> StartedRopeRead needs { Rust } {\n"
-        "Rust.op0start_Rope__read(mut this.cell.view_of_mut(), mut into, into.len())\n"
+        "    let into_len = into.len()\n    let reply = Rust.op0start_Rope__read(mut this.cell.view_of_mut(), mut into, into_len)\n"
         "    StartedRopeRead { operation: reply.word, pin: std.Unshared {}, held_0: move this, held_1: move into }\n}\n"
         "\npub fn StartedRopeRead.wait(move this: StartedRopeRead) -> (Rope, std.Vec<u8>, std.Result<u64, Fault>) needs { Rust } {\n    let StartedRopeRead { operation: operation, pin: _, held_0: held_0, held_1: held_1 } = move this\n"
         "    if reply.status == 1 { return (move held_0, move held_1, .Err("
