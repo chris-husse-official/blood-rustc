@@ -84,6 +84,8 @@ priv struct Crate {
     priv streams: Option<StreamNames>
     /// The function that ties an empty view to two others.
     priv lent_by_both: str
+    /// What Rust asks of values that it keeps: see [[glue_source]].
+    priv glues: Vec<Glue>
     /// If any function takes or gives values of Blood's own types.
     priv values: Option<ValueNames>
 }
@@ -142,6 +144,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
+    for g in krate.glues { if source.contains("(${g.name}<") { source.push(glue_source(g)) } }
     if source.contains("[${krate.lender}]") {
         source.push("\n/// Nothing. An empty slice of it stands for an object that has to stay as it is.\n@repr(C)\npriv struct ${krate.lender} { priv words: [u64; 1] }\n")
     }
@@ -272,11 +275,12 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     let helpers: Vec<Helper> = [Helper { function: f.clone(), name: head(mut taken, mut heads, f.name) } for f in view.helpers]
     let lent_by_both = fresh(mut taken, "lent_by_both")
     heads.insert(lent_by_both.clone())
+    let glues = glues(view, mut taken, mut heads)
     let values: Option<ValueNames> = match view.values {
         .Some(v) => .Some(ValueNames { shape_of: head(mut taken, mut heads, "shape_of"), symbols: v.clone() })
         .None => .None
     }
-    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, streams, lent_by_both, values }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, streams, lent_by_both, glues, values }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -344,7 +348,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
         .Array { of, len } => array_words(field_words(view, index, of.view(), depth)?, len)?
         .OwnedText | .OwnedList { .. } => 3
         .Option(some) => 1 + field_words(view, index, some.view(), depth)?
-        .Named(name) => {
+        .Named { name, .. } => {
             let def = view.types[type_at(index, name)?]
             if !is_plain(def) { fail LeftOut { why: "holds the object `$name`" } }
             try { plain_words(view, index, def, depth + 1)? } catch {
@@ -352,6 +356,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
                 _ => ?
             }
         }
+        .Element(_) => fail bad_view("a type holds a value of a type parameter in the open")
         .Text | .Slice { .. } | .Ref { .. } => fail LeftOut { why: "holds a borrow" }
     }
 }
@@ -398,7 +403,7 @@ priv fn owns_list(krate: Crate, type: TypeUse) -> bool {
         .Option(some) => owns_list(krate, some.view())
         .Tuple(parts) => parts.any({ part => owns_list(krate, part) })
         .Array { of, .. } => owns_list(krate, of.view())
-        .Named(name) => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).any({ f => owns_list(krate, f.type) })
+        .Named { name, .. } => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).any({ f => owns_list(krate, f.type) })
         _ => false
     }
 }
@@ -420,7 +425,7 @@ priv fn lent_parts(type: TypeUse) -> Vec<TypeUse> {
 /// The object that a value refers to, below any number of `Option`s, and `""` if there is none.
 priv fn lent_object(type: TypeUse) -> str {
     match type {
-        .Ref { to, .. } => if to.view() is .Named(name) { name.clone() } else { "" }
+        .Ref { to, .. } => if to.view() is .Named { name, .. } { name.clone() } else { "" }
         .Option(some) => lent_object(some.view())
         _ => ""
     }
@@ -438,7 +443,8 @@ priv fn lent_mut(type: TypeUse) -> bool {
 /// Whether a function lends the object `def`, and the crate leaves the names free that this takes: see [[need_result]].
 priv fn is_lent(view: View, index: Map<str, u64>, def: TypeDef, mutable: bool) -> bool {
     let own = if mutable { mut_name(def.name) } else { ref_name(def.name) }
-    def.kind is .Object { .. } && !index.contains(own) && !index.contains(any_name(def.name))
+    // Blood cannot yet lend a generic object as one of its own.
+    def.kind is .Object { .. } && def.elements.is_empty() && !index.contains(own) && !index.contains(any_name(def.name))
         && handed_types(view).any({ type => lent_parts(type).any({ part => lent_object(part) == def.name && lent_mut(part) == mutable }) })
 }
 
@@ -473,7 +479,7 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
     let name = blood.print.escape_ident(known.def.name)
     let doc = if known.def.is_message { "\n/// The error `${known.def.name}` of `${krate.name}`, of which Rust gives the text." }
         else { "\n/// `${krate.name}::${known.def.name}`" }
-    let itself: TypeUse = .Named(known.def.name.clone())
+    let itself: TypeUse = .Named { name: known.def.name.clone(), of: [] }
     let is_copy = if known.def.is_streamed { is_copied(krate, itself) } else { !owns_list(krate, itself) }
     let derives = "@derive(${if is_copy { "std.Copy, " } else { "" }}std.Eq${if known.def.is_key { ", std.Ord, std.Hash" } else { "" }})"
     match known.def.kind {
@@ -492,20 +498,20 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
         }
         .Object { size, drop, .. } => {
             put_storage(krate, known, size, "@repr(C)", mut source)
-            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
+            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name${angled(element_parameters(known.def.elements))} {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
             let rest = lender_fields(known, { _ => "_" })
             let op = op_name(krate, drop)?
             source.push("""
 
 /// Drops the Rust value and frees its storage.
-pub fn $name.release(move this: $name) needs { $SERVICE } {
+pub fn $name.release${angled(element_parameters(known.def.elements))}(move this: ${name}${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}) needs { $SERVICE } {
     let $name { cell, pin: ${if is_shared(known) { "pin" } else { "_" }}$rest } = move this
-${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(mut cell.view_of_mut())
+${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(${if known.def.elements.is_empty() { "" } else { "${element_sizes(known.def.elements)}, " }}mut cell.view_of_mut())
     assert reply.status == 0
 }
 
 """)
-            ops.push("priv fn ${blood.print.escape_ident(op)}(@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
+            ops.push("priv fn ${blood.print.escape_ident(op)}(${if known.def.elements.is_empty() { "" } else { "sizes: u64, " }}@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
             if known.is_lent || known.is_lent_mut { put_any(known, mut source) }
             if known.is_lent { put_ref(krate, known, mut source) }
             if known.is_lent_mut { put_mut(krate, known, mut source) }
@@ -676,7 +682,7 @@ priv fn is_c_struct(krate: Crate, def: TypeDef) -> bool {
     let .Struct { fields } = def.kind else { return false }
     fields.len() > 0 && fields.all({ f => match f.type {
         .Scalar(_) => true
-        .Named(name) => krate.index.lookup(name) is .Some(i) && is_c_struct(krate, krate.types[i].def)
+        .Named { name, .. } => krate.index.lookup(name) is .Some(i) && is_c_struct(krate, krate.types[i].def)
         _ => false
     } })
 }
@@ -709,7 +715,8 @@ priv fn type_text(type: TypeUse) -> str {
         .OwnedText => "str"
         .OwnedList { element } => "std.Vec<$element>"
         .Option(some) => "std.Option<${type_text(some.view())}>"
-        .Named(name) => blood.print.escape_ident(name)
+        .Named { name, of } => "${blood.print.escape_ident(name)}${angled([blood.print.escape_ident(p) for p in of])}"
+        .Element(name) => blood.print.escape_ident(name)
         .Stream(of) => type_text(of.view())
         .Char => "std.text.Char"
         .List { of, .. } => "std.Vec<${type_text(of.view())}>"
@@ -729,6 +736,7 @@ priv fn result_text(type: TypeUse) -> str {
     match type {
         .Text => "view str"
         .Option(some) => "std.Option<${result_text(some.view())}>"
+        .Ref { to, .. } if to.view() is .Element(_) => "view ${type_text(to.view())}"
         .Tuple(parts) => "(${std.text.join([result_text(part) for part in parts], ", ")})"
         .Ref { mutable, to } => {
             let of = type_text(to.view())
@@ -788,7 +796,7 @@ priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut s
 /// no value that owns a list, so there is only the first one for it.
 priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: Vec<str>, mut source: str) {
     let name = blood.print.escape_ident(known.def.name)
-    let owns = owns_list(krate, .Named(known.def.name.clone()))
+    let owns = owns_list(krate, .Named { name: known.def.name.clone(), of: [] })
     source.push("\npriv fn ${known.decode}(words: [u64], at: u64) -> $name {\n")
     for line in made { source.push("    $line\n") }
     source.push("}\n")
@@ -804,6 +812,7 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
         .Scalar(_) | .Char | .Ordering | .Ref { .. } => 1
         .Text | .Slice { .. } => 2
         .OwnedText | .OwnedList { .. } => 3
+        .Element(_) => ELEMENT_WORDS
         // Where the words and the texts are.
         .Stream(_) | .Value { .. } => 6
         .Option(some) => 1 + words_of(krate, some.view())
@@ -813,7 +822,7 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
             sum
         }
         .Array { of, len } => words_of(krate, of.view()) * len
-        .Named(name) => match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 }
+        .Named { name, .. } => match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 }
         _ => 0
     }
 }
@@ -849,7 +858,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             "std.rust.$from($word, $words[${word_at(base, offset + 1)}], $words[${word_at(base, offset + 2)}])"
         }
         .Option(some) => "if $word == 0 { .None } else { .Some(${decoded(krate, some.view(), words, base, offset + 1, rest)?}) }"
-        .Named(name) => match krate.index.lookup(name) {
+        .Named { name, .. } => match krate.index.lookup(name) {
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
             _ => rest[0].clone()
         }
@@ -858,6 +867,8 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             let lend = for l in krate.lends { if l.type == text { break l.name.clone() } } else { "" }
             "$lend(${rest[0]}, $word, $words[${word_at(base, offset + 1)}])"
         }
+        .Element(name) => "std.rust.take<${blood.print.escape_ident(name)}>($words, ${word_at(base, offset)})"
+        .Ref { to, .. } if to.view() is .Element(_) => "std.rust.lent<${type_text(to.view())}, str>(${rest[0]}, $word)"
         .Value { name, .. } => {
             let (list, text): (TypeUse, TypeUse) = (.OwnedList { element: "u64" }, .OwnedText)
             "std.serde.taken<$name>(${decoded(krate, list, words, base, offset, rest)?}, ${decoded(krate, text, words, base, offset + 3, rest)?})"
@@ -911,7 +922,7 @@ priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> 
             }
             .Some(move words)
         }
-        .Named(name) => {
+        .Named { name, .. } => {
             let .Some(i) = krate.index.lookup(name) else { return .None }
             let .Struct { fields } = krate.types[i].def.kind else { return .None }
             let words: Vec<str> = []
@@ -946,7 +957,7 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
             lines.push("}")
             lines
         }
-        .Named(name) => match krate.index.lookup(name) {
+        .Named { name, .. } => match krate.index.lookup(name) {
             .Some(i) => ["${krate.types[i].encode}($value, mut $words, $at)"]
             .None => []
         }
@@ -993,6 +1004,8 @@ priv struct Call {
     priv passed_on: Vec<(Source, str)>
     /// The type parameters.
     priv generics: Vec<str>
+    /// The statements behind the call.
+    priv after: Vec<str>
     /// Whether the first parameter is the value whose method this is.
     priv has_self: bool
     /// The stream with the arguments that cross in one, `""` if none does, and the lines that write them.
@@ -1006,7 +1019,7 @@ pub fn Call.new(krate: Crate, f: Function) -> Call {
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
     let names = krate.heads.clone()
     for g in f.generics { names.insert(g.name.clone()) }
-    Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), has_self, sent: "", writes: [], sends_deep: false }
+    Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), after: [], has_self, sent: "", writes: [], sends_deep: false }
 }
 
 /// The other types that get the method `f` as well: what Rust lends of its object, as `&` if it has `&self`, and as
@@ -1034,6 +1047,7 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
     let call = Call.new(krate, f)
     // Rust's names go first: the other names in the body make way for them.
     call.name_params(f)
+    call.add_elements(krate, f)?
     let given = call.add_result(krate, f)?
     call.add_types(krate, f)?
     let owns = given.opaque is .Some(known) && known.def.kind is .Object { .. }
@@ -1059,8 +1073,7 @@ priv fn function_path(f: Function, by: Shared) -> str {
 
 /// The parameters in Blood, with those for types.
 pub fn Call.signature(call: Call) -> str {
-    let generics = if call.generics.is_empty() { "" } else { "<${std.text.join(call.generics, ", ")}>" }
-    "$generics(${std.text.join(call.params, ", ")})"
+    "${angled(call.generics)}(${std.text.join(call.params, ", ")})"
 }
 
 /// What a call gives, and what its body calls the places for it.
@@ -1114,7 +1127,7 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
     // How many lifetimes each part has.
     let lent = lent_parts(f.result)
     let counts: Vec<u64> = []
-    for part in lent { counts.push(if part is .Ref { .. } { krate.known(lent_object(part))?.def.lifetimes + 1 } else { 1 }) }
+    for part in lent { counts.push(if lent_object(part) != "" { krate.known(lent_object(part))?.def.lifetimes + 1 } else { 1 }) }
     let count: u64 = match given.opaque { .Some(known) => known.def.lifetimes, .None => 0 }
     for own in counts { count += own }
     if f.borrows.len() != count {
@@ -1133,7 +1146,7 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
         let lenders: Vec<str> = []
         for n in first..first + counts[i] {
             // Ownership analysis wants a returned view to come from a call or a parameter, and not from a literal.
-            lenders.push(if !(lent[i] is .Ref { .. }) && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { call.lender(krate, f, f.borrows[n], lent[i] is .Ref { .. })? })
+            lenders.push(if lent_object(lent[i]) == "" && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { call.lender(krate, f, f.borrows[n], lent[i] is .Ref { .. })? })
         }
         first += counts[i]
         given.rest.push(std.text.join(lenders, ", "))
@@ -1152,13 +1165,14 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     for line in call.before { source.push("    $line\n") }
     let (reply, out) = (given.reply.clone(), given.out.clone())
     put_waiting_call(op_name(krate, symbol)?, call.passed, reply, f.is_async, mut call.names, mut source)
+    for line in call.after { source.push("    $line\n") }
     source.push(if given.failure is .Some(_) { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
     // Neither `()` nor an object alone has words to look at.
     let is_read = given.words > 0 || given.failure is .Some(_) || (given.opaque is .None && !(f.result is .Unit))
     if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
     if given.failure is .Some(e) {
-        let failed = if e.def.is_streamed { taking(mut streaming, krate, .Named(e.def.name.clone()), out)? } else { "${e.decode}($out, 0)" }
+        let failed = if e.def.is_streamed { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
         source.push("    if $reply.status == 1 { fail $failed }\n")
     }
     if f.result is .Stream(of) { source.push("    ${taking(mut streaming, krate, of.view(), out)?}\n") }
@@ -1206,7 +1220,7 @@ priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, L
 /// The opaque type in the result, if it has one. Fails if Blood can't take the result.
 priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustImportFault, LeftOut } {
     match type {
-        .Unit | .Scalar(_) | .Char | .Ordering | .OwnedText | .OwnedList { .. } | .Value { .. } => .None
+        .Unit | .Scalar(_) | .Char | .Ordering | .OwnedText | .OwnedList { .. } | .Element(_) | .Value { .. } => .None
         .Stream(of) => {
             need_streamed(krate, of.view())?
             .None
@@ -1228,7 +1242,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustIm
         }
         .Closure(_) => fail bad_view("a closure that is no parameter")
         .Option(some) => need_result(krate, some.view())?
-        .Named(name) => {
+        .Named { name, .. } => {
             let known = krate.known(name)?
             if is_plain(known.def) { .None } else { .Some(known.to_owned()) }
         }
@@ -1239,8 +1253,13 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustIm
             .None
         }
         .Ref { mutable, to } => {
+            if to.view() is .Element(_) {
+                if mutable { fail bad_view("a result lends a `&mut` of a value of a type parameter") }
+                return .None
+            }
             let name = lent_object(type)
             if name == "" || !(krate.known(name)?.def.kind is .Object { .. }) { fail bad_view("a reference to a `${type_text(to.view())}` in a result") }
+            if !krate.known(name)?.def.elements.is_empty() { fail LeftOut { why: "returns a `&$name`: Blood cannot borrow an object that has type parameters from another one" } }
             for own in [if mutable { mut_name(name) } else { ref_name(name) }, any_name(name)] {
                 need_name(own)?
                 if krate.index.contains(own) { fail LeftOut { why: "returns a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
@@ -1253,7 +1272,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustIm
 /// The type the function fails with, if it can fail.
 priv fn need_failure(krate: Crate, f: Function) -> Option<Known> fails { RustImportFault, LeftOut } {
     let .Some(error) = f.error else { return .None }
-    let .Named(name) = unstreamed(error) else {
+    let .Named { name, .. } = unstreamed(error) else {
         fail LeftOut { why: "fails with `${type_text(error)}`: a Blood failure is an exposed struct or enum" }
     }
     let known = krate.known(name)?
@@ -1281,7 +1300,7 @@ fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_field: 
     let param = f.params[source.param]
     let name = call.called[source.param]
     let of = match param.type {
-        .Named(of) => of.clone()
+        .Named { name: of, .. } => of.clone()
         _ => lent_object(param.type)
     }
     let known: Option<Known> = if of == "" { .None } else { .Some(krate.known(of)?.to_owned()) }
@@ -1363,11 +1382,14 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
         }
         .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `$type` crosses outside of a stream")
         .Option(some) => {
-            if is_optional(krate, some.view())? { call.add_optional(krate, p, some.view(), i, shared is .Own)? } else { call.add_plain(krate, p, p.type, i)? }
+            if holds_element(some.view()) { call.add_element(p.type, i) }
+            else if lends_element(some.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
+            else if is_optional(krate, some.view())? { call.add_optional(krate, p, some.view(), i, shared is .Own)? } else { call.add_plain(krate, p, p.type, i)? }
         }
+        .Element(_) => call.add_element(p.type, i)
         .Unit | .Ordering | .Char | .Tuple(_) | .Array { .. } => call.add_plain(krate, p, p.type, i)?
         .Value { name: of, .. } => call.add_value(krate, of, i)
-        .Named(of) => {
+        .Named { name: of, .. } => {
             let known = krate.known(of)?
             match known.def.kind {
                 .Struct { .. } | .Enum { .. } => call.add_plain(krate, p, p.type, i)?
@@ -1383,7 +1405,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                     let rest = lender_fields(known, { n => kept[n].clone() })
                     call.params.push("move $name: $type")
                     let pin = if is_shared(known) { fresh(mut call.names, "${plain_name(name)}_pin") } else { "_" }
-                    call.before.push("let $type { cell: $cell, pin: $pin$rest } = move $name")
+                    call.before.push("let ${blood.print.escape_ident(of)} { cell: $cell, pin: $pin$rest } = move $name")
                     if pin != "_" { call.before.push("std.Linear.consume(move $pin)") }
                     call.declared.push("@ptr mut a$i: [${known.raw}]")
                     call.passed.push("mut $cell.view_of_mut()")
@@ -1396,7 +1418,11 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
                 return call.add_value(krate, of, i)
             }
-            let .Named(of) = to.view() else {
+            if to.view() is .Element(_) {
+                if mutable { fail bad_view("a parameter is a `&mut` of a value of a type parameter") }
+                return call.add_lent_element(to.view(), i)
+            }
+            let .Named { name: of, .. } = to.view() else {
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
                 return call.add_plain(krate, p, to.view(), i)?
             }
@@ -1457,7 +1483,7 @@ priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } el
 priv fn is_optional(krate: Crate, some: TypeUse) -> bool fails { RustImportFault, LeftOut } {
     match some {
         .Text | .Slice { .. } | .Ref { .. } => true
-        .Named(name) => !is_plain(krate.known(name)?.def)
+        .Named { name, .. } => !is_plain(krate.known(name)?.def)
         _ => false
     }
 }
@@ -1486,7 +1512,7 @@ fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u
             call.passed.push(if some is .Text { "${krate.text_bytes}($held), $held.len()" } else { "$held, $held.len()" })
             if lends { call.add_lender(krate, name, "some", Source { param: i, lifetime: .None }) }
         }
-        .Named(of) => {
+        .Named { name: of, .. } => {
             let known = krate.known(of)?
             let raw = fresh(mut call.names, "${short}_raw")
             let empty = empty_storage(known)
@@ -1589,7 +1615,7 @@ priv fn plain_name(name: str) -> str { blood.codec.normalize_raw_ident_path(name
 priv fn need_element(krate: Crate, what: str, element: TypeUse) fails { RustImportFault, LeftOut } {
     let fits = match element {
         .Scalar(_) => true
-        .Named(name) => is_c_struct(krate, krate.known(name)?.def)
+        .Named { name, .. } => is_c_struct(krate, krate.known(name)?.def)
         _ => false
     }
     if !fits { fail LeftOut { why: "$what, whose elements Blood lays out differently" } }

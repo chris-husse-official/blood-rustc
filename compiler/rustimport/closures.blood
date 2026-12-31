@@ -100,7 +100,7 @@ priv fn is_given(krate: Crate, type: TypeUse) -> bool {
         .Stream(of) => !is_copied(krate, of.view())
         .Option(some) => is_given(krate, some.view())
         .Tuple(_) | .Array { .. } => owns_list(krate, type)
-        .Named(name) => is_object(krate, name) || owns_list(krate, type)
+        .Named { name, .. } => is_object(krate, name) || owns_list(krate, type)
         _ => false
     }
 }
@@ -113,7 +113,7 @@ priv fn is_object(krate: Crate, name: str) -> bool {
 priv fn is_moved(krate: Crate, type: TypeUse) -> bool {
     match type {
         .Option(some) => is_moved(krate, some.view())
-        .Named(name) => is_object(krate, name)
+        .Named { name, .. } => is_object(krate, name)
         _ => false
     }
 }
@@ -206,7 +206,7 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
     let value = match type {
         .Unit => "()"
         .Scalar(name) => scalar_of_word(name, words[0])
-        .Named(_) if words.is_empty() && opaque is .Some(_) => rest[0].clone()
+        .Named { .. } if words.is_empty() && opaque is .Some(_) => rest[0].clone()
         _ => {
             let all = fresh(mut call.names, "words$n")
             made.lines.push("let $all: [u64; ${words.len()}] = [${std.text.join(words, ", ")}]")
@@ -264,7 +264,7 @@ priv fn Call.answered(mut call: Call, krate: Crate, a: Answered, value: str, to:
     lines.append_move(move encoded(krate, a.type, value, words, "", 0))
     let is_tagged = match a.type {
         .Option(_) | .Ordering => true
-        .Named(name) => krate.index.lookup(name) is .Some(i) && krate.types[i].def.kind is .Enum { .. }
+        .Named { name, .. } => krate.index.lookup(name) is .Some(i) && krate.types[i].def.kind is .Enum { .. }
         _ => false
     }
     // Which variant it is goes into the status.

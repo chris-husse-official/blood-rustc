@@ -1,0 +1,69 @@
+namespace std.rust
+
+@derive(Eq, Ord, Hash)
+priv struct Order { priv id: u64, priv name: str, priv lines: Vec<str> }
+
+/// More than Rust keeps in place.
+@derive(Eq, Ord, Hash)
+priv struct Large { priv head: str, priv parts: [u64; 8] }
+
+priv fn order(id: u64) -> Order { Order { id, name: "order number $id, a name that has a buffer", lines: ["first line of the order", "second"] } }
+
+/// In the heap, because the functions write there by address, as Rust does, and the checker does not see that.
+priv fn words_of() -> Vec<u64> { Vec.filled(8, 0) }
+
+/// Rust's part: moves the words, asks for a copy, compares, and drops one of the two.
+priv fn round_trip<T: Clone + Eq + Ord + Hash>(value: T) {
+    let (here, there) = (words_of(), words_of())
+    put<T>(move value.clone(), mut here.view_of_mut(), 0)
+    let (a, b) = (words_address(here.view_of()), words_address(there.view_of()))
+    let _ = clone_value<T>(a, b)
+    assert eq_values<T>(a, b) == 1
+    assert cmp_values<T>(a, b) == 1
+    assert hash_value<T>(b) == std.Hash.hash<T>(value)
+    let seen: view T = lent<T, str>("", a)
+    assert std.Eq.eq<T>(seen, value)
+    let _ = drop_value<T>(a)
+    // The words are gone after the last use of their owner, and an address is none.
+    assert here.len() == 8
+    let back = take<T>(there.view_of(), 0)
+    assert std.Eq.eq<T>(back, value)
+    let lent_words = words_of()
+    put_lent<T>(value, mut lent_words.view_of_mut(), 0)
+    assert std.Eq.eq<T>(lent<T, str>("", words_address(lent_words.view_of())), value)
+    // What Rust may keep of it does not need it.
+    let _ = clone_value<T>(words_address(lent_words.view_of()), b)
+    end_lent<T>(lent_words.view_of(), 0)
+    assert std.Eq.eq<T>(take<T>(there.view_of(), 0), value)
+    assert std.Eq.eq<T>(back, value)
+}
+
+test "a value goes to Rust and back, whatever its size" {
+    round_trip<u8>(7)
+    round_trip<u64>(1 << 60)
+    round_trip<()>(())
+    round_trip<str>("short")
+    round_trip<str>("a text that is too long to be kept in the handle itself")
+    let text = "before the text that is too long to be kept in the handle, after"
+    round_trip<str>(text[11..56])
+    round_trip<Vec<str>>(["one", "a text that is too long to be kept in the handle itself"])
+    round_trip<Order>(order(3))
+    round_trip<Large>(Large { head: "a text that is too long to be kept in the handle itself", parts: [1, 2, 3, 4, 5, 6, 7, 8] })
+}
+
+test "sizes" {
+    assert size_of<()>() == 1 && size_of<u8>() == 1 && size_of<u64>() == 1
+    assert size_of<str>() == 3 && size_of<Vec<u64>>() == 3
+    assert size_of<Order>() == 8
+    assert size_of<Large>() == 1
+}
+
+priv fn glue<T: Clone + Eq>(asked: u64, a: u64, b: u64) -> u64 {
+    match asked { 0 => drop_value<T>(a), 1 => clone_value<T>(a, b), _ => eq_values<T>(a, b) }
+}
+
+test "each type has code of its own" {
+    let of_text: Vec<u64> = [code_of(glue<str>) for _ in 0..2]
+    assert of_text[0] != 0 && of_text[0] == of_text[1]
+    assert of_text[0] != code_of(glue<u64>)
+}

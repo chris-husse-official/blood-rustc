@@ -48,6 +48,8 @@ priv struct TypeDef {
     priv is_key: bool
     /// How many lifetimes an opaque type has. For each, a value keeps what it borrows from.
     priv lifetimes: u64
+    /// The type parameters of an object.
+    priv elements: Vec<Element>
 }
 
 /// Where a borrow in a result comes from: a parameter that lends, or, with `lifetime`, what a parameter borrows
@@ -92,8 +94,10 @@ priv enum TypeUse {
     /// `core::cmp::Ordering`
     Ordering
     Option { some: Box<TypeUse> }
-    /// One of the view's types.
-    Named { name: str }
+    /// One of the view's types. If it is generic: `of` which type parameters of the function.
+    Named { name: str, of: Vec<str> }
+    /// A value of the type that Blood gives for this type parameter.
+    Element { name: str }
     /// A result or a parameter that crosses in a stream. Lists other than [[OwnedList]], boxes, `Result`s, maps and
     /// sets stand in no other place.
     Stream { of: Box<TypeUse> }
@@ -133,6 +137,8 @@ priv struct Function {
     /// Whether it returns a future in Rust. Its wrapper waits until that is done.
     priv is_async: bool
     priv start: Option<Start>
+    /// Its type parameters, with those of its type.
+    priv elements: Vec<Element>
 }
 
 /// The other way to call an `async` function: `symbol` starts it, `wait` waits for what it gives.
@@ -241,8 +247,10 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
     if lifetimes > MOST_LIFETIMES || (lifetimes > 0 && !(kind is .Object { .. } | .Inline { .. })) {
         fail bad_view("byte ${c.offset()}: a type with $lifetimes lifetimes")
     }
+    let elements = read_elements(c)?
+    if !elements.is_empty() && !(kind is .Object { .. }) { fail bad_view("byte ${c.offset()}: a type with type parameters that is no object") }
     TypeDef {
-        name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes,
+        name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes, elements,
         is_streamed: read_mark(c, "stream")?, is_recursive: read_mark(c, "recursive")?, is_key: read_mark(c, "key")?
     }
 }
@@ -340,7 +348,8 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
         "closure" => .Closure { of: Box.new(read_closure(c)?) }
-        "named" => .Named { name: c.field("name")?.as_str()? }
+        "named" => .Named { name: c.field("name")?.as_str()?, of: read_names(c)? }
+        "element" => .Element { name: read_name(c)? }
         "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
         "char" => .Char
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
@@ -398,7 +407,8 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         error,
         borrows,
         is_async: called is .Some(_),
-        start
+        start,
+        elements: read_elements(c)?
     }
 }
 
