@@ -210,6 +210,21 @@ pub fn std.serde.Source.take_text(mut from: std.serde.Source) -> str {
 /// Traps if anything is left.
 pub fn std.serde.Source.finish(move from: std.serde.Source) { assert from.at == from.words.len() }
 
+/// `value` for Rust to read. The code for an imported library calls this.
+pub fn std.serde.sent<T: std.Serde>(value: T) -> std.serde.Sink {
+    let to = std.serde.Sink.new()
+    std.Serde.write<T>(value, mut to)
+    to
+}
+
+/// The value that Rust has written into `words` and `text`. The code for an imported library calls this.
+pub fn std.serde.taken<T: std.Serde>(move words: std.Vec<u64>, move text: str) -> T {
+    let from = std.serde.Source.new(move words, move text)
+    let value = std.Serde.read<T>(mut from)
+    from.finish()
+    value
+}
+
 /// How many elements to make room for. A wrong length must not cost more than the words that came.
 @inline
 priv fn serde_room(from: std.serde.Source, len: u64) -> u64 { std.num.min(len, from.words.len() - from.at) }
