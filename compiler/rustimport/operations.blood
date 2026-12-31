@@ -32,7 +32,7 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     given_types.append_move(move element_parameters(f.elements))
     let bounds = angled(given_types)
     let held_types = result_params(f)
-    held_types.append_move(move element_parameters(f.elements))
+    held_types.append_move(move held_parameters(f.elements))
     let of = "`${krate.name}::${rust_name(f)}`"
     let starter = starting(f)
     need_name("${start.type}")?

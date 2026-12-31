@@ -144,12 +144,13 @@ test "an operation cannot have what Rust lends" {
 
 /// What the operation gives and has is of the types of its own type, whatever Rust is told about them.
 test "an operation with values of any type" {
-    let bounds = "std.Clone + std.Portable + std.Shareable + std.Storable"
+    let held = "std.Ends + std.Portable + std.Shareable + std.Storable"
+    let bounds = "?std.Discard + $held"
     let next = demo_taking(demo_fn("Table", "next", demo_param("self", demo_table(true)), demo_returns("{\"kind\": \"option\", \"of\": ${demo_element("V")}}")), "StartedTableNext", "[]", "[0]")
     let offer = demo_taking(demo_fn("Table", "offer", "${demo_param("self", demo_table(true))}, ${demo_param("value", demo_element("V"))}", "\"result\": $UNIT, \"error\": ${demo_element("V")}, \"borrows\": null"), "StartedTableOffer", "[]", "[0]")
     let source = render(demo_operations(TABLE, "${demo_elements(BOTH, next)}, ${demo_elements(BOTH, offer)}"))?.source
     for part in [
-        "\npub linear struct StartedTableNext<K: $bounds + std.Eq + std.Hash, V: $bounds> {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv held_0: Table<K, V>\n}\n"
+        "\npub linear struct StartedTableNext<K: $held + std.Eq + std.Hash, V: $held> {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv held_0: Table<K, V>\n}\n"
         "\npub fn Table.start_next<K: $bounds + std.Eq + std.Hash, V: $bounds>(move this: Table<K, V>) -> StartedTableNext<K, V> needs { Rust } {\n"
         "(move this: StartedTableNext<K, V>) -> (Table<K, V>, std.Option<V>) needs { Rust } {\n"
         "(move this: StartedTableNext<K, V>) -> Table<K, V> needs { Rust } {\n"
