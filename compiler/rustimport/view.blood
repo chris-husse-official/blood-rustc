@@ -25,7 +25,14 @@ priv struct TypeDef {
     priv kind: TypeKind
     /// Whether it stands for an error of which only the text crosses: a struct with the field `message`.
     priv is_message: bool
+    /// How many lifetimes an opaque type has. For each, a value keeps what it borrows from.
+    priv lifetimes: u64
 }
+
+/// Where a borrow in a result comes from: a parameter that lends, or, with `lifetime`, what a parameter borrows
+/// itself for that lifetime of its type.
+@derive(Copy, std.Eq)
+priv struct Source { priv param: u64, priv lifetime: Option<u64> }
 
 priv enum TypeKind {
     /// Crosses as words, field by field.
@@ -56,6 +63,8 @@ priv enum TypeUse {
     /// `Vec` of a scalar, by its name in Rust: `usize` and `isize` have take functions of their own.
     OwnedList { element: str }
     Ref { mutable: bool, to: Box<TypeUse> }
+    /// `core::cmp::Ordering`
+    Ordering
     Option { some: Box<TypeUse> }
     /// One of the view's types.
     Named { name: str }
@@ -70,8 +79,8 @@ priv struct Function {
     /// The result, or `T` of a `Result<T, E>`.
     priv result: TypeUse
     priv error: Option<TypeUse>
-    /// The parameter the result borrows from.
-    priv borrows: Option<u64>
+    /// The sources of each lifetime in the result, in the order of its type. None: the borrow is good forever.
+    priv borrows: Vec<Vec<Source>>
 }
 
 priv fn read_view(text: str) -> View fails { RustImportFault } {
@@ -178,8 +187,15 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
         "inline" => .Inline { size: c.field("size")?.as_u64()? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
-    TypeDef { name: read_name(c)?, kind, is_message: kind_name == "message" }
+    let lifetimes = c.opt_u64("lifetimes")? ?? 0
+    if lifetimes > MOST_LIFETIMES || (lifetimes > 0 && !(kind is .Object { .. } | .Inline { .. })) {
+        fail bad_view("byte ${c.offset()}: a type with $lifetimes lifetimes")
+    }
+    TypeDef { name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes }
 }
+
+/// More than any real type has. It keeps the source of a broken view small.
+priv const MOST_LIFETIMES: u64 = 16
 
 /// The name of a type, a variant or a function. They end up in the source, so text that is no name stops here.
 priv fn read_name(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
@@ -247,6 +263,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
     let kind = c.field("kind")?.as_str()?
     match kind {
         "unit" => .Unit
+        "ordering" => .Ordering
         scalar if blood_scalar(scalar) != "" => .Scalar { name: blood_scalar(scalar) }
         "string" => .OwnedText
         "vec" => .OwnedList { element: read_element(c.field("of")?)? }
@@ -264,13 +281,29 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         .Some(e) => .Some(read_type_use(e)?)
         .None => .None
     }
+    let name = read_name(c)?
+    let params = read_params(c.field("params")?)?
+    let borrows: Vec<Vec<Source>> = []
+    if c.opt_field("borrows")? is .Some(list) {
+        let rest = list
+        while rest.next_elem()? is .Some(lifetime) {
+            let sources: Vec<Source> = []
+            let left = lifetime
+            while left.next_elem()? is .Some(source) {
+                let source = Source { param: source.field("param")?.as_u64()?, lifetime: source.opt_u64("lifetime")? }
+                if source.param >= params.len() { fail bad_view("`$name` borrows from a parameter it does not have") }
+                sources.push(source)
+            }
+            borrows.push(sources)
+        }
+    }
     Function {
         owner: c.opt_str("owner")?,
-        name: read_name(c)?,
+        name,
         symbol: c.field("symbol")?.as_str()?,
-        params: read_params(c.field("params")?)?,
+        params,
         result: read_type_use(c.field("result")?)?,
         error,
-        borrows: c.opt_u64("borrows")?
+        borrows
     }
 }

@@ -237,7 +237,7 @@ test "unsafe_uses_refused" {
 
 /// A function that lends an object, which the crate `geom` does not have.
 priv const COUNTER_VIEW: str = """
-{"owner": "Polygon", "name": "counter", "symbol": "__blood_geom__Polygon__counter", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "DropCounter"}}, "error": null, "borrows": 0},
+{"owner": "Polygon", "name": "counter", "symbol": "__blood_geom__Polygon__counter", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "DropCounter"}}, "error": null, "borrows": [[{"param": 0}]]},
 """
 
 test "diagnostic_names_view" {
