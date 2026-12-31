@@ -79,6 +79,7 @@ fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature,
             .Slice | .IoVecs => {
                 a.lanes.push(p.lane(false, 8))
                 a.lanes.push(p.lane(false, if cp is .IoVecs { 4 } else { 8 }))
+                a.checked = c.c_checked_elem(b, t, cp)?
             }
             .Callback | .Block => fail NativeGap.Call(.MarshalledCArg(sig.symbol.clone()))
             .TargetIntPtr => fail NativeGap.Call(.TargetWidthCOutWordFor(sig.symbol.clone()))
@@ -95,18 +96,133 @@ fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature,
                 if cp is .CStr { a.scratch = p.temp(280, 8) }
                 if stack { a.lanes.push(.Stack(p.spill(8, 8))) }
                 else { a.lanes.push(p.lane(cp is .Float, size)) }
+                a.checked = c.c_checked_elem(b, t, cp)?
             }
         }
+        if a.checked is .Some { a.scratch = p.temp(C_TAGS_SCRATCH, 8) }
         p.args.push(a)
     }
     p
 }
+/// Scratch of a checked slice: its pointer and length, then the cursor and end that each fixed
+/// array on the way to a tag saves around its own loop.
+priv const C_TAGS_SCRATCH: u64 = 16 * (TAG_WALK_DEPTH + 2)
+
+/// The element type to check once C has written through `cp`, a slice held in a `ty`: `.None` when
+/// C only reads it, or when any bytes are a valid element.
+priv fn NativeCode.c_checked_elem(mut c: NativeCode, b: NativeBody, ty: u32, cp: CParam) -> Option<u32> fails { NativeGap } {
+    let nullable = match cp {
+        .Slice { writable: true } => false
+        .SlicePtr { writable: true, nullable } => nullable
+        _ => return .None
+    }
+    let at = if nullable { native_c_inner(b, c.memo, ty)? } else { ty }
+    if b.m.types[at.to_u64()] is .View { elem } | .Mut { elem } { at = elem }
+    let (.Buf { elem } | .Slice { elem }) = b.m.types[at.to_u64()] else { return .None }
+    if !has_foreign_tags(b.m, mut c.memo, elem, 0) { return .None }
+    // LLVM refuses a nullable one too. An element without bytes gives the walk no end to reach.
+    if !c.x86() || nullable || c.size(b, elem)? == 0 { fail NativeGap.Call(.ValidatedCSlice) }
+    .Some(elem)
+}
+
+/// Trap `assertion_failed` unless the `ty` at `Ptr + off`, which C may have written, is valid: a
+/// `bool` byte past 1 or a tag past its enum's variants is not. The same walk as LLVM's
+/// `foreign_tags_ir`: a tagged enum's payload is checked under the variant its tag names. Keeps
+/// `Ptr` and `A3`; `save` is a free pair of scratch words.
+priv fn NativeCode.c_tags(mut c: NativeCode, b: NativeBody, ty: u32, off: i32, save: i32, depth: u64) fails { NativeGap } {
+    if !has_foreign_tags(b.m, mut c.memo, ty, depth) { return }
+    match b.m.types[ty.to_u64()] {
+        .Bool => {
+            c.read(.Acc, .Ptr, off, 1)
+            c.imm(.Tmp, 1)
+            c.cmp(.Acc, .Tmp)
+            c.guard(b, .Hi, .Kind(.AssertionFailed))
+        }
+        .Array { elem, len } => {
+            let bytes = c.size(b, elem)? * len.to_u64()
+            if bytes > std.i32.MAX.to_u64() { fail NativeGap.Place(.FieldDisplacement) }
+            c.st(.Sp, save, .Ptr)
+            c.st(.Sp, save + 8, .A3)
+            c.addr(.Ptr, .Ptr, off)
+            c.addr(.A3, .Ptr, bytes.to_i32())
+            c.c_tags_each(b, elem, save + 16, depth + 1)?
+            c.ld(.Ptr, .Sp, save)
+            c.ld(.A3, .Sp, save + 8)
+        }
+        .Struct { def } => {
+            let row = memo_struct_row(c.memo, def) ?? fail NativeGap.Layout(ty)
+            let fields = b.m.structs[row.to_u64()].fields
+            for i in 0..fields.len() {
+                let at = c.offset(b, ty, .None, i)?
+                c.c_tags(b, fields[i].ty, off + at, save, depth + 1)?
+            }
+        }
+        .Enum { def } => {
+            let layout = enum_layout(b.m, mut c.memo, def) ?? fail NativeGap.Layout(ty)
+            if layout.encoding is .Uninhabited { let bad = c.failure(b, .Kind(.AssertionFailed)); c.jump(bad); return }
+            let row = memo_enum_row(c.memo, def) ?? fail NativeGap.Layout(ty)
+            let variants = b.m.enums[row.to_u64()].variants
+            c.read(.Acc, .Ptr, off, layout.tag_size)
+            c.imm(.Tmp, variants.len())
+            c.cmp(.Acc, .Tmp)
+            c.guard(b, .Hs, .Kind(.AssertionFailed))
+            for v in 0..variants.len() {
+                let fields = variants[v].fields
+                let any = for f in fields { if has_foreign_tags(b.m, mut c.memo, f.ty, depth + 1) { break true } } else { false }
+                if !any { continue }
+                let other = c.label()
+                c.read(.Acc, .Ptr, off, layout.tag_size)
+                c.imm(.Tmp, v)
+                c.cmp(.Acc, .Tmp)
+                c.branch(.Ne, other)
+                for i in 0..fields.len() {
+                    let at = c.offset(b, ty, .Some(v.to_u32()), i)?
+                    c.c_tags(b, fields[i].ty, off + at, save, depth + 1)?
+                }
+                c.bind(other)
+            }
+        }
+        _ => ()
+    }
+}
+
+/// [[NativeCode.c_tags]] for each `elem` from `Ptr` up to `A3`.
+priv fn NativeCode.c_tags_each(mut c: NativeCode, b: NativeBody, elem: u32, save: i32, depth: u64) fails { NativeGap } {
+    let stride = c.size(b, elem)?
+    if stride > std.i32.MAX.to_u64() { fail NativeGap.Place(.FieldDisplacement) }
+    let next = c.label()
+    let done = c.label()
+    c.bind(next)
+    c.cmp(.Ptr, .A3)
+    c.branch(.Eq, done)
+    c.c_tags(b, elem, 0, save, depth)?
+    c.addr(.Ptr, .Ptr, stride.to_i32())
+    c.jump(next)
+    c.bind(done)
+}
+
+/// Check what C wrote through every checked slice of `p`: also when the call failed, because the
+/// slice is the caller's own memory. No check makes a call, so `errno` stays as C left it, and the
+/// raw result is kept for [[NativeCode.c_errno]].
+priv fn NativeCode.c_checked(mut c: NativeCode, b: NativeBody, p: NativeSig) fails { NativeGap } {
+    for a in p.args {
+        let .Some(elem) = a.checked else { continue }
+        let at = p.area().to_i32() + a.scratch
+        c.mov(.A4, c.result())
+        c.ld(.Ptr, .Sp, at)
+        c.ld(.A3, .Sp, at + 8)
+        c.scale(.A3, c.size(b, elem)?)
+        c.add(.A3, .Ptr)
+        c.c_tags_each(b, elem, at + 16, 0)?
+        c.mov(c.result(), .A4)
+    }
+}
+
 priv fn NativeCode.c_slice(mut c: NativeCode, b: NativeBody, ty: u32, writable: bool) fails { NativeGap } {
     let t = match b.m.types[ty.to_u64()] { .View { elem } | .Mut { elem } => elem, _ => ty }
     match b.m.types[t.to_u64()] {
         .Buf { elem } | .Slice { elem } => {
             if c_layout_target_int_mismatch(b.m, c.on, elem, 0) is Option.Some { fail NativeGap.Call(.TargetWidthCSlice) }
-            if writable && has_foreign_tags(b.m, mut c.memo, elem, 0) { fail NativeGap.Call(.ValidatedCSlice) }
         }
         .Str if !writable => ()
         _ => fail NativeGap.Layout(ty)
@@ -160,6 +276,7 @@ fn NativeCode.c_arg(mut c: NativeCode, b: NativeBody, p: NativeSig, a: NativeArg
         }
         .Slice | .IoVecs => {
             c.c_slice(b, ty, cp is .Slice { writable: true })?
+            if a.checked is .Some { c.pair(.Sp, tmp) }
             if cp is .IoVecs {
                 c.imm(.Tmp, 0x7fff_ffff)
                 c.cmp(.A3, .Tmp)
@@ -188,6 +305,7 @@ fn NativeCode.c_arg(mut c: NativeCode, b: NativeBody, p: NativeSig, a: NativeArg
                 c.addr(.Ptr, .Ptr, off)
             }
             c.c_slice(b, inner, writable)?
+            if a.checked is .Some { c.pair(.Sp, tmp) }
             c.bind(done)
         }
         .ScalarPtr { nullable, .. } | .StructPtr { nullable, .. } => {
@@ -374,6 +492,7 @@ fn NativeCode.ccall(mut c: NativeCode, b: NativeBody, dst: u32, errno: Option<u3
     if strings { c.cstrings(b, p, sig, false) }
     c.c_invoke(b, dst, p, sig)
     c.c_result(b, dst, p.ret, sig.ret)?
+    c.c_checked(b, p)?
     if errno is .Some(r) { c.c_errno(b, r, sig.ret, cleanup)? }
     // Verify every non-nullable handle out-word before writing any staged
     // out-parameter back so trapping never leaves live handles mutated.

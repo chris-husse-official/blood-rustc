@@ -448,12 +448,14 @@ test "x64 (*v)[0] + (*s).len() reads inline pairs and expands only the str desti
 }
 
 /// A C slice consumes the buffer's first two words, behind the thin view.
-fn xt_buf_slice(mutable: bool) -> BirModule {
+fn xt_buf_slice(mutable: bool) -> BirModule { xt_elem_slice(mutable, .Scalar { scalar: .U8 }, .Slice { writable: mutable }) }
+
+fn xt_elem_slice(mutable: bool, elem: BirTypeNode, param: CParam) -> BirModule {
     let m = xt_base()
-    m.types.push(.Scalar { scalar: .U8 })
+    m.types.push(elem.clone())
     m.types.push(.Buf { elem: 3 })
     m.types.push(if mutable { .Mut { elem: 4 } } else { .View { elem: 4 } })
-    let sig = CSignature { symbol: "slice_bytes", kind: .Plain, params: [.Slice { writable: mutable }],
+    let sig = CSignature { symbol: "slice_bytes", kind: .Plain, params: [param],
         ret: .Int { scalar: .U64 }, errno: false, variadic_from: .None, callbacks: [] }
     let arg = BirCallArg.ByPlace { place: BirPlace { root: 0, projections: [] }, convention: if mutable { .Inout } else { .Read } }
     let call = xt_inst(.CCall { dst: 0, errno: .None, sig, args: [arg] })
@@ -471,6 +473,13 @@ test "x64 C slices follow thin view and mut buffer pointers before reading data 
     for mutable in [false, true] {
         let img = x64_buf_slice_probe(mutable)?
         assert xt_has_code(img.text, b"\x4d\x8b\x1b\x49\x8b\x03\x49\x8b\x4b\x08")
+    }
+}
+
+test "x64 checks the bools that C wrote through a slice" {
+    for param in [CParam.Slice { writable: true }, .SlicePtr { writable: true, nullable: false }] {
+        let img = lower_x64_image(xt_elem_slice(true, .Bool, param), [0], [])?
+        assert xt_has_code(img.text, b"\x41\x0f\xb6\x03") // movzx eax, byte [r11]
     }
 }
 

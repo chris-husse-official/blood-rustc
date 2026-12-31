@@ -39,6 +39,9 @@ struct NativeArg {
     goal: u64 = 0
     scratch: i32 = 0
     memory: Option<u64> = .None
+    /// Element type of a slice C may write whose `bool`s and tags are checked after the call.
+    /// `scratch` then holds the slice's pointer and length, and the cursors of [[NativeCode.c_tags]].
+    checked: Option<u32> = .None
 }
 struct NativeSig {
     on: LlvmTarget
