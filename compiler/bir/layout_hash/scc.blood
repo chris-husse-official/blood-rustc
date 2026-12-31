@@ -39,6 +39,27 @@ priv fn compute_scc_colors(env: LayoutEnv, mut scc: SccEntry, mut walk: LayoutWa
     true
 }
 
+/// Mixes the colors of all members into each. The last round ended because it told no more members apart, so a color
+/// alone can still lack what is many steps away. All of them together lack nothing: if two SCCs have the same colors
+/// in the same round, then further rounds go on giving both the same.
+@overflow(wrap)
+priv fn seal_scc_colors(mut scc: SccEntry, walk: LayoutWalk, mut scratch: buf<u8>) {
+    let all: Vec<str> = [blood.Hash.hex(color) for color in scc.colors]
+    let names = all.clone()
+    all.sort()
+    scratch.truncate(0)
+    scratch.push_str("WA:")
+    for name in all { scratch.push_str(name) }
+    let whole = blood.Hash.hex(layout_digest_bytes(scratch.view_of(), walk.identity))
+    for i in 0..names.len() {
+        scratch.truncate(0)
+        scratch.push_str("WS:")
+        scratch.push_str(whole)
+        scratch.push_str(names[i])
+        scc.colors[i] = layout_digest_bytes(scratch.view_of(), walk.identity)
+    }
+}
+
 /// The members reached from `root_key` over ordered field edges, in DFS preorder.
 priv fn scc_dfs_order(scc: SccEntry, root_key: u64) -> (Vec<u64>, Map<u64, u64>) {
     let k = scc.members.len()
@@ -114,7 +135,7 @@ priv fn scc_canonical_roots(scc: SccEntry) -> Vec<u64> {
 /// the bodies are not encoded again for every member. Roots with the same smallest hash are alike,
 /// and a member takes the smallest number any of them gives it.
 /// Digests nothing when fields alone do not reach every member (a `BirEnumDef.group` edge is
-/// needed): those are left to [[compute_scc_member_digest]]. False when a body cannot be encoded.
+/// needed): those are left to [[compute_scc_member_digest]], with sealed colors. False when a body cannot be encoded.
 @overflow(wrap)
 priv fn compute_scc_digests(env: LayoutEnv, sid: u64, mut walk: LayoutWalk, mut scratch: buf<u8>) -> bool {
     let scc = std.mem.replace<SccEntry>(mut walk.sccs[sid], empty_scc())
@@ -137,6 +158,7 @@ priv fn compute_scc_digests(env: LayoutEnv, sid: u64, mut walk: LayoutWalk, mut 
                 if number < numbers[at] { numbers[at] = number }
             }
         }
+        if ok && whole is .None { seal_scc_colors(mut scc, walk, mut scratch) }
         if ok && whole is .Some(h) {
             for i in 0..k {
                 scratch.truncate(0)

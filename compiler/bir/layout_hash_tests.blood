@@ -770,6 +770,114 @@ test "one numbering of a cycle tells its members apart as well as one numbering 
     assert known.len() > 200 && members > known.len()
 }
 
+/// Only the group of the enum leads to the structs, and only the last of them says what the scalar is. Everything
+/// after the first round has a color of its own, which says nothing yet of what is five steps away.
+test "a group sees the end of a long way" {
+    let known: Set<LayoutHash> = Set.new()
+    for scalar in [BirScalar.U32, BirScalar.U64] {
+        let env = LayoutEnv { types: [BirTypeNode.Scalar { scalar }], structs: Map.new(), enums: Map.new() }
+        env.types.push(BirTypeNode.Enum { def: 0 })
+        env.enums.insert(0, BirEnumDef { def: 0, variants: [BirVariantDef { name: "V", fields: [], field_ranges: [] }], group: [1] })
+        for d in 1u32..6 {
+            env.types.push(BirTypeNode.Struct { def: d })
+            let next: u32 = if d == 5 { 1 } else { d + 2 }
+            let fields: Vec<BirField> = [BirField { name: "to", ty: next }]
+            for _ in 0..d { fields.push(BirField { name: "one", ty: 7 }) }
+            if d == 5 { fields.push(BirField { name: "end", ty: 0 }) }
+            env.structs.insert(d, BirStructDef { def: d, fields, field_ranges: [] })
+        }
+        env.types.push(BirTypeNode.Bool)
+        let layouts = compute_nominal_layouts(env)
+        assert layouts.len() == 6
+        for hash in layouts.values_view() { assert known.insert(hash) }
+    }
+}
+
+priv fn lh_color(colors: Vec<str>, ty: u32) -> str { if ty == 0 { "u32" } else { colors[(ty - 1).to_u64()].clone() } }
+
+/// `d`, or how far it is from the last of `n`.
+priv fn lh_number(reversed: bool, n: u64, d: u64) -> u64 { if reversed { n - 1 - d } else { d } }
+
+/// What a type is up to `rounds` steps away, whatever cycles it is in.
+priv fn lh_unfolded(env: LayoutEnv, n: u64, rounds: u64) -> Vec<str> {
+    let colors: Vec<str> = ["" for _ in 0..n]
+    for _ in 0..rounds {
+        let next: Vec<str> = []
+        for d in 0..n {
+            let text = ""
+            if env.structs.get_view(d.to_u32()) is .Some(s) {
+                text.push("struct")
+                for f in s.fields { text.push(" ${lh_color(colors, f.ty)}") }
+            } else if env.enums.get_view(d.to_u32()) is .Some(e) {
+                text.push("enum")
+                for f in e.variants[0].fields { text.push(" ${lh_color(colors, f.ty)}") }
+                // Two that are alike count as one, for they do outside of a cycle.
+                let alike: Set<str> = Set.new()
+                for other in e.group { let _ = alike.insert(if other.to_u64() == d { "self" } else { colors[other.to_u64()].clone() }) }
+                let group: Vec<str> = [color.clone() for color in alike.items_view()]
+                group.sort()
+                text.push(" group ${std.text.join(group, " ")}")
+            }
+            let h = layout_hash_str(text)
+            next.push("${h.a} ${h.b} ${h.c} ${h.d}")
+        }
+        colors = next
+    }
+    colors
+}
+
+/// Types that lead to each other by fields and by groups. Equal digests are the same type as far as anybody can see,
+/// and the numbers of the definitions are in no digest.
+test "groups in cycles keep different types apart" {
+    let seed: u64 = 11
+    let known: Map<LayoutHash, str> = Map.new()
+    let members: u64 = 0
+    for _ in 0..600 {
+        let n = lh_next(mut seed, 6) + 1
+        let kinds: Vec<bool> = [lh_next(mut seed, 2) == 0 for _ in 0..n]
+        let fields: Vec<Vec<u64>> = [[lh_next(mut seed, n + 1) for _ in 0..lh_next(mut seed, 2)] for _ in 0..n]
+        let groups: Vec<Vec<u64>> = []
+        for _ in 0..n {
+            let group: Vec<u64> = []
+            for d in 0..n { if lh_next(mut seed, 3) == 0 { group.push(d) } }
+            groups.push(group)
+        }
+        // The same types under their own numbers, and counted from the other end.
+        let hashes: Vec<Vec<LayoutHash>> = []
+        for reversed in [false, true] {
+            let env = LayoutEnv { types: [BirTypeNode.Scalar { scalar: BirScalar.U32 }], structs: Map.new(), enums: Map.new() }
+            for d in 0..n {
+                env.types.push(if kinds[lh_number(reversed, n, d)] { BirTypeNode.Struct { def: d.to_u32() } } else { BirTypeNode.Enum { def: d.to_u32() } })
+            }
+            for d in 0..n {
+                let its: Vec<BirField> = []
+                for f in fields[lh_number(reversed, n, d)] { its.push(BirField { name: "f", ty: (if f == 0 { 0 } else { lh_number(reversed, n, f - 1) + 1 }).to_u32() }) }
+                if kinds[lh_number(reversed, n, d)] {
+                    env.structs.insert(d.to_u32(), BirStructDef { def: d.to_u32(), fields: its, field_ranges: [] })
+                    continue
+                }
+                let group: Vec<u32> = [lh_number(reversed, n, g).to_u32() for g in groups[lh_number(reversed, n, d)]]
+                env.enums.insert(d.to_u32(), BirEnumDef { def: d.to_u32(), variants: [BirVariantDef { name: "V", fields: its, field_ranges: [] }], group })
+            }
+            let layouts = compute_nominal_layouts(env)
+            assert layouts.len() == n
+            let unfolded = lh_unfolded(env, n, 14)
+            let its_hashes: Vec<LayoutHash> = []
+            for d in 0..n {
+                let hash = layouts.get_cloned(lh_number(reversed, n, d).to_u32()) ?? layout_hash_str("")
+                let is = unfolded[lh_number(reversed, n, d)]
+                assert (known.get_cloned(hash) ?? is.clone()) == is
+                known.insert(hash.clone(), is.clone())
+                its_hashes.push(hash)
+                members += 1
+            }
+            hashes.push(its_hashes)
+        }
+        assert hashes[0] == hashes[1]
+    }
+    assert known.len() > 200 && members > known.len()
+}
+
 @overflow(wrap)
 priv fn lh_next(mut seed: u64, below: u64) -> u64 {
     seed = seed * 6364136223846793005 + 1442695040888963407
