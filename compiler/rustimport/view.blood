@@ -139,6 +139,8 @@ priv struct Function {
     priv start: Option<Start>
     /// Its type parameters, with those of its type.
     priv elements: Vec<Element>
+    /// Whether this is the form of the function that [[ending]] makes.
+    priv ends: bool = false
 }
 
 /// The other way to call an `async` function: `symbol` starts it, `wait` waits for what it gives.

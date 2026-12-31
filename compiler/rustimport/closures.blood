@@ -194,19 +194,20 @@ fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut stream
             let place = names.place
             made.words.push(place.clone())
             let (state, run_, of) = (names.state.clone(), names.run.clone(), names.type.clone())
+            let (stored, within) = if call.ends { ("std.rust.Ending<$of>", ".state") } else { (of.clone(), "") }
             if !in_room { made.lines.push("let $run_ = std.rust.function_of<${names.function}>($place)") }
             let given = match k.call {
                 .Once => {
-                    made.lines.push("let $state = std.rust.taken_state<$of>($place)")
+                    made.lines.push("let $state = std.rust.${if call.ends { "taken_ending" } else { "taken_state" }}<$of>($place)")
                     "move $state"
                 }
                 .Alone => {
-                    made.lines.push("let $state = std.rust.borrow_value<$of>($place)")
-                    after.push("std.rust.return_value<$of>($place, move $state)")
-                    "mut $state"
+                    made.lines.push("let $state = std.rust.borrow_value<$stored>($place)")
+                    after.push("std.rust.return_value<$stored>($place, move $state)")
+                    "mut $state$within"
                 }
                 // Rust keeps the state where it is until the call ends, and nothing that a closure gives can hold a borrow.
-                .Shared => "std.rust.lent<$of, str>(\"\", $place)"
+                .Shared => "std.rust.lent<$stored, str>(\"\", $place)$within"
             }
             let all: Vec<str> = [given]
             all.append_cloned(made.passed)
@@ -247,7 +248,7 @@ fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut stream
     literal.push("    }, $context.null()")
     if kept is .Some(names) {
         call.declared.push("a${i}_end: (u64, $context) -> (), a${i}_end_context: $context, @ptr a${i}_state: [u64]")
-        literal.push(", { (${names.place}: u64, _: $context) -> () => std.rust.drop_state<${names.type}>(${names.place}) }, $context.null(), ${names.words}")
+        literal.push(", { (${names.place}: u64, _: $context) -> () => std.rust.${if call.ends { "end_state" } else { "drop_state" }}<${names.type}>(${names.place}) }, $context.null(), ${names.words}")
     }
     call.passed.push(literal)
 }
@@ -272,13 +273,21 @@ priv fn Call.put_apart(mut call: Call, krate: Crate, names: KeptNames, made: Lit
     "std.rust.with_function<${names.function}, ${krate.reply}>(${names.place}) { ${names.run} => $name<${std.text.join(types, ", ")}>(${names.run}, ${std.text.join(made.words, ", ")}) }"
 }
 
+/// `f` once more, if Rust keeps a closure of its, for states that cannot just be dropped, like one with an object of
+/// Rust's. There, a function that ends the state comes with each.
+priv fn ending(f: Function) -> Option<Function> {
+    if !f.params.any({ p => p.type is .Closure(c) && c.view().kept is .Some(_) }) { return .None }
+    .Some(Function { name: "${f.name}_with_end", ends: true, ..f.clone() })
+}
+
 /// What the source calls the parts of a closure that Rust keeps.
 priv struct KeptNames { priv type: str, priv function: str, priv words: str, priv place: str, priv state: str, priv run: str }
 
 /// Adds the parameters for the closure `name` that Rust keeps, its state and its function, and moves both into words.
 ///
 /// The bounds of the Rust parameter are those of the state. One that no thread but its own may have is `Pinned` or
-/// `Unshared` in Blood, and a borrow is not `Storable`. That Rust drops the state is why it cannot be `linear`.
+/// `Unshared` in Blood, and a borrow is not `Storable`. That Rust drops the state is why it cannot be `linear`, unless
+/// the caller says how it ends: see [[ending]].
 priv fn Call.add_state(mut call: Call, k: Kept, name: str, types: Vec<str>, gives: str) -> KeptNames {
     let plain = plain_name(name)
     let type = fresh(mut call.names, "State")
@@ -287,11 +296,16 @@ priv fn Call.add_state(mut call: Call, k: Kept, name: str, types: Vec<str>, give
     let all: Vec<str> = [state]
     all.append_cloned(types)
     let function = "fn(${std.text.join(all, ", ")}) -> $gives"
-    call.generics.push("$type: ${if k.send { "std.Portable + " } else { "" }}${if k.sync { "std.Shareable + " } else { "" }}std.Storable")
+    call.generics.push("$type: ${if k.send { "std.Portable + " } else { "" }}${if k.sync { "std.Shareable + " } else { "" }}std.Storable${if call.ends { " + ?std.Discard" } else { "" }}")
     call.params.push("move $value: $type")
+    if call.ends {
+        let end = fresh(mut call.names, "${plain}_end")
+        call.params.push("$end: fn(move $type)")
+        call.before.push("let $value = std.rust.ending<$type>(move $value, $end)")
+    }
     call.params.push("$name: $function")
     call.before.push("let $words: [u64; 16] = [0; 16]")
-    call.before.push("std.rust.put_closure<$type, $function>(move $value, $name, mut $words)")
+    call.before.push("std.rust.put_closure<${if call.ends { "std.rust.Ending<$type>" } else { type.clone() }}, $function>(move $value, $name, mut $words)")
     KeptNames { type, function, words, place: fresh(mut call.names, "place"), state: fresh(mut call.names, "state"), run: fresh(mut call.names, "run") }
 }
 

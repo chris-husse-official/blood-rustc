@@ -12,7 +12,7 @@ priv struct Called<F> { priv function: F }
 /// Moves the state of a closure and its function, a `fn(..)`, into `words`: [[MOST_WORDS]] for each, though the function
 /// needs only two. Rust owns the state from there.
 @inline
-pub fn put_closure<S, F: std.Copy>(move state: S, function: F, mut words: [u64]) {
+pub fn put_closure<S: ?Discard, F: std.Copy>(move state: S, function: F, mut words: [u64]) {
     put<S>(move state, mut words, 0)
     put<Called<F>>(move Called<F> { function }, mut words, MOST_WORDS)
 }
@@ -28,23 +28,42 @@ pub fn with_function<F: std.Copy, R>(place: u64, body: (F) -> R) -> R { body(fun
 
 /// The state at `place`, which is the caller's from here on. Rust must neither use nor drop it any more.
 @inline
-pub fn taken_state<S>(place: u64) -> S { take_at<S>(place) }
+pub fn taken_state<S: ?Discard>(place: u64) -> S { take_at<S>(place) }
 
 /// The state at `place`, or another value that Rust keeps there, for the time of one call that changes it: [[return_value]]
 /// puts it back. Rust must neither use nor drop it in between.
 @inline
-pub fn borrow_value<T>(place: u64) -> T { std.rt.cell_load_at<T>(value_address<T>(place)) }
+pub fn borrow_value<T: ?Discard>(place: u64) -> T { std.rt.cell_load_at<T>(value_address<T>(place)) }
 
 @inline
-pub fn return_value<T>(place: u64, move value: T) { std.rt.cell_store_at<T>(value_address<T>(place), move value) }
+pub fn return_value<T: ?Discard>(place: u64, move value: T) { std.rt.cell_store_at<T>(value_address<T>(place), move value) }
 
 /// Moves what a closure gives to `room`, where Rust has [[MOST_WORDS]] for it.
 @inline
-pub fn give<T>(move value: T, room: u64) { store_at<T>(room, move value) }
+pub fn give<T: ?Discard>(move value: T, room: u64) { store_at<T>(room, move value) }
 
 /// The same for `words`, into which [[put]] may have moved values: they are Rust's from here on.
 @inline
 pub fn give_words(words: [u64], room: u64) { copy_bytes(room, 0, words_address(words), 0, 8 * words.len()) }
+
+/// A state that cannot just be dropped, with the function that ends it. It is the state of the closure for Rust.
+pub linear struct Ending<S> { pub state: S, pub end: fn(move S) }
+
+@inline
+pub fn ending<S: ?Discard>(move state: S, end: fn(move S)) -> Ending<S> { Ending { state: move state, end } }
+
+/// The state of a closure that has an [[Ending]], for the one call that there is.
+@inline
+pub fn taken_ending<S: ?Discard>(place: u64) -> S {
+    let Ending { state, end: _ } = taken_state<Ending<S>>(place)
+    move state
+}
+
+/// Ends the state of a closure that is not called any more.
+pub fn end_state<S: ?Discard>(place: u64) {
+    let Ending { state, end } = taken_state<Ending<S>>(place)
+    end(move state)
+}
 
 /// Drops the state of a closure that is not called any more.
 pub fn drop_state<S>(place: u64) { let _ = take_at<S>(place) }

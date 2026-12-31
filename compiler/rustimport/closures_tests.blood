@@ -141,6 +141,25 @@ pub fn f<State: std.Portable + std.Storable>(move g_state: State, g: fn(move Sta
     assert shared.contains("run(std.rust.lent<State, str>(\"\", place), given0)")
 }
 
+/// A state with an object of Rust's cannot just be dropped. The other form of the function takes what ends it.
+test "a_state_that_has_an_end" {
+    let once = kept("fn_once", "true", "false")?
+    assert once.contains("""
+pub fn f_with_end<State: std.Portable + std.Storable + ?std.Discard>(move g_state: State, g_end: fn(move State), g: fn(move State, u64) -> u64) needs { Rust } {
+    let g_state = std.rust.ending<State>(move g_state, g_end)
+    let g_words: [u64; 16] = [0; 16]
+    std.rust.put_closure<std.rust.Ending<State>, fn(move State, u64) -> u64>(move g_state, g, mut g_words)
+""")
+    assert once.contains("        let state = std.rust.taken_ending<State>(place)\n        let value = run(move state, given0)\n")
+    assert once.contains("=> std.rust.end_state<State>(place) }")
+    let alone = kept("fn_mut", "false", "false")?
+    assert alone.contains("borrow_value<std.rust.Ending<State>>(place)\n        let value = run(mut state.state, given0)\n        std.rust.return_value<std.rust.Ending<State>>(place, move state)")
+    assert kept("fn", "true", "true")?.contains("run(std.rust.lent<std.rust.Ending<State>, str>(\"\", place).state, given0)")
+    // Both forms call the same wrapper, and a closure that Rust doesn't keep needs only one.
+    assert once.split(" = \"__blood_demo__f\"").len() == 2
+    assert !render(closure_view(closure_type([], "\"type\": $UNIT", "null")))?.source.contains("f_with_end")
+}
+
 /// The source of `f` with the type parameters `T` and `U` and one closure.
 priv fn of_values(params: Vec<str>, result: str, error: str) -> str fails { RustImportFault } {
     let f = demo_fn("", "f", demo_param("g", closure_type(params, result, error)), demo_returns(UNIT))

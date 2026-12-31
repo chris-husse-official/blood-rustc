@@ -124,6 +124,14 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
             put_function(krate, f, .Own, mut streaming, mut source, mut ops)?
             // What Rust lends of an object has its methods, too: as `&` those with `&self`.
             for by in lent_forms(krate, f)? { put_function(krate, f, by, mut streaming, mut source, mut ops)? }
+            if ending(f) is .Some(own) {
+                if view.functions.any({ other => other.owner == own.owner && other.name == own.name }) {
+                    skipped.push(Skipped { item: rust_name(own), why: "the crate has another function of this name" })
+                } else {
+                    put_function(krate, own, .Own, mut streaming, mut source, mut ops)?
+                    for by in lent_forms(krate, own)? { put_function(krate, own, by, mut streaming, mut source, mut ops)? }
+                }
+            }
         } catch {
             LeftOut { why } => skipped.push(Skipped { item: rust_name(f), why })
             _ => ?
@@ -876,13 +884,15 @@ priv struct Call {
     priv sends_deep: bool
     /// Functions that belong to this one: see [[Call.put_apart]].
     priv apart: Vec<str>
+    /// Whether the states of closures come with functions that end them.
+    priv ends: bool
 }
 
 pub fn Call.new(krate: Crate, f: Function) -> Call {
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
     let names = krate.heads.clone()
     for g in f.generics { names.insert(g.name.clone()) }
-    Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), after: [], has_self, sent: "", writes: [], sends_deep: false, apart: [] }
+    Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), after: [], has_self, sent: "", writes: [], sends_deep: false, apart: [], ends: f.ends }
 }
 
 /// Adds `f`, and its wrapper to `ops`. As the method of a `TRef` or a `TMut`, it takes `self` as `by` says, and a
@@ -914,7 +924,7 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
     call.tie_result(krate, f, mut given)?
     source.push("\n/// `${krate.name}::${rust_name(f)}`\npub fn ${function_path(f, by)}${call.signature()}${given.returns} needs { $SERVICE }${given.fails_with} {\n")
     call.put_body(krate, f, given, symbol, mut streaming, mut source)?
-    if by is .Own || changes { ops.push(wrapper_op(krate, op_name(krate, symbol)?, call.declared, symbol)) }
+    if !f.ends && (by is .Own || changes) { ops.push(wrapper_op(krate, op_name(krate, symbol)?, call.declared, symbol)) }
 }
 
 /// The name of `f` as a method of its type, or of what Rust lends of one.

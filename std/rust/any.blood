@@ -28,12 +28,12 @@ pub fn code_of(function: fn(u64, u64, u64) -> u64) -> u64 {
 
 /// How many words of a `T` Rust keeps in place: 1, 3 or 8. It has its containers for these sizes.
 @inline
-pub fn size_of<T>() -> u64 {
+pub fn size_of<T: ?Discard>() -> u64 {
     if is_boxed<T>() || std.mem.size_of<T>() <= 8 { 1 } else if std.mem.size_of<T>() <= 24 { 3 } else { MOST_WORDS }
 }
 
 @inline
-priv fn is_boxed<T>() -> bool { std.mem.size_of<T>() > 8 * MOST_WORDS || std.mem.align_of<T>() > 8 }
+priv fn is_boxed<T: ?Discard>() -> bool { std.mem.size_of<T>() > 8 * MOST_WORDS || std.mem.align_of<T>() > 8 }
 
 priv fn words_address(words: [u64]) -> u64 = @intrinsic("rt_slice_ptr")
 
@@ -41,17 +41,17 @@ priv fn copy_bytes(to: u64, to_offset: u64, from: u64, from_offset: u64, count: 
 
 /// Where the value itself is whose words are at `address`.
 @inline
-priv fn value_address<T>(address: u64) -> u64 { if is_boxed<T>() { std.rt.cell_load_at<u64>(address) } else { address } }
+priv fn value_address<T: ?Discard>(address: u64) -> u64 { if is_boxed<T>() { std.rt.cell_load_at<u64>(address) } else { address } }
 
 /// Moves `value` into `words` from `at` on, where [[MOST_WORDS]] have to be. Rust owns it from there.
 @inline
-pub fn put<T>(move value: T, mut words: [u64], at: u64) {
+pub fn put<T: ?Discard>(move value: T, mut words: [u64], at: u64) {
     assert at + MOST_WORDS <= words.len()
     store_at<T>(words_address(words) + 8 * at, move value)
 }
 
 @inline
-priv fn store_at<T>(address: u64, move value: T) {
+priv fn store_at<T: ?Discard>(address: u64, move value: T) {
     if is_boxed<T>() { std.rt.cell_store_at<std.Box<T>>(address, move std.Box.new(move value)) }
     else { std.rt.cell_store_at<T>(address, move value) }
 }
@@ -88,18 +88,18 @@ pub fn end_lent<T>(words: [u64], at: u64) { if is_small_and_boxed<T>() { let _ =
 
 /// The value whose words Rust has put into `words` from `at` on. Whoever asks owns it, so nobody may ask twice.
 @inline
-pub fn take<T>(words: [u64], at: u64) -> T {
+pub fn take<T: ?Discard>(words: [u64], at: u64) -> T {
     assert at + MOST_WORDS <= words.len()
     take_at<T>(words_address(words) + 8 * at)
 }
 
 @inline
-priv fn take_at<T>(address: u64) -> T {
+priv fn take_at<T: ?Discard>(address: u64) -> T {
     if is_boxed<T>() { std.Box.into_inner(std.rt.cell_load_at<std.Box<T>>(address)) } else { std.rt.cell_load_at<T>(address) }
 }
 
 @inline
-priv fn held_by<T, O: ?Discard>(owner: O, address: u64) -> [T] from { owner } {
+priv fn held_by<T: ?Discard, O: ?Discard>(owner: O, address: u64) -> [T] from { owner } {
     let _ = owner
     let place = SliceWords { address, length: 1 }
     let held: [T] = std.rt.cell_load_at<[T]>(slice_address(mut place))
@@ -108,7 +108,7 @@ priv fn held_by<T, O: ?Discard>(owner: O, address: u64) -> [T] from { owner } {
 
 /// The value that Rust keeps at `address` and lends for as long as `owner` stays as it is.
 @inline
-pub fn lent<T, O: ?Discard>(owner: O, address: u64) -> view T from { owner } {
+pub fn lent<T: ?Discard, O: ?Discard>(owner: O, address: u64) -> view T from { owner } {
     let held: [T] = held_by<T, O>(owner, value_address<T>(address))
     held[0]
 }
