@@ -773,9 +773,12 @@ priv fn put_function(krate: Crate, f: Function, by_ref: bool, mut source: str, m
             call.passed.push("mut $slot")
         }
     }
+    let owns = result is .Some(known) && known.def.kind is .Object { .. }
     for i in 0..f.params.len() {
         let lends = f.borrows.any({ sources => sources.any({ s => s.param == i }) })
         call.add_param(krate, f.params[i], i, if by_ref && i == 0 { .Borrowed } else if lends { .Own } else { .Either })?
+        // For a `str`, the checker would have to fear that the object keeps the text itself, and refuse a part of one.
+        if owns && lends && f.params[i].type is .Text { call.params[call.params.len() - 1] = "${call.called[i]}: view str" }
     }
 
     // What the words of the result don't say.

@@ -281,7 +281,7 @@ test "renders_several_lenders" {
     assert r.skipped.is_empty()
     assert r.source.contains("    priv pin: std.Pinned\n    priv lender_0: view str\n    priv lender_1: view str\n}")
     assert r.source.contains("    let Walk { cell, pin: _, lender_0: _, lender_1: _ } = move this\n")
-    assert r.source.contains("pub fn Rope.walk(this: Rope, text: str) -> Walk needs { Rust } {")
+    assert r.source.contains("pub fn Rope.walk(this: Rope, text: view str) -> Walk needs { Rust } {")
     assert r.source.contains("    Walk { cell: move slot, pin: std.Pinned {}, lender_0: lend_str(this, 0, 0), lender_1: lend_str(text, 0, 0) }\n")
     assert r.source.contains("pub fn Walk.next(mut this: Walk) -> std.Option<Cut> needs { Rust } {")
     assert r.source.contains("Cut { raw: slot, pin: std.Pinned {}, lender_0: this.lender_1 }")
