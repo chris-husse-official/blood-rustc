@@ -1026,6 +1026,19 @@ pub fn tramp_arena_restore(mut out: str, m: BirModule, flags: HeadFlags) {
     if m.uses_arena { out.push(if flags.uses_arena_drops { "  call void @__blood_arena_restore(i64 %wm_in)\n" } else { "  store i64 %wm_in, ptr %wm_p, align 8\n" }) }
 }
 
+/// The same on the way a callback returns, where most calls have nothing to drop and own no arena: that is two loads and
+/// no call. Like `blood_rt_run_job`, it calls `@__blood_arena_restore` only if a drop is linked, and it frees the block of
+/// a foreign thread only if the callback opened one. Goes on in `cb_ret:`. The caller tracks `@__blood_arena_drops`.
+priv fn push_cb_arena_return(mut out: str, flags: HeadFlags, rt_mode: RtMode, target: LlvmTarget) {
+    let pal = ptr_bytes(target_ptr_width(target))
+    if flags.uses_arena_drops {
+        out.push("  %cb_drops_p = ${rt_tls_addr_call(rt_mode, target, "@__blood_arena_drops")}\n  %cb_drops = load ptr, ptr %cb_drops_p, align $pal\n  %cb_no_drops = icmp eq ptr %cb_drops, null\n  br i1 %cb_no_drops, label %cb_arena_fast, label %cb_arena_restore, !prof ${COLD_PROF_ELSE_WEIGHTS}\ncb_arena_restore:\n  call void @__blood_arena_restore(i64 %wm_in)\n  br label %cb_arena_restored\ncb_arena_fast:\n  store i64 %wm_in, ptr %wm_p, align 8\n  br label %cb_arena_restored\ncb_arena_restored:\n")
+    } else {
+        out.push("  store i64 %wm_in, ptr %wm_p, align 8\n")
+    }
+    out.push("  br i1 %cb_arena_owned, label %cb_arena_out, label %cb_ret\ncb_arena_out:\n  %cb_base_now = load ptr, ptr %cb_base_p, align $pal\n  %cb_unopened = icmp eq ptr %cb_base_now, null\n  br i1 %cb_unopened, label %cb_ret, label %cb_arena_exit\ncb_arena_exit:\n  call void ${cb_arena_exit_sym()}()\n  br label %cb_ret\ncb_ret:\n")
+}
+
 priv const CB_JMP_SAVE_SLOT: str = "%cb_jp_save"
 pub const CB_JMP_ALLOCA_INST: str = "%cb_jp_save = alloca ptr, align 8"
 pub const CB_JMP_SAVE_INSTS: [str; 4] = [

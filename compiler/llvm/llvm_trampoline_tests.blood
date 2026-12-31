@@ -1163,7 +1163,7 @@ test "callback trampolines isolate TLS_CONT_STATE across all modes and targets, 
             push_rows_text(mut tr_f, rows_f)
             let sym_f = memo_fn_symbol(mf, memo_f, 4)?
             let sig_f = llvm_signature(for_function(mf, mut memo_f.abi, mf.functions[1].function))
-            let full_f: str = "source_filename = \"cb_fall_arena\"\n$DECL_TLS_ADDR\n@__blood_arena_base = external thread_local(initialexec) global ptr, align 8\n@__blood_arena_wm = external thread_local(initialexec) global i64, align 8\ndeclare void @__blood_arena_restore(i64) nounwind\ndeclare hidden void @__blood_arena_foreign_exit() noinline nounwind\ndeclare void @__blood_trap_assertion_failed(ptr) cold noreturn nounwind\ndeclare hidden void @__blood_trap_callback_off_thread(ptr) cold noreturn nounwind\n"
+            let full_f: str = "source_filename = \"cb_fall_arena\"\n$DECL_TLS_ADDR\n@__blood_arena_base = external thread_local(initialexec) global ptr, align 8\n@__blood_arena_wm = external thread_local(initialexec) global i64, align 8\n@__blood_arena_drops = external thread_local(initialexec) global ptr, align 8\ndeclare void @__blood_arena_restore(i64) nounwind\ndeclare hidden void @__blood_arena_foreign_exit() noinline nounwind\ndeclare void @__blood_trap_assertion_failed(ptr) cold noreturn nounwind\ndeclare hidden void @__blood_trap_callback_off_thread(ptr) cold noreturn nounwind\n"
             emit_enum_typedefs(mut full_f, mf, mut memo_f)
             for sd in sorted_defs(traps_f.sites) {
                 if sd.key.starts_with("@.site_") || sd.key.starts_with("@.lsite_") {

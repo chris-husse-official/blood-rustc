@@ -929,7 +929,9 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
     }
     call.end_params(krate)?
     call.tie_result(krate, f, mut given)?
-    source.push("\n/// `${krate.name}::${rust_name(f)}`\npub fn ${function_path(f, by)}${call.signature()}${given.returns} needs { $SERVICE }${given.fails_with} {\n")
+    // In place, the closure of the caller is part of the callback, so Rust reaches it with one call.
+    let hint = if lends_closure(f) { "@inline\n" } else { "" }
+    source.push("\n/// `${krate.name}::${rust_name(f)}`\n${hint}pub fn ${function_path(f, by)}${call.signature()}${given.returns} needs { $SERVICE }${given.fails_with} {\n")
     call.put_body(krate, f, given, symbol, mut streaming, mut source)?
     if !f.ends && (by is .Own || changes) { ops.push(wrapper_op(krate, op_name(krate, symbol)?, call.declared, symbol)) }
 }

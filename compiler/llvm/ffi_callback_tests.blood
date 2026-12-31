@@ -1005,7 +1005,10 @@ test "a trampoline on a foreign pthread frees the arena it adopted, and clang-23
     assert ir.contains("%cb_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)") && ir.contains("%cb_base_in = load ptr, ptr %cb_base_p") && ir.contains("%cb_arena_owned = icmp eq ptr %cb_base_in, null")
     assert ir.contains("br i1 %cb_arena_owned, label %cb_arena_out") && ir.contains("call void @__blood_cb_arena_exit()")
     assert ir.contains("cb_arena_out:") && ir.contains("cb_ret:")
-    assert tracked_meta(memo).tls.contains("@__blood_arena_base") && tracked_meta(memo).tls.contains("@__blood_arena_wm")
+    // Without a drop and without a block of its own, a callback returns without a call.
+    assert ir.contains("br i1 %cb_no_drops, label %cb_arena_fast, label %cb_arena_restore")
+    assert ir.contains("br i1 %cb_unopened, label %cb_ret, label %cb_arena_exit")
+    assert tracked_meta(memo).tls.contains("@__blood_arena_base") && tracked_meta(memo).tls.contains("@__blood_arena_wm") && tracked_meta(memo).tls.contains("@__blood_arena_drops")
     let declares: str = ""
     let decl_abi = for_function(m, mut memo.abi, m.functions[1].function)
     let decl_sym = memo_fn_symbol(m, memo, 2)?
@@ -1014,7 +1017,7 @@ test "a trampoline on a foreign pthread frees the arena it adopted, and clang-23
     push_cb_arena_exit(mut exit_fn, "@__blood_cb_arena_exit")
     assert exit_fn.contains("call void @__blood_arena_foreign_exit()") && !exit_fn.contains("@free(")
     let full = "source_filename = \"ffi_cb_arena\"\n"
-    full.push("@__blood_arena_base = external hidden thread_local global ptr, align 8\n@__blood_arena_wm = external hidden thread_local global i64, align 8\n@__blood_arena_cap = external hidden constant i64, align 8\n")
+    full.push("@__blood_arena_base = external hidden thread_local global ptr, align 8\n@__blood_arena_wm = external hidden thread_local global i64, align 8\n@__blood_arena_drops = external hidden thread_local global ptr, align 8\n@__blood_arena_cap = external hidden constant i64, align 8\n")
     let seen: Vec<str> = []
     push_trap_site_defs(mut full, traps.sites, mut seen)
     full.push("${DECL_TLS_ADDR}\ndeclare void @free(ptr) nounwind\ndeclare void @__blood_arena_restore(i64)\ndeclare hidden void @__blood_arena_foreign_exit() noinline nounwind\ndeclare hidden void @__blood_trap_callback_off_thread(ptr) cold noreturn nounwind\n")
@@ -1411,7 +1414,7 @@ test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible
     ir.push("@__blood_ctx_restore_head = thread_local global ptr null, align 8\n")
     ir.push("@__blood_export_jmp = thread_local global ptr null, align 8\n")
     ir.push("@__blood_arena_base = thread_local global ptr null, align 8\n")
-    ir.push("@__blood_arena_wm = thread_local global i64 0, align 8\n")
+    ir.push("@__blood_arena_wm = thread_local global i64 0, align 8\n@__blood_arena_drops = thread_local global ptr null, align 8\n")
     let site_syms: Vec<str> = [
         "@__blood_rt_tls", "@__blood_ctx_restore_head", "@__blood_export_jmp", "@__blood_arena_base", "@__blood_arena_wm",
     ]

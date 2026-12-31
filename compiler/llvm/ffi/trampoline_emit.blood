@@ -382,8 +382,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     let pers: str = if embeds_eh { " personality ptr @__blood_export_personality" } else if cb_uw_eh { " personality ptr @__objc_personality_v0" } else { "" }
     let wasm_enter: str = if latched { "  call void @__blood_wasm_enter()\n" } else { "" }
     let out = "define internal $ext$rt @__blood_cb_$suffix(${c_join(params)}) ${loop_align(t.looped)}#0$pers {\nentry:\n${t.allocas}${wasm_enter}$head$body"
-    tramp_arena_restore(mut out, m, flags)
-    if m.uses_arena { out.push("  br i1 %cb_arena_owned, label %cb_arena_out, label %cb_ret\ncb_arena_out:\n  call void ${cb_arena_exit_sym()}()\n  br label %cb_ret\ncb_ret:\n") }
+    if m.uses_arena { push_cb_arena_return(mut out, flags, rt_mode, target) }
     push_cb_sentinel_pop(mut out, embeds_eh, mask_node, pal)
     if guard_jmp { push_cb_jmp_restore(mut out, "ret") }
     out.push(export_cont_restore_from_ptr_ir(rt_mode, target, "cbr", "%cb_csave", "cbr_done"))
@@ -419,7 +418,10 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
         rows.push(global_row("@__blood_cbctx_$suffix", "@__blood_cbctx_$suffix = internal thread_local global ptr null, align $pal\n", true))
         track_tls(mut memo, ["@__blood_cbctx_$suffix"])
     }
-    if m.uses_arena { track_tls(mut memo, ["@__blood_arena_base", "@__blood_arena_wm"]) }
+    if m.uses_arena {
+        track_tls(mut memo, ["@__blood_arena_base", "@__blood_arena_wm"])
+        if flags.uses_arena_drops { track_tls(mut memo, ["@__blood_arena_drops"]) }
+    }
     if eh_tracked_tls.len() > 0u64 { track_tls(mut memo, eh_tracked_tls) }
     rows.push(text_def_row("@__blood_cb_$suffix", out, true))
 }

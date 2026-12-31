@@ -253,6 +253,9 @@ fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut stream
     call.passed.push(literal)
 }
 
+/// Whether Rust gets a closure of the caller for the time of the call.
+fn lends_closure(f: Function) -> bool { f.params.any({ p => p.type is .Closure(c) && c.view().kept is .None }) }
+
 /// Puts the lines of the callback for a closure that Rust keeps into a function of their own, and gives the line that
 /// calls it.
 ///
