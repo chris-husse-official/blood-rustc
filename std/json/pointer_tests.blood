@@ -1,0 +1,17 @@
+namespace std.json
+
+test "json pointer: the examples of RFC 6901, and what is not there" {
+    let doc = std.json.decode<Value>("{\"foo\":[\"bar\",\"baz\"],\"\":0,\"a/b\":1,\"m~n\":8,\"~1\":9,\"k\":{\"0\":[{\"x\":null}]}}")?
+    assert doc.pointer("")? == doc
+    for (path, want) in [("/foo", "[\"bar\",\"baz\"]"), ("/foo/0", "\"bar\""), ("/", "0"), ("/a~1b", "1"), ("/m~0n", "8"), ("/~01", "9"), ("/k/0/0/x", "null")] {
+        assert std.json.encode(doc.pointer(path)?) == want
+    }
+    // No slash in front, no such member, not a list or a map, and what is no index of a list.
+    for path in ["foo", "/bar", "/foo/2", "/foo/00", "/foo/+1", "/foo/-", "/foo/", "/foo/18446744073709551616", "/a~1b/c", "/foo/0/"] {
+        assert (try { doc.pointer(path)? }) is .Err(_)
+    }
+}
+
+test "a list of values" {
+    assert std.json.encode(Value.from_items([.Null, Value.from_u64(1), Value.from_items([])])) == "[null,1,[]]"
+}
