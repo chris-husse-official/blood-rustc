@@ -223,6 +223,8 @@ pub enum SealPatch {
     LetLocal { expr: u32, local: u32 }
     ClosureTy { expr: u32, ty: blood.TyId }
     ForTy { expr: u32, ty: blood.TyId }
+    /// What a `for` calls and nothing in its source names.
+    ForCall { expr: u32, callee: blood.Callee }
     LoopInitTy { expr: u32, index: u32, ty: blood.TyId }
     ResultTy { expr: u32, ty: blood.TyId }
     ImplicitInit { expr: u32, owner: blood.SlotPath, type_args: Vec<blood.TyId> }
@@ -499,6 +501,10 @@ priv fn apply_seal_one(env: Env, s: State, mut out: blood.Def, mut slots: FillSl
             }
             each.ty = fill_type_in(env, s.b.g.types, mut out, mut slots, id, at)?
             out.exprs[idx] = std.meta.ExprNode.For { each }
+        }
+        SealPatch.ForCall { expr, callee } => {
+            let at = seal_expr_at(out, expr)?
+            let _ = fill_callee_in(env, mut out, mut slots, callee, at)?
         }
         SealPatch.LoopInitTy { expr, index, ty: id } => {
             let at = seal_expr_at(out, expr)?

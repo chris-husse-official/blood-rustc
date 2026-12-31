@@ -367,28 +367,6 @@ pub struct RopeRef {
 /// A function that takes an `Option`.
 priv fn demo_takes(name: str, of: str) -> str { demo_fn("", name, demo_param("x", "{\"kind\": \"option\", \"of\": $of}"), demo_returns(U64)) }
 
-priv fn demo_next(owner: str, item: str) -> str { demo_fn(owner, "next", demo_param("self", demo_ref(owner, true)), demo_returns("{\"kind\": \"option\", \"of\": $item}")) }
-
-test "renders_collect" {
-    let r = render(demo_lists("$OPAQUE, $WALK", "${demo_next("Walk", U64)}, ${demo_next("Cut", STRING)}, ${demo_next("Rope", demo_named("Rope"))}", ["u8"]))?
-    assert r.skipped.is_empty()
-    assert r.source.contains("""
-pub fn Walk.collect(move this: Walk) -> std.Vec<u64> needs { Rust } {
-    let items: std.Vec<u64> = []
-    while this.next() is .Some(item) { items.push(item) }
-    this.release()
-    items
-}
-
-""")
-    // A copy of the value is what goes on, so nothing is released.
-    assert r.source.contains("pub fn Cut.collect(this: Cut) -> std.Vec<str> needs { Rust } {\n    let items: std.Vec<str> = []\n    let this = this\n    while")
-    // A list of objects would have to be released one by one, and `collect` itself may be the crate's.
-    assert !r.source.contains("Rope.collect")
-    let own = demo_fn("Walk", "collect", demo_param("self", demo_ref("Walk", false)), demo_returns(U64))
-    assert !render(demo_view(WALK, "${demo_next("Walk", U64)}, $own"))?.source.contains("std.Vec")
-}
-
 test "renders_optional_parameters" {
     let functions: Vec<str> = [
         demo_takes("text", TEXT), demo_takes("list", "{\"kind\": \"slice\", \"mut\": false, \"of\": $U64}"),

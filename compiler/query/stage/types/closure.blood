@@ -679,6 +679,8 @@ priv struct QtClosure {
     traits: Set<blood.NominalOrigin> = Set.new()
     probed_traits: u64 = 0
     probed_heads: u64 = 0
+    /// Rows already looked at by `qt_rust_iterators`.
+    priv rust_rows: u64 = 0
     priv impl_mode: QtImplMode = .Eager
     /// `(trait, head)` impl buckets already probed in `.Demand` mode (also skipped if widened).
     priv probed_impls: Set<QtImplKey> = Set.new()

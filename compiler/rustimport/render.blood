@@ -109,7 +109,6 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
                 && lent_object(f.params[0].type) == owner && krate.known(owner)?.is_lent {
                 put_function(krate, f, true, mut source, mut ops)?
             }
-            if collects(krate, f)? is .Some(item) && !view.functions.any({ g => g.owner == f.owner && g.name == "collect" }) { put_collect(krate, f.owner ?? "", item, mut source)? }
             put_taken(krate, f.result, mut taken)
         } catch {
             LeftOut { why } => skipped.push(Skipped { item: rust_name(f), why })
@@ -127,32 +126,6 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
         source.push("}\n")
     }
     Rendered { source, unit_path: "${krate.name}.bview.blood", skipped }
-}
-
-/// The type of the items if `f` is the `next` of an iterator and a list can hold them.
-priv fn collects(krate: Crate, f: Function) -> Option<TypeUse> fails { RustImportFault, LeftOut } {
-    if f.name != "next" || f.params.len() != 1 || !(f.params[0].type is .Ref { mutable: true, .. }) || f.error is .Some(_) { return .None }
-    let .Option(item) = f.result else { return .None }
-    if need_result(krate, item.view())? is .Some(known) && known.def.kind is .Object { .. } { return .None }
-    .Some(item.view().to_owned())
-}
-
-/// All items at once, for a `for` loop: it cannot ask `next` itself, as an `Iter` of Blood may not borrow and is
-/// not released.
-priv fn put_collect(krate: Crate, owner: str, item: TypeUse, mut source: str) fails { RustImportFault, LeftOut } {
-    let is_copy = krate.known(owner)?.def.kind is .Inline { .. }
-    let (name, items) = (blood.print.escape_ident(owner), "std.Vec<${result_text(item)}>")
-    let (mode, start, end) = if is_copy { ("", "    let this = this\n", "") } else { ("move ", "", "    this.release()\n") }
-    source.push("""
-
-/// Every item that is left, with one call of `next` for each.
-pub fn $name.collect(${mode}this: $name) -> $items needs { $SERVICE } {
-    let items: $items = []
-$start    while this.next() is .Some(item) { items.push(item) }
-$end    items
-}
-
-""")
 }
 
 /// The one place where the text of a `str` argument becomes bytes for Rust.

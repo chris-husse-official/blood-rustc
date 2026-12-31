@@ -235,9 +235,9 @@ test "unsafe_uses_refused" {
     }
 }
 
-/// A function that lends an object, which the crate `geom` does not have.
+/// A function that lends an object to change, which the crate `geom` does not have.
 priv const COUNTER_VIEW: str = """
-{"owner": "Polygon", "name": "counter", "symbol": "__blood_geom__Polygon__counter", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "DropCounter"}}, "error": null, "borrows": [[{"param": 0}]]},
+{"owner": "Polygon", "name": "counter", "symbol": "__blood_geom__Polygon__counter", "params": [{"name": "self", "type": {"kind": "ref", "mut": false, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "ref", "mut": true, "to": {"kind": "named", "name": "DropCounter"}}, "error": null, "borrows": [[{"param": 0}]]},
 """
 
 test "diagnostic_names_view" {
@@ -249,7 +249,7 @@ test "diagnostic_names_view" {
         defer { std.os.remove_all(c.on_disk.dir) ?? () }
         // What the crate has and Blood does not says why, whichever side left it out.
         let borrowed = c.check_with(using("let _ = p.counter()"))?
-        std.r#test.assert_msg(borrowed.contains("`geom::Polygon::counter` is not imported: returns a reference to a `DropCounter`") && borrowed.contains("src/extra.blood:2:"), borrowed)
+        std.r#test.assert_msg(borrowed.contains("`geom::Polygon::counter` is not imported: returns a `&mut`") && borrowed.contains("src/extra.blood:2:"), borrowed)
         let marked = c.check_with(using("let _ = p.debug_dump()"))?
         std.r#test.assert_msg(marked.contains("`geom::Polygon::debug_dump` is not imported: marked `blood::skip`"), marked)
         let mistyped = c.check_with(using("let _ = p.lenn()"))?
