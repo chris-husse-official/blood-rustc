@@ -1,0 +1,104 @@
+/// Functions of Rust for any type with `Serialize` or `Deserialize`, as functions for any type of Blood's own.
+///
+/// - The caller's type has `std.Serde`, which describes it. Rust keeps one description for each type and process, and
+///   a call passes its number: Rust checks that, and all that it reads, and never sees how Blood lays out a value.
+/// - A value goes over as the words and the text of a `std.serde.Sink`, which lives until the call returns. One that
+///   comes back is two buffers that become Blood's before anything is read from them.
+namespace blood.rustimport
+
+/// What the source calls the function for the number of a type's description, and the wrappers it uses.
+priv struct ValueNames { priv shape_of: str, priv symbols: Values }
+
+priv fn read_type_params(c: std.json.Cursor) -> Vec<TypeParam> fails { RustImportFault, std.json.Bad } {
+    let params: Vec<TypeParam> = []
+    let .Some(list) = c.opt_field("generics")? else { return params }
+    while list.next_elem()? is .Some(g) {
+        let param = TypeParam { name: read_name(g)?, write: read_mark(g, "write")?, read: read_mark(g, "read")? }
+        if !param.write && !param.read { fail bad_view("the type parameter `${param.name}` is neither written nor read") }
+        params.push(param)
+    }
+    params
+}
+
+/// `f` with a name in the source for each type parameter: Rust's, unless the source has that for something else.
+priv fn named_types(krate: Crate, f: Function) -> Function fails { RustImportFault } {
+    let named = f.clone()
+    let taken = krate.heads.clone()
+    for i in 0..named.generics.len() {
+        let rust = f.generics[i].name
+        // The longest name made from it.
+        let usable = blood.codec.nominal_ident_ok("${rust}_shape") && blood.codec.scalar_spelled(rust) is .None
+        named.generics[i].name = fresh(mut taken, if usable { rust.clone() } else { "T$i" })
+    }
+    named.result = with_types(named, f.result)?
+    for i in 0..named.params.len() { named.params[i].type = with_types(named, f.params[i].type)? }
+    if named.generics.len() > 0 && krate.values is .None { fail bad_view("`${rust_name(f)}` has type parameters, and it has no `values`") }
+    named
+}
+
+/// `type`, with the names of the type parameters in it.
+priv fn with_types(f: Function, type: TypeUse) -> TypeUse fails { RustImportFault } {
+    match type {
+        .Value { of, .. } => {
+            if of >= f.generics.len() { fail bad_view("`${rust_name(f)}` uses a type parameter it does not have") }
+            .Value { of, name: f.generics[of].name.clone() }
+        }
+        .Ref { mutable, to } => .Ref { mutable, to: Box.new(with_types(f, to.view())?) }
+        .Option(some) => .Option { some: Box.new(with_types(f, some.view())?) }
+        .Tuple(parts) => .Tuple([with_types(f, part)? for part in parts])
+        _ => type.clone()
+    }
+}
+
+/// The type parameters of `f` in Blood.
+priv fn type_params(f: Function) -> Vec<str> { [ "${blood.print.escape_ident(g.name)}: std.Serde" for g in f.generics] }
+
+/// Passes the number of each type's description, in front of the arguments.
+pub fn Call.add_types(mut call: Call, krate: Crate, f: Function) fails { RustImportFault } {
+    if f.generics.is_empty() { return }
+    let .Some(names) = krate.values else { fail bad_view("`${rust_name(f)}` has type parameters, and it has no `values`") }
+    for i in 0..f.generics.len() {
+        let type = f.generics[i].name
+        let shape = fresh(mut call.names, "${type}_shape")
+        call.before.push("let $shape = ${names.shape_of}<${blood.print.escape_ident(type)}>()")
+        call.declared.push("t$i: u64")
+        call.passed.push(shape)
+    }
+}
+
+/// Adds a value of the type `of`. Rust takes a copy of it, so one that it keeps is borrowed here like all others.
+pub fn Call.add_value(mut call: Call, krate: Crate, of: str, i: u64) {
+    let name = call.called[i].clone()
+    let sent = fresh(mut call.names, "${plain_name(name)}_sent")
+    let type = blood.print.escape_ident(of)
+    call.params.push("$name: $type")
+    call.before.push("let $sent = std.serde.sent<$type>($name)")
+    call.declared.push("@ptr a$i: [u64], a${i}_len: u64, @ptr a${i}_text: [u8], a${i}_text_len: u64")
+    call.passed.push("$sent.words.view_of(), $sent.words.len(), ${krate.text_bytes}($sent.text), $sent.text.len()")
+}
+
+/// The function that finds the number of a type's description, if anything in `source` calls it.
+priv fn put_values(krate: Crate, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
+    let .Some(names) = krate.values else { return }
+    let (shape, describe) = (op_name(krate, names.symbols.shape)?, op_name(krate, names.symbols.describe)?)
+    if !source.contains("${names.shape_of}<") { return }
+    source.push("""
+
+/// The number that the library has for the type `T`, which it gets to know the first time.
+priv fn ${names.shape_of}<T: std.Serde>() -> u64 needs { $SERVICE } {
+    let id = std.serde.id<T>()
+    let known = $SERVICE.$shape(id.low, id.high)
+    assert known.status == 0
+    if known.word != 0 { return known.word }
+    let shapes = std.serde.Shapes.new()
+    let root = std.Serde.shape<T>(mut shapes)
+    let all = std.serde.Shapes.finish(move shapes, root)
+    let made = $SERVICE.$describe(id.low, id.high, all.words.view_of(), all.words.len(), ${krate.text_bytes}(all.text), all.text.len())
+    assert made.status == 0 && made.word != 0
+    made.word
+}
+
+""")
+    ops.push(wrapper_op(krate, shape, ["low: u64", "high: u64"], names.symbols.shape))
+    ops.push(wrapper_op(krate, describe, ["low: u64", "high: u64", "@ptr words: [u64]", "words_len: u64", "@ptr text: [u8]", "text_len: u64"], names.symbols.describe))
+}
