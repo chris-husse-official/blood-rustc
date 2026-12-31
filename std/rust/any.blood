@@ -98,19 +98,11 @@ priv fn take_at<T>(address: u64) -> T {
     if is_boxed<T>() { std.Box.into_inner(std.rt.cell_load_at<std.Box<T>>(address)) } else { std.rt.cell_load_at<T>(address) }
 }
 
-/// What a slice is in memory.
-@derive(Copy)
-@repr(C)
-priv struct Slice { priv address: u64, priv length: u64 }
-
-priv fn slice_address(slice: Slice) -> u64 = @intrinsic("atomic_addr")
-
 @inline
 priv fn held_by<T, O: ?Discard>(owner: O, address: u64) -> [T] from { owner } {
     let _ = owner
-    let slice = Slice { address, length: 1 }
-    let held: [T] = std.rt.cell_load_at<[T]>(slice_address(slice))
-    let _ = slice.length
+    let place = SliceWords { address, length: 1 }
+    let held: [T] = std.rt.cell_load_at<[T]>(slice_address(mut place))
     held
 }
 

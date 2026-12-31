@@ -339,6 +339,10 @@ priv fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<s
             lines.push("}")
         }
         .Tuple(parts) => for i in 0..parts.len() { writing(mut s, parts[i], "value.$i", "to", mut lines) }
+        .List { of, flat: true } => {
+            lines.push("to.words.push(value.len())")
+            lines.push("std.rust.push_block<${type_text(of.view())}>(mut to.words, value)")
+        }
         .List { of, .. } => {
             lines.push("to.words.push(value.len())")
             lines.push("for one in value {")

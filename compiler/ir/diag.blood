@@ -864,6 +864,24 @@ pub fn generics_rule_text(rule: u32) -> str {
     } else { "" }
 }
 
+/// How many types may lie inside each other where a call or a pattern asks what a value has in it.
+pub const TYPE_CHAIN_MOST: u64 = 128
+
+/// Wire code packed into `Unsupported.rule` on `Feature.Budget` for a chain of more than `TYPE_CHAIN_MOST` types.
+pub const BUDGET_TYPE_CHAIN: u32 = 1
+/// Wire code packed into `Unsupported.rule` on `Feature.Budget` for a type that is too deep or too large for the
+/// ownership checker.
+pub const BUDGET_TYPE_SIZE: u32 = 2
+
+/// Human-readable limit for a `Feature.Budget` gap's `Unsupported.rule`, or `""` when `rule` names none.
+pub fn budget_rule_text(rule: u32) -> str {
+    if rule == BUDGET_TYPE_CHAIN {
+        "the types here hold each other in a chain of more than $TYPE_CHAIN_MOST, the most that is followed (a `Vec`, `Box` or `Option` on the way counts, too): make the chain shorter, for example with one enum in place of several types, or by leaving a part out"
+    } else if rule == BUDGET_TYPE_SIZE {
+        "a type here is nested more than 64 levels deep (an `Option` on the way counts, too) or has more than 65536 parts, the most that the ownership checker follows: put a `Vec` or a `Box` that leads back to an outer type in place of the nesting, or make it smaller"
+    } else { "" }
+}
+
 /// Wire code packed into `Unsupported.rule` on `Construct.Guard` when a `match` or `catch` guard
 /// uses a cast that is not a lossless widening integer conversion.
 pub const GUARD_NON_LOSSLESS_CAST: u32 = 1
