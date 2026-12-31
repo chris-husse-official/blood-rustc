@@ -420,5 +420,8 @@ pub fn reject_mismatch(types: blood.Types, at: blood.Site, expected: blood.TyId,
 
 pub fn gap(at: blood.Site, feature: blood.Feature) -> blood.Unsupported { blood.Unsupported { site: at, feature } }
 
+/// The refusal of a chain of types that is longer than `blood.TYPE_CHAIN_MOST`.
+priv fn long_chain(at: blood.Site) -> blood.Unsupported { blood.Unsupported { site: at, feature: .Budget, rule: blood.BUDGET_TYPE_CHAIN } }
+
 pub fn missing(at: blood.Site, what: blood.Construct) -> blood.Unsupported { gap(at, blood.Feature.Construct { what }) }
 

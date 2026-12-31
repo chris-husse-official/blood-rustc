@@ -382,7 +382,7 @@ test "checker blocker_walk caches closed non-generic rows and skips zero-arg imp
     assert blocker_walk(env, mut s, mut ok_bc, 0, tys[4])? is .None
     let too_deep = mk_deep(118, at)
     assert try { let _ = blocker_walk(env, mut s, mut too_deep, 0, tys[4])?; false } catch {
-        blood.Unsupported { feature, .. } => feature is .Ownership
+        blood.Unsupported { feature, .. } => feature is .Budget
     }
 
     // 5. Cold zero-arg Named and Variant skip interning; nested generic inside Mid still rebases.
@@ -444,7 +444,7 @@ test "checker blocker_walk caches closed non-generic rows and skips zero-arg imp
     call_args_meet_indexed(denv, mut ds, [], [a_ty, b0_ty], false, .CopiedArgument, empty, at)?
     assert call_type_blocker(denv, mut ds, pair_ty, .CopiedArgument, at)? is .None
     assert try { let _ = call_type_blocker(denv, mut ds, b0_ty, .CopiedArgument, at)?; false } catch {
-        blood.Unsupported { feature, .. } => feature is .Ownership
+        blood.Unsupported { feature, rule, .. } => feature is .Budget && blood.budget_rule_text(rule).contains("more than 128")
     }
     assert ds.b.g.types.nodes.len() == d_before
 }
@@ -554,4 +554,24 @@ test "shared closure walk enforces per-caller target, infer, depth, missing, and
     assert sig_ty_memo_visit(mut big, ClosureKey { home: .Root, idx: 0 })
     assert sig_ty_memo_visit(mut big, ClosureKey { home: .Own, idx: 0 })
     assert sig_ty_memo_visit(mut big, ClosureKey { home: .Frame, idx: 0 })
+}
+
+/// What the compiler says about a value of `most` types that hold each other in a ring, each in a `Vec` of the last.
+priv fn ring_verdict(most: u64) -> str {
+    let types: Vec<str> = ["namespace rp\n"]
+    for i in 0..most { types.push("pub struct R$i { next: std.Vec<R${(i + 1) % most}> }\n") }
+    types.push("fn keep(move r: R0) -> u64 { std.Vec.len<R1>(r.next) }\npub fn entry() -> u64 { keep(R0 { next: std.Vec.new<R1>() }) }\n")
+    let std_files: Vec<(str, str)> = [("core.blood", RP_STD), ("vec.blood", RP_VEC_STD), ("rt.blood", RP_RT)]
+    try { "ok ${check_k2_run(std_files, std.text.join(types, ""), "rp.entry", 200000)?}" } catch {
+        blood.drive.CloseFault.Check { fault } => blood.drive_core.render_why_human(fault.why)
+        _ => "another fault"
+    }
+}
+
+/// They are followed up to a limit, and the refusal says which.
+test "a ring of too many types names the limit" {
+    let small = ring_verdict(60)
+    std.r#test.assert_msg(small == "ok 0", small)
+    let large = ring_verdict(70)
+    std.r#test.assert_msg(large.starts_with("unsupported budget") && large.contains(": the types here hold each other in a chain of more than 128,"), large)
 }
