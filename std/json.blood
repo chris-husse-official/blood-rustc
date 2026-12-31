@@ -223,6 +223,10 @@ pub struct std.json.Attrs {
     pub transparent: bool = false,
     pub tag: str = "",
     pub deny_unknown_fields: bool = false,
+    /// With `tag`, on an enum: the content of a variant stands beside the tag, under this key. Only for `std.Serde`.
+    pub content: str = "",
+    /// On an enum: a variant is written without its name, and the first one that fits is read. Only for `std.Serde`.
+    pub untagged: bool = false,
 }
 
 /// A type that [[std.json.decode]] reads from JSON text and [[std.json.encode]] writes as JSON

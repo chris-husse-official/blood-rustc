@@ -923,6 +923,7 @@ pub fn std.meta.derive_json(s: std.meta.Schema) -> std.meta.DerivePlan {
         let b: std.meta.Builder = std.meta.builder(s)
         let cx = check_json_sig(mut b, s)?
         let header: JsonHeaderPolicy = json_header_policy(s, s.target)?
+        json_refuse_serde_only(s, s.target, header)?
         let target_shape: std.meta.DefShape = std.meta.def_info(s, s.target).shape
         if !(target_shape is std.meta.DefShape.Struct { .. }) {
             json_refuse_transparent(s, s.target, header)?

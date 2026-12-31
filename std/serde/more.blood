@@ -1,0 +1,151 @@
+/// `std.Serde` for `std.Result`, the less frequent collections, and any value of JSON.
+namespace std;
+
+/// As in Rust, an enum with the variants `Ok` and `Err`.
+impl<T: std.Serde, E: std.Serde> std.Serde for std.Result<T, E> {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        if to.find<std.Result<T, E>>() is .Some(known) { return known }
+        let node = to.open<std.Result<T, E>>(SERDE_ENUM, "Result")
+        // No flags, tag or content, and two variants with one value each.
+        for word in [0u64, 0, 0, 0, 0, 2] { to.put(node, word) }
+        for (name, of) in [("Ok", T.shape(mut to)), ("Err", E.shape(mut to))] {
+            to.put_text(node, name)
+            for word in [1u64, 0, 1] { to.put(node, word) }
+            to.put_text(node, "0")
+            to.put_text(node, "")
+            to.put(node, 0)
+            to.put(node, of)
+        }
+        node
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        match x {
+            .Ok(value) => { to.word(0); T.write(value, mut to) }
+            .Err(error) => { to.word(1); E.write(error, mut to) }
+        }
+    }
+    fn read(mut from: std.serde.Source) -> std.Result<T, E> { if from.word_to(1) == 0 { .Ok(T.read(mut from)) } else { .Err(E.read(mut from)) } }
+}
+
+impl<T: std.Serde> std.Serde for std.VecDeque<T> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_list_shape<T>(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        to.enter()
+        to.word(x.len())
+        for i in 0..x.len() { if x.get(i) is .Some(one) { T.write(one, mut to) } }
+        to.leave()
+    }
+    fn read(mut from: std.serde.Source) -> std.VecDeque<T> {
+        let len = from.word()
+        let all: std.VecDeque<T> = std.VecDeque.with_capacity(serde_room(from, len))
+        for _ in 0..len { all.push_back(T.read(mut from)) }
+        all
+    }
+}
+
+impl<K: std.Eq + std.Hash + std.Serde, V: std.Serde> std.Serde for std.OrderedMap<K, V> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_map_shape<K, V>(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        to.enter()
+        to.word(x.len())
+        x.for_each({ key, value =>
+            std.Serde.write<K>(key, mut to)
+            V.write(value, mut to)
+        })
+        to.leave()
+    }
+    fn read(mut from: std.serde.Source) -> std.OrderedMap<K, V> {
+        let len = from.word()
+        let all: std.OrderedMap<K, V> = std.OrderedMap.with_capacity(serde_room(from, len))
+        for _ in 0..len {
+            let key = std.Serde.read<K>(mut from)
+            all.insert(move key, V.read(mut from))
+        }
+        all
+    }
+}
+
+// What a `std.json.Value` is, in front of what is in it.
+priv const SERDE_IS_NULL: u64 = 0
+priv const SERDE_IS_BOOL: u64 = 1
+priv const SERDE_IS_U64: u64 = 2
+priv const SERDE_IS_I64: u64 = 3
+priv const SERDE_IS_F64: u64 = 4
+priv const SERDE_IS_STR: u64 = 5
+priv const SERDE_IS_LIST: u64 = 6
+priv const SERDE_IS_MAP: u64 = 7
+
+/// Whatever a format has, if the format says itself what that is: JSON, YAML, TOML and MessagePack do. A number is a
+/// `u64`, an `i64` or an `f64` for `serde`, so one with more digits loses them, and `null` stands for what is no number.
+impl std.Serde for std.json.Value {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_ANY) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        match x {
+            .Null => to.word(SERDE_IS_NULL)
+            .Bool { value } => { to.word(SERDE_IS_BOOL); to.word(if value { 1 } else { 0 }) }
+            .Number { value } => serde_write_number(value.text, mut to)
+            .Str { value } => { to.word(SERDE_IS_STR); to.put_text(value) }
+            .List { items } => {
+                to.word(SERDE_IS_LIST)
+                serde_write_all(items.view_of(), mut to)
+            }
+            .Object { keys, values } => {
+                assert keys.len() == values.len()
+                to.word(SERDE_IS_MAP)
+                to.enter()
+                to.word(keys.len())
+                for i in 0..keys.len() {
+                    to.put_text(keys[i])
+                    std.Serde.write<std.json.Value>(values[i], mut to)
+                }
+                to.leave()
+            }
+        }
+    }
+    fn read(mut from: std.serde.Source) -> std.json.Value {
+        match from.word() {
+            0 => .Null
+            1 => .Bool { value: from.word_to(1) == 1 }
+            2 => .Number { value: std.json.Number { text: "${from.word()}" } }
+            3 => .Number { value: std.json.Number { text: "${from.word().to_i64()}" } }
+            4 => .Number { value: std.json.Number { text: std.json.encode(std.f64.from_bits(from.word())) } }
+            5 => .Str { value: from.take_text() }
+            6 => {
+                let len = from.word()
+                let items = std.buf.new<std.json.Value>()
+                for _ in 0..len { items.push(std.Serde.read<std.json.Value>(mut from)) }
+                .List { items }
+            }
+            7 => {
+                let len = from.word()
+                let (keys, values) = (std.buf.new<str>(), std.buf.new<std.json.Value>())
+                for _ in 0..len {
+                    keys.push(from.take_text())
+                    values.push(std.Serde.read<std.json.Value>(mut from))
+                }
+                .Object { keys, values }
+            }
+            _ => serde_no_variant()
+        }
+    }
+}
+
+priv fn serde_write_number(text: str, mut to: std.serde.Sink) {
+    let whole = !text.contains(".") && !text.contains("e") && !text.contains("E") && text != "-0"
+    let small: std.Option<u64> = if whole { try std.num.parse_u64(text) } else { .None }
+    if small is .Some(value) {
+        to.word(SERDE_IS_U64)
+        to.word(value)
+        return
+    }
+    let below: std.Option<i64> = if whole { try std.num.parse_i64(text) } else { .None }
+    if below is .Some(value) {
+        to.word(SERDE_IS_I64)
+        to.word(value.to_u64())
+        return
+    }
+    match try std.num.parse_f64(text) {
+        .Ok(value) if value.is_finite() => { to.word(SERDE_IS_F64); to.word(value.to_bits()) }
+        _ => to.word(SERDE_IS_NULL)
+    }
+}

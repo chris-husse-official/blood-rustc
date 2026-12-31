@@ -26,6 +26,7 @@
 /// | `Box<T>`, a transparent struct | what is in it |
 /// | a struct | its fields. If some may be missing, first a word with a bit for each of these, 1 if it is there |
 /// | an enum | the number of the variant, then the same as for a struct |
+/// | [[std.json.Value]] | 0 for `null`; 1 and a `bool`; 2, 3 or 4 and a `u64`, an `i64` or an `f64`; 5 and a text; 6 and a list; 7 and a map with texts as keys |
 ///
 /// Neither side trusts the other: Rust checks every length and number that it reads and gives an error, and Blood traps.
 /// So a type whose `Serde` is written by hand and wrong gives an error or a trap, never a broken value.
@@ -141,6 +142,10 @@ priv const SERDE_ARRAY: u64 = 19
 priv const SERDE_STRUCT: u64 = 20
 /// Then name, flags, tag, number of variants, and for each its name, its form, its number of fields, and the fields.
 priv const SERDE_ENUM: u64 = 21
+/// A transparent struct: its name, and the description of what is in it.
+priv const SERDE_SAME: u64 = 22
+/// Any value of JSON: see `impl std.Serde for std.json.Value`.
+priv const SERDE_ANY: u64 = 23
 
 // ---- values on their way to Rust
 
