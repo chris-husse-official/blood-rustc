@@ -68,5 +68,9 @@ priv fn for_rust_call(env: Env, mut s: State, r: Request, cursor: u32, source: b
     seal_patch(mut s, .ForCall { expr: r.expr.id.to_u32(), callee: t.callee })
     let inner = child(r, origin, .None)
     let inf = fn_call_start(env, mut s, inner, t, [], .None)?
+    let blood.SigNode.Fn { params, .. } = t.sig.node else { fail missing(at, .Malformed) }
+    if params.is_empty() { fail missing(at, .Malformed) }
+    // The type arguments of the method are those of the iterator.
+    infer_bind_node(env, mut s, mut inf, t.sig, t.path, params[0].ty, value, InferBindPolicy { rel: Rel.from_binder(access), origin: .Param { site: at, index: 0 }, array_slice: .Reject })?
     fn_call_finish(env, mut s, inner, t, inf, [CArg { value, access }])?
 }

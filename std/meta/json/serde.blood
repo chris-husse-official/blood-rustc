@@ -4,6 +4,8 @@
 /// A field that may be missing has a bit in the words before the fields: one with a default, an `Option`, or one with
 /// `omit_empty`. Rust sets it when a value has the field, and Blood when it writes the field.
 ///
+/// A `flatten` field that is a map gets all fields that the struct does not know, which `std.Json` cannot do.
+///
 /// What differs from `std.Json`, because `serde` has it so: the fields of `Pair(u64, u64)` are a list and not an object
 /// with the keys "0" and "1", and one field without a name stands for itself.
 namespace std;
@@ -17,6 +19,8 @@ priv const SERDE_UNTAGGED: u64 = 4
 priv const SERDE_MAY_MISS: u64 = 1
 /// Of a field: only a map can be without it. In a list of fields it has its place, as every `Option` has in Rust.
 priv const SERDE_BY_NAME_ONLY: u64 = 2
+/// Of a field: a map with all fields that no other one takes.
+priv const SERDE_REST: u64 = 4
 
 @derive(Copy, std.Eq)
 priv enum SerdeForm { Unit, Newtype, Tuple, Record }
@@ -51,9 +55,9 @@ priv fn serde_record(plan: JsonPlan, positional: bool, owner: str) -> SerdeRecor
         if ws.field.refined is .Some(_) && !(ws.policy.presence is .Required) {
             fail std.meta.Refused { field: ws.field.name.clone(), reason: "`std.Serde` has no default for a refined field" }
         }
-        let has_attribute = ws.policy.omit_empty || ws.policy.presence is .DefaultTrait || ws.policy.alias.len() > 0
+        let has_attribute = ws.policy.omit_empty || ws.policy.presence is .DefaultTrait || ws.policy.alias.len() > 0 || ws.policy.flatten
         if positional && has_attribute {
-            fail std.meta.Refused { field: ws.field.name.clone(), reason: "a field of `$owner` has no name, so it is always there: `omit_empty`, `default` and `alias` mean nothing to `std.Serde`" }
+            fail std.meta.Refused { field: ws.field.name.clone(), reason: "a field of `$owner` has no name, so it is always there: `omit_empty`, `default`, `alias` and `flatten` mean nothing to `std.Serde`" }
         }
         if positional || ws.policy.presence is .Required { bits.push(.None); continue }
         bits.push(.Some(count))
@@ -104,7 +108,8 @@ priv fn serde_put_fields(mut b: std.meta.Builder, cx: SerdeCx, record: SerdeReco
         serde_put_text(mut b, ws.policy.name, mut stmts)
         serde_put_text(mut b, ws.policy.alias, mut stmts)
         let by_name_only = if ws.policy.presence is .Absent && !ws.policy.omit_empty { SERDE_BY_NAME_ONLY } else { 0 }
-        serde_put(mut b, if record.bits[i] is .Some(_) { SERDE_MAY_MISS | by_name_only } else { 0 }, mut stmts)
+        let rest = if ws.policy.flatten { SERDE_REST } else { 0 }
+        serde_put(mut b, rest | (if record.bits[i] is .Some(_) { SERDE_MAY_MISS | by_name_only } else { 0 }), mut stmts)
         let (to, node, tr, ty) = (std.meta.param(mut b, 0), std.meta.local(mut b, "node"), cx.tr, serde_field_ty(ws.field))
         stmts.push(quote {
             let of: u64 = $tr.shape::<$(ty)>(mut $to);

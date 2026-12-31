@@ -114,18 +114,37 @@ pub fn Walk.next(mut this: Walk) -> std.Option<(view str, u64)> needs { Rust } {
     assert source.contains("pub fn Rope.first(this: Rope) -> std.Option<(view str, u64)> from { this } needs { Rust } {\n")
 }
 
+/// Each object has a place of its own, and what it borrows stays its own.
+test "tuples_with_objects" {
+    let text = demo_param("text", TEXT)
+    let source = whole([
+        demo_fn("", "two", "", demo_returns(tuple_of([demo_named("Rope"), U64, demo_named("Rope")])))
+        demo_fn("", "walked", text, "\"result\": ${of("option", tuple_of([demo_named("Rope"), demo_named("Walk")]))}, \"error\": null, \"borrows\": [[{\"param\": 0}], []]")
+    ])?
+    assert source.contains("priv fn two(@ptr mut slot: [RopeRaw], @ptr mut slot1: [RopeRaw]) -> Reply = ")
+    assert source.contains("""
+pub fn two() -> (Rope, u64, Rope) needs { Rust } {
+    let slot = std.rust.slot<RopeRaw>()
+    let slot_ = std.rust.slot<RopeRaw>()
+    let reply = Rust.two(mut slot.view_of_mut(), mut slot_.view_of_mut())
+    assert reply.status == 0
+    let out: [u64; 1] = [reply.word]
+    (Rope { cell: move slot, pin: std.Pinned {} }, out[0], Rope { cell: move slot_, pin: std.Pinned {} })
+}
+""")
+    assert source.contains("(Rope { cell: move slot, pin: std.Pinned {} }, Walk { cell: move slot_, pin: std.Pinned {}, lender_0: lend_str(text, 0, 0), lender_1: \"\" })")
+}
+
 test "tuples_that_are_left_out" {
     let rope = demo_param("self", demo_ref("Rope", true))
     let from_self = "\"error\": null, \"borrows\": [[{\"param\": 0}]]"
     let r = render(demo_view(OPAQUE, std.text.join([
         demo_fn("Rope", "change", rope, "\"result\": ${tuple_of([demo_ref("Rope", true), U64])}, $from_self")
-        demo_fn("", "made", "", demo_returns(tuple_of([demo_named("Rope"), U64])))
         demo_fn("", "sent", demo_param("x", tuple_of([TEXT, U64])), demo_returns(UNIT))
         demo_fn("", "given", demo_param("x", tuple_of([STRING, U64])), demo_returns(UNIT))
         demo_fn("Rope", "some", rope, "\"result\": ${tuple_of([TEXT, TEXT])}, $from_self")
     ], ", ")))?
     assert why_skipped(r, "Rope::change") == "lends a `&mut Rope` in a tuple: it has to cross alone"
-    assert why_skipped(r, "made") == "has the object `Rope` in a tuple: it has to cross alone"
     assert why_skipped(r, "sent") == "takes `x`, which holds a borrow"
     assert why_skipped(r, "given").contains("owns a text or a list")
     assert why_skipped(r, "Rope::some") == "returns a borrow without saying what it borrows from"

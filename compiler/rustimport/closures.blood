@@ -269,7 +269,9 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
         .Ref { mutable: true, to } if p.put != "" => (to.view().to_owned(), true)
         _ => (p.type.clone(), false)
     }
-    let opaque = need_result(krate, type)?
+    let all_opaque = need_result(krate, type)?
+    if all_opaque.len() > 1 { fail LeftOut { why: "passes several objects at once to a closure: pass them one by one" } }
+    let opaque = if all_opaque.is_empty() { Option<Known>.None } else { Option<Known>.Some(all_opaque[0].clone()) }
     let words: Vec<str> = [fresh(mut call.names, "word${n}_$k") for k in 0..words_of(krate, type)]
     made.words.append_cloned(words)
     let lender = "${text_lender(krate)}(${made.here}, 0, 0)"
@@ -328,7 +330,7 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
 
 /// The type of what a closure gives.
 priv fn answer_type(krate: Crate, a: Answered) -> str fails { RustImportFault, LeftOut } {
-    if need_result(krate, a.type)? is .Some(_) && !is_moved(krate, a.type) { fail LeftOut { why: "takes a closure that gives a `${type_text(a.type)}`, whose bytes only Rust reads" } }
+    if !need_result(krate, a.type)?.is_empty() && !is_moved(krate, a.type) { fail LeftOut { why: "takes a closure that gives a `${type_text(a.type)}`, whose bytes only Rust reads" } }
     if !lent_parts(a.type).is_empty() { fail bad_view("a closure gives a borrow") }
     type_text(a.type)
 }
