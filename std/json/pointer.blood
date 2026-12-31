@@ -1,0 +1,25 @@
+/// JSON pointers, RFC 6901: `/lines/0/name` is the `name` of the first of the `lines`.
+namespace std.json
+
+/// The part of `v` that `pointer` points at: all of it if `pointer` is empty. `~1` in the name of a member is a slash,
+/// and `~0` a tilde. A list has indexes without a sign and without leading zeros.
+pub fn Value.pointer_view(v: Value, pointer: str) -> Option<view Value> {
+    if pointer.is_empty() { return .Some(v) }
+    if pointer.byte(0) != '/' { return .None }
+    let end = std.text.find_sub_in(pointer, 1, pointer.len(), "/") ?? pointer.len()
+    let step: str = pointer[1..end].clone()
+    let next: str = pointer[end..].clone()
+    let part = if v.is_array() {
+        let is_index = step == "0" || !step.is_empty() && step.byte(0) != '0' && step.byte(0) != '+'
+        let i: Option<u64> = if is_index { try std.num.parse_u64(step) } else { .None }
+        v.at_view(i?)?
+    } else {
+        v.get_view(step.replace("~1", "/").replace("~0", "~"))?
+    }
+    part.pointer_view(next)
+}
+
+/// A copy of what [[Value.pointer_view]] finds.
+pub fn Value.pointer(v: Value, pointer: str) -> Value fails { NotFound } {
+    match v.pointer_view(pointer) { .Some(part) => part.to_owned(), .None => fail NotFound {} }
+}

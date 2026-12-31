@@ -1,0 +1,57 @@
+/// What Rust's `serde` asks of a value that Rust keeps, as [[std.rust.drop_value]] and the others in `any.blood` do
+/// for the rest: its words and its text as [[std.serde.Sink]] has them, and a value from such words. The other side is
+/// `driver/src/serde_any.rs`.
+namespace std.rust
+
+/// Puts into the seven words at `room` what [[end_sent]] ends, the type of the value, and where the words and the
+/// text of `sink` are and how many.
+priv fn put_sent<T>(move sink: std.serde.Sink, room: u64) {
+    let id = std.serde.id<T>()
+    // A short text is in the sink itself, so that must not move from here on.
+    let kept = std.Box.new(move sink)
+    let sent = kept.view()
+    let bytes: [u8] = sent.text
+    let parts = [id.low, id.high, words_address(sent.words.view_of()), sent.words.len(), list_address<u8>(bytes), bytes.len()]
+    for i in 0..parts.len() { std.rt.cell_store_at<u64>(room + 8 + 8 * i, parts[i]) }
+    std.rt.cell_store_at<std.Box<std.serde.Sink>>(room, move kept)
+}
+
+/// Lends Rust the value at `a` as words and a text, until it calls [[end_sent]].
+pub fn write_value<T: std.Serde>(a: u64, room: u64) -> u64 {
+    put_sent<T>(move std.serde.sent<T>(lent<T, str>("", a)), room)
+    0
+}
+
+/// The same for the description of the type.
+pub fn describe_value<T: std.Serde>(room: u64) -> u64 {
+    let shapes = std.serde.Shapes.new()
+    let root = std.Serde.shape<T>(mut shapes)
+    put_sent<T>(move std.serde.Shapes.finish(move shapes, root), room)
+    0
+}
+
+/// Frees what `room` got from one of the two above. Rust calls this once for each.
+pub fn end_sent(room: u64) -> u64 {
+    let _ = std.rt.cell_load_at<std.Box<std.serde.Sink>>(room)
+    0
+}
+
+/// Puts the two words that tell `T` from all other types to `to`.
+@inline
+pub fn identify_value<T>(to: u64) -> u64 {
+    let id = std.serde.id<T>()
+    std.rt.cell_store_at<u64>(to, id.low)
+    std.rt.cell_store_at<u64>(to + 8, id.high)
+    0
+}
+
+priv fn word_at(address: u64, i: u64) -> u64 { std.rt.cell_load_at<u64>(address + 8 * i) }
+
+/// Makes a value and puts it to `to`. At `parts` are the address, the length and the capacity of the words and of the
+/// text, two blocks that are Blood's from here on.
+pub fn read_value<T: std.Serde>(parts: u64, to: u64) -> u64 {
+    let words = vec<u64>(word_at(parts, 0), word_at(parts, 1), word_at(parts, 2))
+    let text = text(word_at(parts, 3), word_at(parts, 4), word_at(parts, 5))
+    store_at<T>(to, move std.serde.taken<T>(move words, move text))
+    0
+}
