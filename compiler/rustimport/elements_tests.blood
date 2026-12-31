@@ -34,6 +34,30 @@ test "a_type_with_parameters" {
     assert !glue[..glue.find("\n}\n")?].contains("eq_values")
 }
 
+/// A value to change where it is. It keeps the container, and `T` is all that can go there.
+test "a_value_that_can_be_changed" {
+    let lent = "{\"kind\": \"ref\", \"mut\": true, \"to\": ${demo_element("V")}}"
+    let get = demo_fn("Table", "get_mut", "${demo_param("self", demo_table(true))}, ${demo_param("at", "{\"kind\": \"u64\"}")}", "\"result\": {\"kind\": \"option\", \"of\": $lent}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
+    let view = demo_view(TABLE, demo_elements(BOTH, get))
+    let source = render(view)?.source
+    assert source.contains("(mut this: Table<K, V>, at: u64) -> std.Option<Place<V>> from { this } needs { Rust } {")
+    assert source.contains(".Some(Place { address: out[1], pin: std.Linear.new(), lender_0: lend_str(this, 0, 0) })")
+    assert source.contains("pub struct Place<T: std.Clone + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv pin: std.Linear\n    priv lender_0: view str\n}")
+    let taken = render(demo_view("$TABLE, {\"name\": \"Place\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, get)))?
+    assert why_skipped(taken, "Table.get_mut").contains("needs the name `Place`") || why_skipped(taken, "Table::get_mut").contains("needs the name `Place`")
+}
+
+priv fn demo_exact(view: str, type: str) -> str { "${view[..view.len() - 1]}, \"exact\": [{\"type\": \"$type\", \"size\": 19}]}" }
+
+/// Rust keeps an `u64` as itself, for which a number stands that no size can be.
+test "a_type_that_rust_has_too" {
+    let view = demo_view(TABLE, demo_elements(BOTH, demo_fn("Table", "new", "", demo_returns("{\"kind\": \"named\", \"name\": \"Table\", \"of\": [\"K\", \"V\"]}"))))
+    let source = render(demo_exact(view, "u64"))?.source
+    assert source.contains("priv fn size_of<T>() -> u64 {\n    if std.mem.same_type<T, u64>() { return 19 }\n    std.rust.size_of<T>()\n}")
+    assert source.contains("Table__drop(size_of<K>() | size_of<V>() << 8, ") && source.contains("Table__new(size_of<K>() | size_of<V>() << 8, ")
+    assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, _ => "another fault" } == "the exact type `str` of size 19"
+}
+
 test "a_function_with_a_parameter" {
     let some = "{\"kind\": \"option\", \"of\": $OF_T}"
     let source = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": [\"eq\", \"ord\"]}", demo_fn("", "largest", "${demo_param("a", OF_T)}, ${demo_param("b", some)}", demo_returns(OF_T)))))?.source

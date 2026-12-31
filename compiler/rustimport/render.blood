@@ -86,6 +86,8 @@ priv struct Crate {
     priv glues: Vec<Glue>
     /// If any function takes or gives values of Blood's own types.
     priv values: Option<ValueNames>
+    /// What says how Rust keeps the values of a type: see [[size_source]].
+    priv size_of: str
 }
 
 /// A function that makes a view of the Blood type `type`, and the name for it in the source.
@@ -148,8 +150,10 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     put_values(krate, mut source, mut ops)?
     // The functions above call these by names that nothing else has.
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
+    if handed_types(view).any({ type => lent_parts(type).any(is_place) }) { source.push(place_source(krate)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
+    if !view.exact.is_empty() && source.contains("${krate.size_of}<") { source.push(size_source(krate, view.exact)) }
     for g in krate.glues { if source.contains("(${g.name}<") { source.push(glue_source(g)) } }
     if source.contains("[${krate.lender}]") {
         source.push("\n/// Nothing. An empty slice of it stands for an object that has to stay as it is.\n@repr(C)\npriv struct ${krate.lender} { priv words: [u64; 1] }\n")
@@ -211,6 +215,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         index.insert(t.clone(), i)
         heads.insert(t.clone())
     }
+    if handed_types(view).any({ type => lent_parts(type).any(is_place) }) { heads.insert(PLACE.clone()) }
     for f in view.functions {
         let .Some(start) = f.start else { continue }
         if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
@@ -288,7 +293,8 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     }
     let apart = "called_"
     while taken.items().any({ t => t.starts_with(apart) }) || view.functions.any({ f => f.params.any({ p => p.name.starts_with(apart) }) }) { apart.push("_") }
-    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values }
+    let size_of = if view.exact.is_empty() { "std.rust.size_of" } else { head(mut taken, mut heads, "size_of") }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values, size_of }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -485,7 +491,7 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
 /// Drops the Rust value and frees its storage.
 pub fn $name.release${angled(element_parameters(known.def.elements))}(move this: ${name}${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}) needs { $SERVICE } {
     let $name { cell, pin: ${if is_shared(known) { "pin" } else { "_" }}$rest } = move this
-${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(${if known.def.elements.is_empty() { "" } else { "${element_sizes(known.def.elements)}, " }}mut cell.view_of_mut())
+${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(${if known.def.elements.is_empty() { "" } else { "${element_sizes(krate, known.def.elements)}, " }}mut cell.view_of_mut())
     assert reply.status == 0
 }
 
@@ -605,7 +611,7 @@ priv fn result_text(type: TypeUse) -> str {
     match type {
         .Text => "view str"
         .Option(some) => "std.Option<${result_text(some.view())}>"
-        .Ref { to, .. } if to.view() is .Element(_) => "view ${type_text(to.view())}"
+        .Ref { mutable, to } if to.view() is .Element(_) => if mutable { "$PLACE<${type_text(to.view())}>" } else { "view ${type_text(to.view())}" }
         .Tuple(parts) => "(${std.text.join([result_text(part) for part in parts], ", ")})"
         .Ref { mutable, to } => {
             let of = type_text(to.view())
@@ -737,6 +743,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             "$lend(${rest[0]}, $word, $words[${word_at(base, offset + 1)}])"
         }
         .Element(name) => "std.rust.take<${blood.print.escape_ident(name)}>($words, ${word_at(base, offset)})"
+        .Ref { mutable: true, .. } if is_place(type) => "$PLACE { address: $word, pin: std.Linear.new(), lender_0: ${rest[0]} }"
         .Ref { to, .. } if to.view() is .Element(_) => "std.rust.lent<${type_text(to.view())}, str>(${rest[0]}, $word)"
         .Value { .. } => {
             let (list, text): (TypeUse, TypeUse) = (.OwnedList { element: "u64" }, .OwnedText)
@@ -1123,7 +1130,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             for part in parts {
                 all.append_move(move need_result(krate, part)?)
                 for lent in lent_parts(part) {
-                    if lent is .Ref { mutable: true, .. } { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a tuple: it has to cross alone" } }
+                    if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a tuple: it has to cross alone" } }
                 }
             }
             all
@@ -1147,7 +1154,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
         }
         .Ref { mutable, to } => {
             if to.view() is .Element(_) {
-                if mutable { fail bad_view("a result lends a `&mut` of a value of a type parameter") }
+                if mutable && krate.index.contains(PLACE) { fail LeftOut { why: "returns a `&mut` of a value, for which Blood needs the name `$PLACE`, and the crate has a type of that name" } }
                 return []
             }
             let name = lent_object(type)

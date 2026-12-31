@@ -51,6 +51,61 @@ test "a value goes to Rust and back, whatever its size" {
     round_trip<Large>(Large { head: "a text that is too long to be kept in the handle itself", parts: [1, 2, 3, 4, 5, 6, 7, 8] })
 }
 
+/// As the source of a library calls it: `like` says the type.
+priv fn change_like<T, R>(like: T, at: u64, change: (mut T) -> R from { change } fails E) -> R fails E {
+    let _ = like
+    change_at<T, R>(at, change)?
+}
+
+/// Changes a value where it is, and gives back what it is then.
+priv fn change_there<T: Clone + Eq>(first: T, second: T, change: (mut T) -> ()) -> T {
+    let here = words_of()
+    put<T>(move first.clone(), mut here.view_of_mut(), 0)
+    let at = words_address(here.view_of())
+    assert std.Eq.eq<T>(replace_at<T>(at, move second.clone()), first)
+    assert std.Eq.eq<T>(lent<T, str>("", at), second)
+    change_like(first, at, change)
+    let after = take<T>(here.view_of(), 0)
+    assert here.len() == 8
+    after
+}
+
+test "a value changes where Rust keeps it" {
+    for _ in 0..100 {
+        assert change_there<u8>(1, 2, { mut x => { x += 1 } }) == 3
+        let long = "a text that is too long to be kept in the handle itself"
+        assert change_there<str>("a", long, { mut x => { x.push("more of it") } }) == "${long}more of it"
+        let changed = change_there<Order>(order(1), order(2), { mut x => { x.id += 1; x.lines.push("a third line"); x.name = "another one" } })
+        assert changed == Order { id: 3, name: "another one", lines: ["first line of the order", "second", "a third line"] }
+        let large = change_there<Large>(Large { head: "a", parts: [1; 8] }, Large { head: "b", parts: [2; 8] }, { mut x => { x.parts[7] = 3; x.head.push("!") } })
+        assert large.head == "b!" && large.parts == [2, 2, 2, 2, 2, 2, 2, 3]
+    }
+}
+
+priv fn first_of(xs: [u64]) -> u64 fails { std.NotFound } { if xs.is_empty() { fail std.NotFound {} } else { xs[0] } }
+
+test "what a change fails with leaves the value there" {
+    let here = words_of()
+    put<Order>(move order(1), mut here.view_of_mut(), 0)
+    let at = words_address(here.view_of())
+    let failed = try { let _ = change_like(order(0), at, { mut x => x.id = 5; first_of([])? })?; false } catch { std.NotFound {} => true }
+    assert failed && lent<Order, str>("", at).id == 5
+    let _ = drop_value<Order>(at)
+    assert here.len() == 8
+}
+
+/// A list of numbers in Rust has one behind the other.
+test "a number changes between two others" {
+    let here = words_of()
+    here[0] = 7 + (8 << 32)
+    here[1] = 9
+    let at = words_address(here.view_of()) + 4
+    assert change_like<u32, u32>(0, at, { mut x => { x += 1; x * 2 } }) == 18
+    let failed = try { let _ = change_like<u32, u64>(0, at, { mut x => x = 5; first_of([])? })?; false } catch { std.NotFound {} => true }
+    assert failed && replace_at<u32>(at, 6) == 5
+    assert here[0] == 7 + (6 << 32) && here[1] == 9
+}
+
 test "sizes" {
     assert size_of<()>() == 1 && size_of<u8>() == 1 && size_of<u64>() == 1
     assert size_of<str>() == 3 && size_of<Vec<u64>>() == 3
