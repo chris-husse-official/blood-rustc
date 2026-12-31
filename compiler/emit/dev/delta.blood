@@ -97,7 +97,7 @@ priv fn dev_resolve_inlined_dep_hashes(inlined_syms: Vec<str>, sym_to_id: Map<st
 }
 
 /// Every unit of `graph` is a retained body or a change, and every body is a unit of `graph` or in
-/// `dir.shape.retired`.
+/// `dir.shape.retired`, where one with code of its callees has no stamp.
 priv fn dev_delta_fits(dir: DevDirectory, graph: DevGraphStamps) -> bool {
     if dir.provider != graph.provider_stamp || dir.shape.retired.len() > dir.bodies.len() { return false }
     let seen = Set.with_capacity<blood.Hash>(graph.changes.len())
@@ -115,7 +115,11 @@ priv fn dev_delta_fits(dir: DevDirectory, graph: DevGraphStamps) -> bool {
     let retired = Set.with_capacity<blood.Hash>(dir.shape.retired.len())
     for id in dir.shape.retired { if graph.callees.contains(id) || !retired.insert(id) { return false } }
     for i in 0u64..body_keys.len() {
-        if retired.len() != 0u64 && retired.contains(body_keys[i]) { continue }
+        if retired.len() != 0u64 && retired.contains(body_keys[i]) {
+            // With a stamp it would come back as it is, although its callees may have changed since.
+            if body_vals[i].inlined_deps.len() != 0u64 && body_vals[i].stamp != blood.zero_hash() { return false }
+            continue
+        }
         let .Some(now) = graph.callees.lookup(body_keys[i]) else { return false }
         if body_vals[i].signature != now.signature { return false }
         let stamp_changed = body_vals[i].stamp != now.stamp

@@ -436,6 +436,60 @@ test "x64_edit_recompiles_what_depends_on_it" {
     }
 }
 
+/// `plus` is small enough to be compiled into `tenfold`.
+priv const LEAVES: str = """
+namespace leaves;
+
+fn plus(x: u64) -> u64 { x + 1 }
+fn tenfold(x: u64) -> u64 { plus(x) * 10 }
+
+test "ten" { assert tenfold(1) == 20 }
+test "more" { assert plus(5) != 5 }
+"""
+
+/// Code that was compiled into a caller has no unit of its own to compare, so a function that nothing calls for a while
+/// has to come back with what its callees are by then.
+test "x64_a_function_that_comes_back_has_its_callees_code_of_now" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    blood.dev_x64.enable_test_host_override()
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved_env = bp_save_env(["BLOOD_TEST_COHORT", "BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_DEV_STATS", "BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved_env) }
+        bp_unsetenv("BLOOD_TEST_COHORT")
+        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "x64")
+        blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-leaves-x64")?
+        defer { std.os.remove_all(dir) ?? () }
+        assert qv2_std_source(dir, "${blood.query.LIVE_DERIVER_STD_SRC}${KF_ASSERTS_SHIM}")? == 0u8
+        let root = "$dir/repo"
+        b2b_put(root, "package.blood", "Package { name: \"leaves\", src: \"src\" }\n")
+        let disk = blood.drive_core.system_disk()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(642), "")?
+
+        let text = LEAVES.clone()
+        let steps: Vec<(str, Vec<(str, str)>)> = [
+            ("a new image", []),
+            ("nothing calls it", [("tenfold(1) == 20", "plus(1) == 2")]),
+            ("its callee changes", [("x + 1", "x + 2"), ("plus(1) == 2", "plus(1) == 3")]),
+            ("a test calls it again", [("plus(1) == 3", "tenfold(1) == 30")]),
+            ("nothing calls it, for the second time", [("tenfold(1) == 30", "plus(1) == 3")]),
+            ("a test calls it, and nothing has changed", [("plus(1) == 3", "tenfold(1) == 30")]),
+        ]
+        for (what, edits) in steps {
+            for (old, new) in edits {
+                assert text.contains(old)
+                text = text.replace(old, new)
+            }
+            b2b_put(root, "src/leaves_tests.blood", text)
+            let got = kf_x64_run(mut disk, dir, root, id, 2)?
+            if got.starts_with("not ") { std.os.eprint("$what: $got\n") ?? () }
+            assert got.starts_with("mode=") && got.ends_with(" companion=0")
+        }
+        assert kf_provider_sos("$dir/db").len() == 1u64
+    }
+}
+
 /// Tests of every way to fail, each through functions that aren't inlined. `Small` is only a tag, `Wide` needs memory
 /// of the caller, and `Named` has a pointer that says which variant it is.
 priv const LISTED: str = """
