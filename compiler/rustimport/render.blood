@@ -968,6 +968,8 @@ priv struct Given {
     /// The parts of the signature.
     priv returns: str
     priv fails_with: str
+    /// What the call gives back in front of its result, which is then a `Result` if it can fail.
+    priv held: Vec<str>
 }
 
 /// Makes room for the result and passes it to the wrapper, which has that in front of the arguments. The parameters of
@@ -1001,7 +1003,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
         slots.push(slot)
     }
     let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
-    Given { words, out, reply, opaque, slots, rest: [], failure, back, returns: "", fails_with }
+    Given { words, out, reply, opaque, slots, rest: [], failure, back, returns: "", fails_with, held: [] }
 }
 
 /// Adds what the words of the result don't say: what is in the slot, and what a borrow comes from.
@@ -1067,9 +1069,19 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
     if given.failure is .Some(e) {
         let failed = if e.def.is_streamed { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
-        source.push("    if $reply.status == 1 { fail $failed }\n")
+        let left = if given.held.is_empty() { "fail $failed" } else {
+            let parts = given.held.clone()
+            parts.push(".Err($failed)")
+            "return ${group(parts)}"
+        }
+        source.push("    if $reply.status == 1 { $left }\n")
     }
-    if given.back != "" {
+    if !given.held.is_empty() {
+        let parts = given.held.clone()
+        let result = if f.result is .Unit { "" } else if f.result is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, f.result, out, "", 0, given.rest)? }
+        if given.failure is .Some(_) { parts.push(".Ok(${if result == "" { "()" } else { result }})") } else if result != "" { parts.push(result) }
+        source.push("    ${group(parts)}\n")
+    } else if given.back != "" {
         source.push("    if $reply.status == 1 { return .Err(std.rust.take<${blood.print.escape_ident(given.back)}>($out, 0)) }\n")
         let result = if f.result is .Unit { "()" } else { decoded(krate, f.result, out, "", 0, given.rest)? }
         source.push("    .Ok($result)\n")
@@ -1284,6 +1296,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                 return call.add_lent_element(to.view(), i)
             }
             if holds_element(to.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow of a value of a type parameter next to others: take a `&` of the value itself" } }
+            if mutable && (to.view() is .OwnedText | .OwnedList { .. }) { return call.add_changed(krate, to.view(), i)? }
             let .Named { name: of, .. } = to.view() else {
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
                 return call.add_plain(krate, p, to.view(), i)?
@@ -1326,6 +1339,40 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             }
         }
     }
+}
+
+/// A text or a list that Rust may change: it has a copy, and the caller's is what Rust makes of that. The two own their
+/// memory in different ways.
+fn Call.add_changed(mut call: Call, krate: Crate, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    let words = fresh(mut call.names, "${plain_name(name)}_words")
+    call.before.push("let $words: [u64; 3] = [0; 3]")
+    let streaming = Streaming {}
+    Call.add_param(mut call, krate, Field { name: name.clone(), type: type.clone() }, i, .Own, false, mut streaming)?
+    let last = call.params.len() - 1
+    call.params[last] = "mut $name: ${type_text(type)}"
+    call.declared.push("@ptr mut a${i}_out: [u64]")
+    call.passed.push("mut $words")
+    call.after.push("$name = ${decoded(krate, type, words, "", 0, [])?}")
+}
+
+/// An object or a list that a started operation may change: it is the operation's until that ends.
+pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    if p.type is .Slice { mutable: true, element } {
+        need_element(krate, "takes the slice `${p.name}`", element.view())?
+        let type = "std.Vec<${type_text(element.view())}>"
+        call.params.push("move $name: $type")
+        call.declared.push("@ptr mut a$i: ${type_text(p.type)}, a${i}_len: u64")
+        call.passed.push("mut $name, $name.len()")
+        return type
+    }
+    let known = krate.known(lent_object(p.type))?
+    let type = type_text(p.type)
+    call.params.push("move $name: $type")
+    call.declared.push("@ptr mut a$i: [${known.raw}]")
+    call.passed.push("mut $name.cell.view_of_mut()")
+    type
 }
 
 /// Passes the stream that the arguments share, after all others.

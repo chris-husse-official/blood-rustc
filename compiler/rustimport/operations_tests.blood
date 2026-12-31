@@ -2,10 +2,12 @@
 namespace blood.rustimport
 
 /// `f`, which is `async`, and can be started unless `lent` is `null`.
-priv fn demo_async(f: str, type: str, lent: str) -> str {
+priv fn demo_async(f: str, type: str, lent: str) -> str { demo_taking(f, type, lent, "[]") }
+
+priv fn demo_taking(f: str, type: str, lent: str, taken: str) -> str {
     let named = f[f.find("__blood_demo__") ?? 0..]
     let rest = named["__blood_demo__".len()..named.find("\"") ?? named.len()]
-    let start = if lent == "null" { "null" } else { "{\"type\": \"$type\", \"symbol\": \"__blood_demo__0start_$rest\", \"wait\": \"__blood_demo__0wait_$rest\", \"lent\": $lent}" }
+    let start = if lent == "null" { "null" } else { "{\"type\": \"$type\", \"symbol\": \"__blood_demo__0start_$rest\", \"wait\": \"__blood_demo__0wait_$rest\", \"lent\": $lent, \"taken\": $taken}" }
     "${f[..f.len() - 1]}, \"async\": {\"start\": $start}}"
 }
 
@@ -15,13 +17,15 @@ priv fn demo_operations(types: str, functions: str) -> str {
 }
 
 /// A method that fetches a text, given a text and another object that it goes on to use.
-priv fn fetching(lent: str) -> str {
+priv fn fetching(lent: str) -> str { fetching_with(lent, "[]") }
+
+priv fn fetching_with(lent: str, taken: str) -> str {
     let params = std.text.join([
         demo_param("self", demo_ref("Rope", false))
         demo_param("path", TEXT)
         demo_param("other", demo_ref("Rope", false))
     ], ", ")
-    demo_async(demo_fn("Rope", "fetch", params, "\"result\": $STRING, \"error\": ${demo_named("Fault")}, \"borrows\": null"), "StartedRopeFetch", lent)
+    demo_taking(demo_fn("Rope", "fetch", params, "\"result\": $STRING, \"error\": ${demo_named("Fault")}, \"borrows\": null"), "StartedRopeFetch", lent, taken)
 }
 
 test "a call that waits gives its place in the pool away" {
@@ -72,6 +76,51 @@ test "the type of an operation says what it gives" {
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
 
+priv const BYTES_TO_FILL: str = "{\"kind\": \"slice\", \"mut\": true, \"of\": {\"kind\": \"u8\"}}"
+
+/// A method that reads into a list, and may fail.
+priv fn reading(params: str, returns: str) -> str {
+    let all = "${demo_param("self", demo_ref("Rope", true))}, ${demo_param("into", BYTES_TO_FILL)}$params"
+    demo_taking(demo_fn("Rope", "read", all, returns), "StartedRopeRead", "[]", "[0, 1]")
+}
+
+test "an operation has what it changes, and gives it back" {
+    let read = reading("", "\"result\": $U64, \"error\": ${demo_named("Fault")}, \"borrows\": null")
+    let source = render(demo_operations("$OPAQUE, $MESSAGE", read))?.source
+    for part in [
+        "\npub linear struct StartedRopeRead {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv held_0: Rope\n    priv held_1: std.Vec<u8>\n}\n"
+        "\npub fn Rope.start_read(move this: Rope, move into: std.Vec<u8>) -> StartedRopeRead needs { Rust } {\n"
+        "Rust.op0start_Rope__read(mut this.cell.view_of_mut(), mut into, into.len())\n"
+        "    StartedRopeRead { operation: reply.word, pin: std.Unshared {}, held_0: move this, held_1: move into }\n}\n"
+        "\npub fn StartedRopeRead.wait(move this: StartedRopeRead) -> (Rope, std.Vec<u8>, std.Result<u64, Fault>) needs { Rust } {\n    let StartedRopeRead { operation: operation, pin: _, held_0: held_0, held_1: held_1 } = move this\n"
+        "    if reply.status == 1 { return (move held_0, move held_1, .Err("
+        "    (move held_0, move held_1, .Ok(out[0]))\n}\n"
+        "\npub fn StartedRopeRead.cancel(move this: StartedRopeRead) -> (Rope, std.Vec<u8>) needs { Rust } {\n    let StartedRopeRead { operation, pin: _, held_0: held_0, held_1: held_1 } = move this\n"
+        "    assert reply.status == 0\n    (move held_0, move held_1)\n}\n"
+        "\npub fn Rope.read(mut this: Rope, mut into: [u8]) -> u64 needs { Rust } fails { Fault } {\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+/// What is left if the call has no result of its own.
+test "an operation that only changes something gives that alone" {
+    let of = demo_taking(demo_fn("Rope", "grow", demo_param("self", demo_ref("Rope", true)), demo_returns(UNIT)), "StartedRopeGrow", "[]", "[0]")
+    let source = render(demo_operations(OPAQUE, of))?.source
+    assert source.contains("pub fn StartedRopeGrow.wait(move this: StartedRopeGrow) -> Rope needs { Rust } {\n")
+    assert source.contains("    assert reply.status == 0\n    move held_0\n}\n")
+    assert source.contains("pub fn StartedRopeGrow.cancel(move this: StartedRopeGrow) -> Rope needs { Rust } {\n")
+}
+
+/// Rust lends it, so nobody can give it away.
+test "an operation cannot have what Rust lends" {
+    let lend = demo_lent_fn("inner", "__blood_demo__0lent__Rope__inner", demo_lent(demo_ref("Rope", true), ["0"]))
+    // The symbol of the method is the first one that `demo_taking` finds.
+    let read = demo_fn("Rope", "read", demo_param("self", demo_ref("Rope", true)), demo_returns(U64))
+    let read = "${read[..read.len() - 1]}, \"lent_symbol\": \"__blood_demo__0lent__Rope__read\"}"
+    let source = render(demo_operations(OPAQUE, "$lend, ${demo_taking(read, "StartedRopeRead", "[]", "[0]")}"))?.source
+    assert source.contains("pub fn RopeMut.read(mut this: RopeMut)") && source.contains("pub fn Rope.start_read(move this: Rope)")
+    assert !source.contains("RopeMut.start_read")
+}
+
 test "an operation without objects holds nothing" {
     let nap = demo_async(demo_fn("", "nap", demo_param("this", U64), demo_returns(UNIT)), "StartedNap", "[]")
     let source = render(demo_operations("", nap))?.source
@@ -86,6 +135,7 @@ test "a view that doesn't fit is refused" {
     for (view, why) in [
         (demo_view(types, fetch), "it has no `operations`")
         (demo_operations(types, fetching("[1]")), "`Rope::fetch` lends a parameter that is no `&T`")
+        (demo_operations(types, fetching_with("[]", "[0]")), "`Rope::fetch` takes a parameter that is no `&mut`")
         (demo_operations(types, fetching("[3]")), "`Rope::fetch` lends a parameter it does not have")
         (demo_operations(types, fetch.replace("StartedRopeFetch", "Rope")), "two types are called `Rope`")
         (demo_operations(types, fetch.replace("StartedRopeFetch", "a b")), "`a b` is not a Rust name")

@@ -159,6 +159,8 @@ priv struct Start {
     priv wait: str
     /// The parameters the operation goes on to use. Of all others it has copies.
     priv lent: Vec<u64>
+    /// The parameters that it may change until it has ended: it has them until then, and gives them back.
+    priv taken: Vec<u64>
 }
 
 priv fn read_view(text: str) -> View fails { RustImportFault } {
@@ -439,5 +441,8 @@ priv fn read_start(c: std.json.Cursor) -> Start fails { RustImportFault, std.jso
     let lent: Vec<u64> = []
     let list = c.field("lent")?
     while list.next_elem()? is .Some(i) { lent.push(i.as_u64()?) }
-    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent }
+    let taken: Vec<u64> = []
+    let list = c.field("taken")?
+    while list.next_elem()? is .Some(i) { taken.push(i.as_u64()?) }
+    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent, taken }
 }
