@@ -109,8 +109,8 @@ priv enum TypeUse {
     Map { key: Box<TypeUse>, value: Box<TypeUse>, sorted: bool }
     Set { of: Box<TypeUse>, sorted: bool }
     /// A value of the type that the caller gives for the function's type parameter `of`. `name` is what the source calls
-    /// that, once [[named_types]] has chosen it.
-    Value { of: u64, name: str }
+    /// that, once [[named_types]] has chosen it. With `list` it is a list of them.
+    Value { of: u64, name: str, list: bool }
 }
 
 /// A type parameter that stands for any type of Blood's own with `std.Serde`: Rust writes its values, reads them, or both.
@@ -354,7 +354,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
             key: Box.new(read_type_use(c.field("key")?)?), value: Box.new(read_type_use(c.field("value")?)?), sorted: c.field("sorted")?.as_bool()?
         }
         "set" => .Set { of: Box.new(read_type_use(c.field("of")?)?), sorted: c.field("sorted")?.as_bool()? }
-        "value" => .Value { of: c.field("of")?.as_u64()?, name: "" }
+        "value" => .Value { of: c.field("of")?.as_u64()?, name: "", list: read_mark(c, "list")? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
 }

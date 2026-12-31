@@ -8,6 +8,8 @@
 ///   move or change one. A text or a slice is copied, and any other object is the operation's own.
 /// - No other view has the type of such a lender, a `[Lender]`. The checker tells by types what a value may borrow from,
 ///   and a loop that starts operations with texts of its own would be refused if the lender looked like a text.
+/// - What it gives can be a value of one of Blood's types that the caller has chosen. Then its type says which, so
+///   `wait` reads the type that Rust was told to make.
 /// - It may move to another thread, and only one thread at a time may ask for its state. Rust has checked that what it
 ///   works on is `Send`, so another thread may use what it holds as `&T`.
 namespace blood.rustimport
@@ -17,7 +19,9 @@ priv fn starting(f: Function) -> Function { Function { name: "start_${f.name}", 
 
 /// The type of the operation, its methods, and the functions that start it: `f` can be a method of what Rust lends, too.
 priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
-    let type = blood.print.escape_ident(start.type)
+    let started = blood.print.escape_ident(start.type)
+    let given_types = result_params(f)
+    let (type, bounds) = ("$started${in_brackets(given_types, "")}", in_brackets(given_types, ": std.Serde"))
     let of = "`${krate.name}::${rust_name(f)}`"
     let starter = starting(f)
     need_name("${start.type}")?
@@ -65,8 +69,8 @@ $fields}
     source.push("""
 
 /// Waits for the result of $of.
-pub fn $type.wait(move $this: $type)${given.returns} needs { $SERVICE }${given.fails_with} {
-    let $type { operation: $operation, pin: _$others } = move $this
+pub fn $started.wait$bounds(move $this: $type)${given.returns} needs { $SERVICE }${given.fails_with} {
+    let $started { operation: $operation, pin: _$others } = move $this
 
 """)
     Call.put_body(mut wait, krate, ended, given, start.wait, mut streaming, mut source)?
@@ -77,14 +81,14 @@ pub fn $type.wait(move $this: $type)${given.returns} needs { $SERVICE }${given.f
     source.push("""
 
 /// Whether `wait` would return at once.
-pub fn $type.is_finished(this: $type) -> bool needs { $SERVICE } {
+pub fn $started.is_finished$bounds(this: $type) -> bool needs { $SERVICE } {
     let reply = $wait_for(this.operation, 0)
     assert reply.status == 0
     reply.word != 0
 }
 
 /// Waits, but not longer than `timeout`. Says whether `wait` would return at once.
-pub fn $type.wait_timeout(this: $type, timeout: std.time.Duration) -> bool needs { $SERVICE } {
+pub fn $started.wait_timeout$bounds(this: $type, timeout: std.time.Duration) -> bool needs { $SERVICE } {
     let token = std.rust.wait_begins()
     let reply = $wait_for(this.operation, std.num.max(timeout.ns, 0).to_u64())
     std.rust.wait_ends(token)
@@ -93,8 +97,8 @@ pub fn $type.wait_timeout(this: $type, timeout: std.time.Duration) -> bool needs
 }
 
 /// Ends the operation where it is, and drops what it has. Rust doesn't use its arguments any more when this returns.
-pub fn $type.cancel(move this: $type) needs { $SERVICE } {
-    let $type { operation, pin: _$others } = move this
+pub fn $started.cancel$bounds(move this: $type) needs { $SERVICE } {
+    let $started { operation, pin: _$others } = move this
     let token = std.rust.wait_begins()
     let reply = $cancel(operation)
     std.rust.wait_ends(token)
@@ -104,9 +108,15 @@ pub fn $type.cancel(move this: $type) needs { $SERVICE } {
 """)
 }
 
+/// A list of type parameters, each with `bound`.
+priv fn in_brackets(types: Vec<str>, bound: str) -> str {
+    if types.is_empty() { "" } else { "<${std.text.join([ "$t$bound" for t in types], ", ")}>" }
+}
+
 /// The function that starts `f`, with `self` as `by` says.
 priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
-    let type = blood.print.escape_ident(start.type)
+    let started = blood.print.escape_ident(start.type)
+    let type = "$started${in_brackets(result_params(f), "")}"
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
     let reply = fresh(mut call.names, "reply")
@@ -138,7 +148,7 @@ pub fn ${function_path(starting(f), by)}${Call.signature(call)} -> $type$from ne
 """)
     for line in call.before { source.push("    $line\n") }
     put_waiting_call(op, call.passed, reply, false, mut call.names, mut source)
-    source.push("    assert $reply.status == 0\n    $type { operation: $reply.word, pin: std.Unshared {}$lenders }\n}\n")
+    source.push("    assert $reply.status == 0\n    $started { operation: $reply.word, pin: std.Unshared {}$lenders }\n}\n")
     if by is .Own { ops.push(wrapper_op(krate, op, call.declared, start.symbol)) }
 }
 
