@@ -804,6 +804,7 @@ priv struct DevProjection {
     priv timings: str
     priv standalone: bool = false
     priv reverified: u64 = 0
+    priv companions: u64 = 0
     priv layer1: Option<ResolvedLayer1> = .None
     priv layer1_consts: Vec<blood.dev_x64.StandaloneConst> = []
     priv layer1_const_ir: Vec<str> = []
@@ -888,7 +889,7 @@ priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClo
                 dev_stats("backend=$backend phase=provision functions=${units.objects.len()} $timings")
                 let request = x64_layer1_cold(root, target.bundle.target, target.ctx.emitter, inp.cc_path, inp.cc.version, inp.workers)
                 return DevProjection {
-                    objects: units.objects, request, glue: [], exports: Set.new(), timings, reverified: units.reverified,
+                    objects: units.objects, request, glue: [], exports: Set.new(), timings, reverified: units.reverified, companions: units.companion_units,
                     layer1: .Some(l1.clone()), layer1_consts, layer1_const_ir, layer1_const_exports,
                     layer1_ret_u8: checked.simple_main_ret_u8, simple_main_no_site: true,
                 }
@@ -914,7 +915,7 @@ priv fn dev_finish_provider_with(target: DevProviderTarget, move checked: DevClo
     let rendered = std.rt.monotonic_ns()
     let timings = "plan_ns=${planned - start} verify_ns=${verified - planned} lower_ns=${native - lower} project_ns=${native - verified} render_ns=${rendered - native} $extra"
     dev_stats("backend=$backend phase=provision functions=${units.objects.len()} $timings")
-    DevProjection { objects: units.objects, request, glue, exports, timings, reverified: units.reverified }
+    DevProjection { objects: units.objects, request, glue, exports, timings, reverified: units.reverified, companions: units.companion_units }
 }
 
 /// Separates snapshot-deterministic cold declines (safe to cache in `.k2.receipt`) from

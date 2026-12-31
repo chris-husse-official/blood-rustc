@@ -576,6 +576,65 @@ test "the image provider names baked objects and callbacks but not plain units, 
     assert selection_provider(link) != moved
 }
 
+test "the image shape names what direct code can't replace, and digests each constant apart" {
+    let row = blood.query.DevRow {
+        id: blood.link.unit_id_content(blood.Hash { a: 1u64, b: 2u64, c: 3u64, d: 4u64 }),
+        key: blood.query.DevKey { id: blood_core.DefId { hi: 1u64, lo: 2u64 } },
+        name: blood.store_v2.named("app", "app.call", "call"),
+        owner: "app.call",
+        memo: blood.Hash { a: 5u64, b: 6u64, c: 7u64, d: 8u64 },
+        stamp: blood.Hash { a: 9u64, b: 10u64, c: 11u64, d: 12u64 },
+        signature: blood.Hash { a: 13u64, b: 14u64, c: 15u64, d: 16u64 },
+        process: false, counted: false, step_impure: false,
+    }
+    let baked = blood.link.unit_id_content(blood.Hash { a: 31u64, b: 32u64, c: 33u64, d: 34u64 })
+    let link = blood.query.LinkInputs {
+        request: blood.query.LinkRequest {
+            roots: blood.query.RootSpec.Main { entry: blood.ingest.Lineage { hi: 1u64, lo: 1u64 } },
+            target: "x86_64-unknown-linux-gnu",
+        },
+        units: [row.clone()],
+        graph: [
+            nd_graph_node(2u64, row.id, 1u64, blood.query.UNIT_FLAG_CCALL),
+            nd_graph_node(3u64, blood.link.unit_id_name(compiler.public_symbol("app.TABLE")), 1u64, 0u8),
+            nd_graph_node(4u64, baked, 1u64, 0u8),
+        ],
+        cones: [],
+    }
+    link.graph[0].summary.consts = [blood.ingest.Lineage { hi: 1u64, lo: 3u64 }]
+    let (shape, consts) = selection_shape(link.clone())
+    assert shape != blood.zero_hash() && consts.by_symbol.len() == 1u64 && consts.by_unit.len() == 1u64
+
+    // A delta owns every function, one that is new or calls C included.
+    let more = link.clone()
+    more.units.push(blood.query.DevRow {
+        id: blood.link.unit_id_content(blood.Hash { a: 21u64, b: 0u64, c: 0u64, d: 0u64 }),
+        memo: blood.Hash { a: 25u64, b: 0u64, c: 0u64, d: 0u64 },
+        ..row.clone()
+    })
+    more.graph[0].summary.unit_digest = blood.Hash { a: 2u64, b: 0u64, c: 0u64, d: 0u64 }
+    let (same, same_consts) = selection_shape(more.clone())
+    assert same == shape && same_consts.by_unit == consts.by_unit
+    assert selection_provider(more.clone()) != selection_provider(link.clone())
+    // Whether a call into it can count steps is written into the provider's declarations.
+    more.units[1].counted = true
+    assert selection_shape(more).0 != shape
+
+    let edited = link.clone()
+    edited.graph[1].summary.unit_digest = blood.Hash { a: 2u64, b: 0u64, c: 0u64, d: 0u64 }
+    let (kept, new_consts) = selection_shape(edited)
+    assert kept == shape && new_consts.by_symbol != consts.by_symbol && new_consts.by_unit != consts.by_unit
+    // The reader's own stamp doesn't move with the constant; what the image keeps does.
+    let buf: Vec<u8> = []
+    let hasher = std.hash.Blake3.derive_key_from_cv(DEV_BODY_CV)
+    let sources = Map.new<blood.link.UnitId, compiler.UnitSource>()
+    let old = selected_stamp_into_with(row, sources, consts, mut buf, mut hasher)
+    assert selected_stamp_into_with(row, sources, new_consts, mut buf, mut hasher) != old
+
+    link.graph[2].summary.unit_digest = blood.Hash { a: 2u64, b: 0u64, c: 0u64, d: 0u64 }
+    assert selection_shape(link).0 != shape
+}
+
 test "a counted unit's MakeFn target outside the step cone keeps its pure effect like an uncounted shard" {
     let taken = nd_ext_unit()?
     taken.types.push(.Fn { params: taken.callees[0].params.clone(), ret: 1 })

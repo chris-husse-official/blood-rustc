@@ -29,6 +29,7 @@ pub fn type_memo_new() -> TypeMemo {
         crossing_bounds: [],
         crossing_expansions: 0u64,
         shared_cell_hits: 0u64,
+        unproven: Set.new(),
     }
 }
 
@@ -237,7 +238,7 @@ priv fn ans_raw(m: TypeMemo, q: TypeQ, a: ArgKey) -> Option<u32> {
 /// Basic-query bitmask packed into the 23 upper bits (`TM_SPAN_SHIFT = 9`) of each populated
 /// `TypeQ.Kind` slot and `TypeTable.Sig` trailing closed-frame word (non-zero `raw` proves valid
 /// facts, since `ans_pack` stores `height + 1 >= 1`). Bits 0..15 reuse `blood.SHELL_*` directly;
-/// bits 16..19 hold walk-only flags. `Kind` never stops early (`stop = 3`), so it visits a superset
+/// bits 16..20 hold walk-only flags. `Kind` never stops early (`stop = 3`), so it visits a superset
 /// of every non-`Packet` basic query's edges (except `HasStr` through `View`/`Mut`/`Slice`, guarded
 /// by `BF_HAS_STR_UNK`), making its `height` a conservative upper bound.
 priv const BF_REF: u32 = blood.SHELL_HOLDS_REF.to_u32()
@@ -256,6 +257,8 @@ priv const BF_HAS_PARAM: u32 = 1u32 << 17u32
 priv const BF_HAS_CLOSURE: u32 = 1u32 << 18u32
 /// Set on `View`/`Mut`/`Slice` because `Kind` does not descend into their pointee for `HasStr`.
 priv const BF_HAS_STR_UNK: u32 = 1u32 << 19u32
+/// Reaches a cycle whose facts were joined from its parts (`tm_keep_component`).
+priv const BF_LONG_CYCLE: u32 = 1u32 << 20u32
 
 /// Shared leaf/edge masks used by both the fused `Kind` walk and single-query `tm_walk_node`.
 priv const BF_STR: u32 = BF_HAS_STR | BF_OWNS_STR | BF_NOT_IMPLICIT
@@ -767,8 +770,20 @@ priv fn tm_walk_basic_sub(g: TypeGrants, types: blood.Types, env: blood.Sigs, no
 /// rejected with `own_malformed` before consulting or populating `TypeMemo`.
 priv fn tm_walk_basic(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, q: TypeQ, mut m: TypeMemo, mut stack: Vec<StackFrame>, home: u32, t: blood.TyId, guards: u32, depth: u32) -> Walked fails { blood.Unsupported } {
     if q is TypeQ.Portable | TypeQ.Shareable | TypeQ.Scoped { fail own_malformed(g.def_hash, node) }
-    let (w, _, _) = tm_walk_basic_sub(g, types, env, node, q, mut m, mut stack, home, t, guards, depth, 0)?
-    w
+    let entered = stack.len()
+    let refused = try {
+        let (w, _, _) = tm_walk_basic_sub(g, types, env, node, q, mut m, mut stack, home, t, guards, depth, 0)?
+        return w
+    } catch { blood.Unsupported { feature, site } => blood.Unsupported { feature, site } }
+    // A cycle longer than the walk may go does not make the type unknown: its parts can be joined
+    // without following a path. What even that cannot prove keeps the walk's own refusal, and so
+    // does a query from inside another type, whose depth is that type's to bound.
+    stack.truncate(entered)
+    if depth == 0u32 && tm_keep_component(g, types, env, node, mut m, home, t) {
+        let at = tm_arg(g.def_hash, types, env, node, m, home, t)?
+        if tm_find(m, q, at, depth) is .Some(w) { return w }
+    }
+    fail refused
 }
 
 @inline

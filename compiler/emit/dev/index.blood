@@ -3,7 +3,7 @@
 /// are all prerequisites of the receipt, never answers in their own right.
 namespace blood.emit;
 
-priv const DEV_INDEX_SCHEMA: str = "b2.arm64.image.v10"
+priv const DEV_INDEX_SCHEMA: str = "b2.arm64.image.v11"
 /// The development image's own digest domain for its static link table
 /// (`.meta` file), so the dev stream shares no identity with V1 link receipts.
 pub const DEV_STATIC_DOMAIN: str = "b2.dev.static.v1"
@@ -200,10 +200,10 @@ priv fn dev_ensure_stream_root(objs_dir: str, arch_leaf: str) -> Option<str> nee
     provide { std.sys.SystemFs } { (try std.sys.Fs.resolve(root)).ok() }
 }
 
-priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, emitter: compiler.UnitEmitterId, stages: S, output: str, allow_standalone: bool) -> Option<DevStream> needs { std.os.Libc } {
-    // Mutable package inputs require the native planner. Keep these builds
-    // eligible for direct emission but never skip its input validation.
-    if opts.objs_dir == "" || dev_has_native(opts) { return .None }
+priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, emitter: compiler.UnitEmitterId, stages: S, output: str, allow_standalone: bool, package: DevPackage = DevPackage {}) -> Option<DevStream> needs { std.os.Libc } {
+    // The bytes of a package's own objects and libraries are proved by [[dev_package]] before each
+    // build, a warm one too. The stream belongs to exactly that proof.
+    if opts.objs_dir == "" || (dev_has_native(opts) && package.native_pin is .None) { return .None }
     let x64 = compiler.target_from_triple(opts.target) is .Some(.X86_64Linux)
     let arch_leaf = if x64 { DEV_X64_LEAF } else { DEV_ARM64_LEAF }
     let dir = dev_ensure_stream_root(opts.objs_dir, arch_leaf) ?? return .None
@@ -242,6 +242,8 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
     bind.Pack.pack(opts.host_cache_access is .ReadOnly, mut req.items)
     bind.Pack.pack(dev_provider_cache_dir(x64, opts.objs_dir, opts.host_cache, opts.host_cache_access), mut req.items)
     if x64 { bind.Pack.pack(opts.std_dev_runtime, mut req.items) }
+    bind.Pack.pack(package.dependencies, mut req.items)
+    bind.Pack.pack(package.args, mut req.items)
     let (standalone, no_cc_layer1) = dev_x64_no_cc_modes(allow_standalone, x64, purpose, output, opts.std_dev_runtime is .Some(_))
     bind.Pack.pack(standalone, mut req.items)
     bind.Pack.pack(no_cc_layer1, mut req.items)
@@ -399,7 +401,7 @@ pub fn dev_commit<T: bind.Pack>(stream: DevStream, index: DevIndex<T>, tool: str
 /// `.hot` has one record per member. Only the fixed-width tail of a record
 /// changes. Growth appends. A small receipt commits *both* digests last.
 /// The output lock is shared with V1, not the receipt or index format.
-priv const DEV_SHELL_DOMAIN: str = "b2.dev.shell.v8"
+priv const DEV_SHELL_DOMAIN: str = "b2.dev.shell.v9"
 priv const DEV_SEAL_DOMAIN: str = "blood.dev.seal.v9"
 priv const DEV_HOT_DOMAIN: str = "b2.dev.hot.v2"
 
@@ -407,6 +409,7 @@ priv const DEV_HOT_DOMAIN: str = "b2.dev.hot.v2"
 priv struct DevShell {
     priv cc: CcIdentity
     priv provider: blood.Hash
+    priv shape: DevShape = DevShape {}
     priv glue: Map<str, blood.Hash>
     priv image: DevImage
     priv apple_objc: bool
@@ -496,6 +499,9 @@ priv struct DevHot {
     priv bytes: Vec<u8>
     priv positions: Map<blood.Hash, u64> = Map.new()
     priv inlined_deps: Map<blood.Hash, Vec<str>> = Map.new()
+    /// The directory took over another program's functions or constants, so its shell must be
+    /// written again too.
+    priv reshaped: bool = false
 }
 
 @derive(bind.Pack)
@@ -624,7 +630,7 @@ priv fn dev_hot_decode(mut hot: DevHot, move shell: DevShell) -> Option<DevSnaps
             DevImage.Arm64(img)
         }
     }
-    let directory = DevDirectory { bodies, provider: shell.provider, glue: shell.glue }
+    let directory = DevDirectory { bodies, provider: shell.provider, glue: shell.glue, shape: shell.shape }
     .Some(DevSnapshot { cc: shell.cc, directory, entries, image, apple_objc: shell.apple_objc, standalone_entry: shell.standalone_entry, standalone_consts: shell.standalone_consts, layer1: shell.layer1, dynamic: shell.dynamic })
 }
 
@@ -924,7 +930,7 @@ priv fn dev_hot_create_with(stream: Option<DevStream>, idx: DevSnapshot, clang: 
         }
         .None => .None
     }
-    let shell = DevShell { cc: idx.cc.clone(), provider: idx.directory.provider, glue: idx.directory.glue.clone(), image, apple_objc: idx.apple_objc, standalone_entry: idx.standalone_entry, standalone_consts: idx.standalone_consts.clone(), layer1: idx.layer1.clone(), dynamic: idx.dynamic.clone() }
+    let shell = DevShell { cc: idx.cc.clone(), provider: idx.directory.provider, shape: idx.directory.shape.clone(), glue: idx.directory.glue.clone(), image, apple_objc: idx.apple_objc, standalone_entry: idx.standalone_entry, standalone_consts: idx.standalone_consts.clone(), layer1: idx.layer1.clone(), dynamic: idx.dynamic.clone() }
     let raw = blood_core.packed(shell)
     let index = blood.digest(DEV_SHELL_DOMAIN, raw.view_of())
     let body_rows = idx.directory.bodies.len()

@@ -13,9 +13,17 @@ priv struct View {
     priv r#crate: str
     priv types: Vec<TypeDef>
     priv functions: Vec<Function>
+    priv streams: Option<Streams>
     /// The wrappers for every operation that Blood has started. Only there if a function can be started.
     priv operations: Option<Operations>
 }
+
+/// What the crate has for streams: the symbol of the wrapper that frees one, and what it takes to look at the stack.
+priv struct Streams { priv release: str, priv stack: Option<Stack> }
+
+/// The symbol of the wrapper that says where the stack of the thread ends, and how many bytes of it have to be left
+/// for a value of a type that can hold itself. Only there if a function has such a value.
+priv struct Stack { priv symbol: str, priv margin: u64 }
 
 /// The symbols of the wrappers that wait for an operation for some time, and that end it.
 priv struct Operations { priv wait_for: str, priv cancel: str }
@@ -25,6 +33,12 @@ priv struct TypeDef {
     priv kind: TypeKind
     /// Whether it stands for an error of which only the text crosses: a struct with the field `message`.
     priv is_message: bool
+    /// Whether its values have no fixed size, so that they only cross in a stream.
+    priv is_streamed: bool
+    /// Whether a value can hold others of its type, so that it can be nested without an end.
+    priv is_recursive: bool
+    /// Whether a map or a set has it in its keys.
+    priv is_key: bool
     /// How many lifetimes an opaque type has. For each, a value keeps what it borrows from.
     priv lifetimes: u64
 }
@@ -73,6 +87,18 @@ priv enum TypeUse {
     Option { some: Box<TypeUse> }
     /// One of the view's types.
     Named { name: str }
+    /// A result or a parameter that crosses in a stream. The types below only stand in one, except that `Option`,
+    /// scalars and named types stand anywhere.
+    Stream { of: Box<TypeUse> }
+    Char
+    /// `flat` if a result has the elements in one block, laid out as in C.
+    List { of: Box<TypeUse>, flat: bool }
+    Boxed { of: Box<TypeUse> }
+    Outcome { ok: Box<TypeUse>, error: Box<TypeUse> }
+    Tuple { parts: Vec<TypeUse> }
+    Array { of: Box<TypeUse>, len: u64 }
+    Map { key: Box<TypeUse>, value: Box<TypeUse>, sorted: bool }
+    Set { of: Box<TypeUse>, sorted: bool }
 }
 
 priv struct Function {
@@ -135,7 +161,17 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
         .Some(o) => .Some(Operations { wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()? })
         .None => .None
     }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, operations }
+    let streams: Option<Streams> = match view.opt_field("stream")? {
+        .Some(s) => {
+            let stack: Option<Stack> = match s.opt_field("stack")? {
+                .Some(symbol) => .Some(Stack { symbol: symbol.as_str()?, margin: s.field("margin")?.as_u64()? })
+                .None => .None
+            }
+            .Some(Streams { release: s.field("release")?.as_str()?, stack: move stack })
+        }
+        .None => .None
+    }
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, streams, operations }
     check_symbols(view)?
     view
 }
@@ -144,6 +180,10 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
     for f in view.functions { if f.lent_symbol is .Some(lent) { symbols.push(lent.clone()) } }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
+    if view.streams is .Some(s) {
+        symbols.push(s.release.clone())
+        if s.stack is .Some(stack) { symbols.push(stack.symbol.clone()) }
+    }
     for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
     if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
     let seen: Set<str> = Set.new()
@@ -174,7 +214,15 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
     if lifetimes > MOST_LIFETIMES || (lifetimes > 0 && !(kind is .Object { .. } | .Inline { .. })) {
         fail bad_view("byte ${c.offset()}: a type with $lifetimes lifetimes")
     }
-    TypeDef { name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes }
+    TypeDef {
+        name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes,
+        is_streamed: read_mark(c, "stream")?, is_recursive: read_mark(c, "recursive")?, is_key: read_mark(c, "key")?
+    }
+}
+
+/// Whether the mark `name` is there.
+priv fn read_mark(c: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
+    match c.opt_field(name)? { .Some(mark) => mark.as_bool()?, .None => false }
 }
 
 /// More than any real type has. It keeps the source of a broken view small.
@@ -256,12 +304,30 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "ordering" => .Ordering
         scalar if blood_scalar(scalar) != "" => .Scalar { name: blood_scalar(scalar) }
         "string" => .OwnedText
-        "vec" => .OwnedList { element: read_element(c.field("of")?)? }
+        "vec" => match c.opt_field("flat")? {
+            .Some(flat) => .List { of: Box.new(read_type_use(c.field("of")?)?), flat: flat.as_bool()? }
+            .None => .OwnedList { element: read_element(c.field("of")?)? }
+        }
         "str" => .Text
         "slice" => .Slice { mutable: c.field("mut")?.as_bool()?, element: Box.new(read_type_use(c.field("of")?)?) }
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
         "named" => .Named { name: c.field("name")?.as_str()? }
+        "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
+        "char" => .Char
+        "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
+        "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?)?), error: Box.new(read_type_use(c.field("error")?)?) }
+        "tuple" => {
+            let parts: Vec<TypeUse> = []
+            let list = c.field("parts")?
+            while list.next_elem()? is .Some(part) { parts.push(read_type_use(part)?) }
+            .Tuple { parts }
+        }
+        "array" => .Array { of: Box.new(read_type_use(c.field("of")?)?), len: c.field("len")?.as_u64()? }
+        "map" => .Map {
+            key: Box.new(read_type_use(c.field("key")?)?), value: Box.new(read_type_use(c.field("value")?)?), sorted: c.field("sorted")?.as_bool()?
+        }
+        "set" => .Set { of: Box.new(read_type_use(c.field("of")?)?), sorted: c.field("sorted")?.as_bool()? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
 }

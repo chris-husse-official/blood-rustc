@@ -16,7 +16,7 @@ namespace blood.rustimport
 priv fn starting(f: Function) -> Function { Function { name: "start_${f.name}", ..f.clone() } }
 
 /// The type of the operation, its methods, and the functions that start it: `f` can be a method of what Rust lends, too.
-priv fn put_operation(krate: Crate, f: Function, start: Start, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     let type = blood.print.escape_ident(start.type)
     let of = "`${krate.name}::${rust_name(f)}`"
     let starter = starting(f)
@@ -46,8 +46,8 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut source: str, 
     }
     // Nothing goes to `source` before it is known that Blood can have all of it.
     let (starters, its_ops): (str, Vec<str>) = ("", [])
-    put_start(krate, f, start, .Own, mut starters, mut its_ops)?
-    for by in lent_forms(krate, f)? { put_start(krate, f, start, by, mut starters, mut its_ops)? }
+    put_start(krate, f, start, .Own, mut streaming, mut starters, mut its_ops)?
+    for by in lent_forms(krate, f)? { put_start(krate, f, start, by, mut streaming, mut starters, mut its_ops)? }
     ops.append_move(move its_ops)
     let fields = std.text.join([ "    priv lender_$i: [${krate.lender}]\n" for i in start.lent], "")
     source.push("""
@@ -69,7 +69,7 @@ pub fn $type.wait(move $this: $type)${given.returns} needs { $SERVICE }${given.f
     let $type { operation: $operation, pin: _$others } = move $this
 
 """)
-    Call.put_body(mut wait, krate, ended, given, start.wait, mut source)?
+    Call.put_body(mut wait, krate, ended, given, start.wait, mut streaming, mut source)?
     ops.push(wrapper_op(krate, op_name(krate, start.wait)?, wait.declared, start.wait))
 
     let .Some(shared) = krate.operations else { fail bad_view("it has no `operations`") }
@@ -105,15 +105,16 @@ pub fn $type.cancel(move this: $type) needs { $SERVICE } {
 }
 
 /// The function that starts `f`, with `self` as `by` says.
-priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     let type = blood.print.escape_ident(start.type)
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
     let reply = fresh(mut call.names, "reply")
     for i in 0..f.params.len() {
         let shared: Shared = if !(by is .Own) && i == 0 { by } else if start.lent.contains(i) { .Own } else { .Either }
-        Call.add_param(mut call, krate, f.params[i], i, shared)?
+        Call.add_param(mut call, krate, f.params[i], i, shared, mut streaming)?
     }
+    Call.end_params(mut call, krate)?
     let (lenders, names, hands_on): (str, Vec<str>, bool) = ("", [], false)
     for i in start.lent {
         let name = call.called[i].clone()

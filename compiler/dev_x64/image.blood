@@ -405,6 +405,11 @@ pub fn verify_units_manifest(root: str, name: str, out_domain: str, want_out_dig
     } catch { blood.dev.Fallback { .. } => false }
 }
 
+/// A body for a slot that nothing reaches any more: `ud2`.
+pub fn trap_unit(entry: blood.dev.Entry) -> blood.dev.DevUnit {
+    blood.dev.DevUnit { entry, code: [0x0fu8, 0x0bu8] }
+}
+
 /// Only files for this edit. The publication point (a launcher or an RPC)
 /// comes after the complete snapshot has been accepted by the supervisor.
 /// Existing verified `.unit` files are never renamed over, preserving `(ino, ctime)`. Pins

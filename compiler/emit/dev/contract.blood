@@ -14,12 +14,40 @@ pub struct DevBody {
     pub inlined_deps: Vec<str> = []
 }
 
+/// What an x64 provider holds besides function bodies. An edit that keeps `key` can add, drop and
+/// change direct functions and constants without a new provider. A zero `key` allows none of that.
+@derive(bind.Pack)
+pub struct DevShape {
+    /// [[selection_shape]] of the program the provider was built for.
+    pub key: blood.Hash = blood.zero_hash()
+    /// Constants the provider exposes to direct code, by linker symbol, with the digest of their
+    /// baked bytes.
+    pub consts: Map<str, blood.Hash> = Map.new()
+    /// C functions the provider exposes to direct code when it links the package's own objects.
+    /// Any other name could bind to libc's function where the package defines its own.
+    pub c_names: Vec<str> = []
+    /// Bodies the image still holds although the program no longer reaches them. One that comes
+    /// back with its old stamp needs no new code.
+    pub retired: Vec<blood.Hash> = []
+    /// Functions of the program that LLVM compiled into the provider. An edit of one needs a new
+    /// provider, so the count holds for every later image of this one.
+    pub companions: u64 = 0
+}
+
+/// Digests of the baked bytes of a program's constants: of each one by its linker symbol, and of
+/// all that a unit reads by that unit. A unit's own stamp names its constants, not their bytes.
+pub struct DevConsts {
+    pub by_symbol: Map<str, blood.Hash> = Map.new()
+    pub by_unit: Map<blood.link.UnitId, blood.Hash> = Map.new()
+}
+
 pub struct DevDirectory {
     // Full Inst request hashes, not file names, shortened symbol hashes,
     // table ordinals or transient def numbers.
     pub bodies: Map<blood.Hash, DevBody> = Map.new()
     pub glue: Map<str, blood.Hash> = Map.new()
     pub provider: blood.Hash = blood.zero_hash()
+    pub shape: DevShape = DevShape {}
 }
 
 priv fn dev_hash_cmp(a: blood.Hash, b: blood.Hash) -> std.Ordering {
@@ -68,6 +96,7 @@ impl bind.Pack for DevDirectory {
         }
         bind.Pack.pack(x.glue, mut out)
         bind.Pack.pack(x.provider, mut out)
+        bind.Pack.pack(x.shape, mut out)
     }
     fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
         bind.enter(mut r)?
@@ -88,7 +117,8 @@ impl bind.Pack for DevDirectory {
         }
         let glue: Map<str, blood.Hash> = bind.Pack.unpack(bytes, mut r)?
         let provider: blood.Hash = bind.Pack.unpack(bytes, mut r)?
-        DevDirectory { bodies, glue, provider }
+        let shape: DevShape = bind.Pack.unpack(bytes, mut r)?
+        DevDirectory { bodies, glue, provider, shape }
     }
 }
 
@@ -149,6 +179,9 @@ pub struct DevContract {
     pub selection: DevTarget
     pub fence: blood.Hash
     pub provider: blood.Hash
+    /// [[selection_shape]] and the constants of an x64 selection; zero and empty for another backend.
+    pub shape: blood.Hash = blood.zero_hash()
+    pub consts: DevConsts = DevConsts {}
     pub backend: DevBackend
     pub target: str
     pub emitter: compiler.UnitEmitterId

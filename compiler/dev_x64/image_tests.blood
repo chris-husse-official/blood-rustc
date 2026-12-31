@@ -283,13 +283,13 @@ test "only typed capacity faults, never Fallback refusals, retry from a fresh ge
         }
     }
     let cursor: u64 = 64
-    let arena_full = try { let _ = reserve(Span {}, 16, 64, mut cursor)?; false } catch {
+    let arena_full = try { let _ = reserve(Span {}, 16, 16, 64, mut cursor)?; false } catch {
         CapacityKind.Arena => true
         CapacityKind.Got => false
         blood.dev.Fallback { .. } => false
     }
     assert arena_full
-    let oversized = try { let _ = reserve(Span {}, 80, 64, mut cursor)?; "" } catch {
+    let oversized = try { let _ = reserve(Span {}, 80, 16, 64, mut cursor)?; "" } catch {
         CapacityKind.Arena => ""
         CapacityKind.Got => ""
         blood.dev.Fallback { reason } => reason
