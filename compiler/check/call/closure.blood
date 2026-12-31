@@ -198,7 +198,6 @@ pub fn call_closure_arg(env: Env, mut s: State, r: Request, t: Target, mut inf: 
     if !ty_open(mut s, result) {
         infer_bind_rel(env, mut s, mut inf, t.sig, t.path, formal_ret, result, InferBindPolicy { rel: Rel.Write, origin: ret_origin })?
     }
-    let callable = ty(mut s, blood.TyNode.Closure { params: signature, ret: result, forwards_fails: false }, at)?
     let isolated = !plain && call_closure_is_fiber_spawn(env, t)
     let snapshot = !isolated && call_closure_is_fork_job(env, t, r.expr.id)
     let parallel = !plain && !isolated && (mode is .None && !snapshot) && call_closure_is_parallel_callee(env, t)
@@ -207,9 +206,10 @@ pub fn call_closure_arg(env: Env, mut s: State, r: Request, t: Target, mut inf: 
     // `service_forwardable` gates `Arena` in `Scoped` and requires `shareable` in `Parallel`
     // (where `CallbackShareable` also proves captures and layers are worker-safe).
     // `std.tasks.fiber_spawn` stays `Isolated` because its VM fiber can outlive `provide`.
-    let no_ambient = plain || r.in_plain_fn || isolated
+    let detached = plain && !r.in_plain_fn && call_closure_is_kept(env, t)
+    let no_ambient = (plain && !detached) || r.in_plain_fn || isolated
     let inner = child_scoped(r, c.body, move scope, Mode.Check { expected: result, origin: ExpectOrigin.CallbackResult { site: site(c.body) } })
-    if parallel {
+    if parallel || detached {
         // The worker inherits cancellation, never a lexical right to fork on the caller's frame.
         let local_scope = [b.clone() for b in inner.scope if b.name != "@conc:scope"]
         inner.scope = local_scope
@@ -219,7 +219,7 @@ pub fn call_closure_arg(env: Env, mut s: State, r: Request, t: Target, mut inf: 
         inner.lazy_unconfirmed = []
         inner.in_region = false
         inner.in_plain_fn = true
-    } else if snapshot || parallel || (mode is InlineMode.None) {
+    } else if snapshot || parallel || detached || (mode is InlineMode.None) {
         // A fork job, parallel worker, or non-`@inline` closure may not reach the caller's TLS
         // arena region (workers run on another thread; an opaque HOF can open and rewind an inner
         // `provide { Arena }`). Keep `provided` exactly as the caller wrote it: a provider's
@@ -228,7 +228,9 @@ pub fn call_closure_arg(env: Env, mut s: State, r: Request, t: Target, mut inf: 
         // layer's state.
         inner.in_region = false
     }
-    let ambient = if plain { BodyAmbient.PlainFn } else if isolated { BodyAmbient.Isolated } else if parallel { BodyAmbient.Parallel } else if !inline && !snapshot { BodyAmbient.Scoped } else { BodyAmbient.Inherit }
+    // A `fn` that reaches services has the type `fn`, by which the crossing check knows it.
+    let callable = ty(mut s, if detached { blood.TyNode.Fn { params: signature, ret: result } } else { .Closure { params: signature, ret: result, forwards_fails: false } }, at)?
+    let ambient = if detached { BodyAmbient.Detached } else if plain { BodyAmbient.PlainFn } else if isolated { BodyAmbient.Isolated } else if parallel { BodyAmbient.Parallel } else if !inline && !snapshot { BodyAmbient.Scoped } else { BodyAmbient.Inherit }
     let want_fwd = call_formal_wants_adapter(t, formal, plain)
     let objc_block = call_closure_objc_block_kind(t, param)
     let on_fail_hint: Option<(blood.TyId, blood.TyId)> = if !inline && want_fwd && inf.open()
@@ -434,7 +436,7 @@ priv fn call_closure_run_in(
 ) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let inline = !(mode is InlineMode.None); let forward_fx = mode is InlineMode.Once || mode is InlineMode.Loop; let is_loop = mode is InlineMode.Loop
     let kind = if inline { BodyKind.Inline { stubs: [], rerun: is_loop } } else { BodyKind.Lifted }
-    let allow_slots = !inline && want_fwd && !snapshot && !(ambient is BodyAmbient.PlainFn || ambient is BodyAmbient.Isolated || ambient is BodyAmbient.Parallel)
+    let allow_slots = !inline && want_fwd && !snapshot && !(ambient is (BodyAmbient.PlainFn | BodyAmbient.Detached | BodyAmbient.Isolated | BodyAmbient.Parallel))
     let unit_ty = if allow_slots { ty(mut s, blood.TyNode.Unit, site(r.expr))? } else { blood.TY_ZERO }
     let pre_slots: Option<PendingGap> = if allow_slots && !s.b.is_dead() { Option.Some(s.b.pending_gap(unit_ty)?) } else { Option.None }
     let id = v_open_body(mut s, ret, first, params, callable, kind, ambient, r.expr)?

@@ -1,0 +1,18 @@
+/// Closures that a Rust library may keep.
+namespace blood.check
+
+/// Whether a `fn(..)` argument of `t` is one that a Rust library may keep and call on any thread: `t`
+/// needs the service of a library whose wrappers the compiler wrote. Such a `fn` is checked as
+/// `BodyAmbient.Detached`, and the crossing check proves that the services it reaches have no state
+/// in the frame of whoever made it.
+priv fn call_closure_is_kept(env: Env, t: Target) -> bool {
+    let .Fn { needs, .. } = t.sig.node else { return false }
+    for q in needs {
+        let path = if t.path.slots.len() == 0 { q.clone() } else { (try rebase(env, t.path, q, .Whole)).ok() ?? continue }
+        if blood.row_at(env.sigs, path) is .Some(row) && row.to_u64() < env.sigs.sig_count()
+            && env.sigs.sig_view(row.to_u64()).node is .Service { wraps_rust: true, shareable: true, .. } { return true }
+    }
+    false
+}
+
+priv const KEPT_CAPTURES: str = "a closure that a Rust library may keep captures nothing, because it outlives this function: pass what it uses as its state, the argument before it, and name that as its first parameter. A layer with state cannot be used inside it either"

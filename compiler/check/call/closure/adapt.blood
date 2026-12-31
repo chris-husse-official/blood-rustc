@@ -146,7 +146,7 @@ priv fn call_named_fn_infer(env: Env, mut s: State, r: Request, t: Target, mut i
     let outer_errdefer = s.in_errdefer
     let unit_ty = if has_concrete { ty(mut s, blood.TyNode.Unit, at)? } else { blood.TY_ZERO }
     let pre_slots: Option<PendingGap> = if has_concrete && !s.b.is_dead() { Option.Some(s.b.pending_gap(unit_ty)?) } else { Option.None }
-    let callable = ty(mut s, blood.TyNode.Closure { params: signature.clone(), ret: result, forwards_fails: has_concrete }, at)?
+    let callable = ty(mut s, named_fn_callable(reach.ambient, signature, result, has_concrete), at)?
     let role = if has_concrete {
         if outer_errdefer { blood.cfg.CallbackAdapter.SuppressPublish } else { blood.cfg.CallbackAdapter.Forwarding }
     } else { adapter }
@@ -200,7 +200,8 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
     let want_fwd = call_formal_wants_adapter(t, formal, plain)
     let allow_fwd_fails = want_fwd && !parallel && !snapshot && !isolated
     let no_authority = plain || in_plain_fn || body_no_authority(s) || isolated || parallel || (!is_inline && !snapshot)
-    let slot: NamedFnSlot = if plain { .PlainFnArg } else { .ClosureArg }
+    let detached = plain && !in_plain_fn && call_closure_is_kept(env, t)
+    let slot: NamedFnSlot = if plain && !detached { .PlainFnArg } else { .ClosureArg }
     let (own, own_ret, row, needs) = named_fn_validate(env, f, at, no_authority, allow_fwd_fails, slot)?
     let written = call_named_fn_written(env, e)
     let generics = f.sig.generics.len()
@@ -229,7 +230,7 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
     if is_inline && (concrete.len() != 0 || needs.len() != 0) { main_callee_guard(env, true, f.path, at)? }
     // `Scoped` even at an `@inline` formal: a literal there is spliced into the caller's region, but
     // this adapter is lifted, and a lifted body never takes the caller's `std.mem.Arena`.
-    let ambient = if plain { BodyAmbient.PlainFn } else if isolated { BodyAmbient.Isolated } else if parallel { BodyAmbient.Parallel } else if snapshot { BodyAmbient.Inherit } else { BodyAmbient.Scoped }
+    let ambient = if detached { BodyAmbient.Detached } else if plain { BodyAmbient.PlainFn } else if isolated { BodyAmbient.Isolated } else if parallel { BodyAmbient.Parallel } else if snapshot { BodyAmbient.Inherit } else { BodyAmbient.Scoped }
     let adapter = if want_fwd { blood.cfg.CallbackAdapter.Infallible } else { blood.cfg.CallbackAdapter.None }
     let objc_block = call_closure_objc_block_kind(t, param)
     if generics != 0 && written.len() == 0 {
@@ -265,7 +266,7 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
         InferBindPolicy { rel: Rel.Write, origin: ExpectOrigin.CallbackResult { site: at } })?
     let has_concrete = concrete.len() != 0
     if !has_concrete && rebased_row.len() == 0 {
-        let callable = ty(mut s, blood.TyNode.Closure { params: signature.clone(), ret: result, forwards_fails: false }, at)?
+        let callable = ty(mut s, named_fn_callable(reach.ambient, signature, result, false), at)?
         return call_named_fn_wrap(
             env, mut s, f, first, locals, signature, own_ret, result, callable, adapter, sub, reach,
         )?
@@ -350,10 +351,15 @@ priv fn named_fn_reach(r: Request, needs: Vec<blood.SlotPath>, ambient: BodyAmbi
         return NamedFnReach { needs: needs.clone(), ambient: open_as, req }
     }
     // A worker inherits cancellation, never a lexical right to fork on the caller's frame.
-    let parallel = ambient is BodyAmbient.Parallel
+    let parallel = ambient is (BodyAmbient.Parallel | BodyAmbient.Detached)
     let scope = [b.clone() for b in r.scope if !parallel || b.name != "@conc:scope"]
     let req = Request { expr: r.expr, scope, ctx, provided: r.provided.clone(), in_region: false, in_plain_fn: false, cap_clamp: r.cap_clamp, lazy_unconfirmed: r.lazy_unconfirmed.clone() }
     NamedFnReach { needs: needs.clone(), ambient, req, snapshot: ambient is BodyAmbient.Inherit }
+}
+
+/// The type of a named `fn`'s adapter: a `fn` if it is detached, by which the crossing check knows it.
+priv fn named_fn_callable(ambient: BodyAmbient, params: Vec<blood.SigParam>, ret: blood.TyId, forwards_fails: bool) -> blood.TyNode {
+    if ambient is .Detached { .Fn { params: params.clone(), ret } } else { .Closure { params: params.clone(), ret, forwards_fails } }
 }
 
 /// Open a named `fn` adapter's lifted body under `reach`.

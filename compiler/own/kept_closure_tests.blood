@@ -1,0 +1,51 @@
+/// A closure that a Rust library may keep: a plain `fn` value that can use the services its thread can.
+namespace blood.own
+
+/// Functions as the compiler renders them for a Rust library, and services of the program.
+priv const KEPT_LIBRARY: str = """
+namespace p;
+shareable extern service Rust { fn hit(x: u64) -> u64 = "demo_hit"; }
+fn keep(f: fn(u64) -> u64) -> u64 needs { Rust } { f(Rust.hit(1u64)) }
+fn plain(f: fn(u64) -> u64) -> u64 { f(1u64) }
+shareable service Log { fn note(x: u64) -> u64; }
+layer Log.Pure: Log { fn note(x: u64) -> u64 { x } }
+layer Log.Counted(start: u64): Log { let base: u64 = start; fn note(x: u64) -> u64 { x + base } }
+service Local { fn note(x: u64) -> u64; }
+layer Local.Pure: Local { fn note(x: u64) -> u64 { x } }
+fn helper(x: u64) -> u64 needs { Log } { Log.note(x) }
+"""
+
+priv fn kept_verdict(body: str) -> str fails { std.Malformed, std.NotFound, blood.Rejected, blood.Unsupported } {
+    try { compile_probe_closed_from("$KEPT_LIBRARY\n$body", ".run", .RustLibrary)?.verdict } catch {
+        blood.Rejected { diags } => "not a program: ${blood.code_name(diags[0].code)}"
+        blood.Unsupported { feature, .. } => "unsupported ${blood.feature_name(feature)}"
+        _ => ?
+    }
+}
+
+priv fn assert_has(verdict: str, part: str) needs { std.test.Asserts } { assert verdict.contains(part) || verdict == part }
+
+test "a closure that Rust keeps uses what any thread can use" {
+    // The library itself, a service without state, and a function that needs one.
+    assert kept_verdict("fn run() -> u64 needs { Rust } { keep({ x => Rust.hit(x) }) }")? == "accepted"
+    assert kept_verdict("fn run() -> u64 needs { Rust } { keep({ x => keep({ y => y + 1u64 }) + x }) }")? == "accepted"
+    assert kept_verdict("fn run() -> u64 needs { Rust, Log } { keep({ x => Log.note(x) + helper(x) }) }")? == "accepted"
+    assert kept_verdict("fn run() -> u64 needs { Rust, Log } { keep(helper) }")? == "accepted"
+    assert kept_verdict("fn run() -> u64 needs { Rust } { provide { Log.Pure } { keep({ x => Log.note(x) }) } }")? == "accepted"
+}
+
+test "a closure that Rust keeps outlives what its maker provides" {
+    // The state of a layer is in the maker's frame, and a service that is not `shareable` is for one thread.
+    assert_has(kept_verdict("fn run() -> u64 needs { Rust } { provide { Log.Counted(3u64) } { keep({ x => Log.note(x) }) } }")?, "second_class_closure")
+    assert_has(kept_verdict("fn run() -> u64 needs { Rust, Local } { keep({ x => Local.note(x) }) }")?, "service_wiring")
+    assert_has(kept_verdict("fn run() -> u64 needs { Rust } { provide { Log.Counted(3u64) } { keep(helper) } }")?, "second_class_closure")
+    // Its maker may have the service from a caller.
+    let maker = "fn make() -> u64 needs { Rust, Log } { keep({ x => Log.note(x) }) }"
+    assert_has(kept_verdict("$maker\nfn run() -> u64 needs { Rust } { provide { Log.Counted(3u64) } { make() } }")?, "worker_violation")
+    assert kept_verdict("$maker\nfn run() -> u64 needs { Rust } { provide { Log.Pure } { make() } }")? == "accepted"
+    // It captures nothing, and it gives itself no service.
+    assert_has(kept_verdict("fn run(n: u64) -> u64 needs { Rust } { keep({ x => x + n }) }")?, "second_class_closure")
+    assert_has(kept_verdict("fn run() -> u64 needs { Rust } { keep({ x => provide { Rust } { Rust.hit(x) } }) }")?, "service_wiring")
+    // Any other `fn` value reaches no service, as ever.
+    assert_has(kept_verdict("fn run() -> u64 needs { Rust } { plain({ x => Rust.hit(x) }) }")?, "service_wiring")
+}

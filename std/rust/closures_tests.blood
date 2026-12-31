@@ -1,0 +1,70 @@
+namespace std.rust
+
+priv struct Total { priv name: str, priv parts: Vec<u64> }
+
+/// More than Rust keeps in place.
+priv struct WideState { priv name: str, priv parts: [u64; 8] }
+
+/// What Rust does with the words: it moves them to where the closure lives.
+priv fn words_there(words: [u64]) -> Vec<u64> { words.to_vec() }
+
+test "a state that is taken" {
+    let words: [u64; 16] = [0; 16]
+    let function: fn(move str, u64) -> u64 = { move text, n => text.len() + n }
+    put_closure<str, fn(move str, u64) -> u64>("a text that is too long to be kept in the handle", function, mut words)
+    let there = words_there(words)
+    let place = words_address(there.view_of())
+    let run = function_of<fn(move str, u64) -> u64>(place)
+    assert run(move taken_state<str>(place), 2) == 50
+    assert there.len() == 16
+}
+
+test "a state that changes in place" {
+    let words: [u64; 16] = [0; 16]
+    let function: fn(mut Total, u64) -> u64 = { mut t, n => t.parts.push(n); t.name.push("!"); t.parts.len() }
+    put_closure<Total, fn(mut Total, u64) -> u64>(move Total { name: "sum", parts: [] }, function, mut words)
+    let there = words_there(words)
+    let place = words_address(there.view_of())
+    let run = function_of<fn(mut Total, u64) -> u64>(place)
+    for n in 1..100 {
+        let state = borrow_state<Total>(place)
+        assert run(mut state, n) == n
+        return_state<Total>(place, move state)
+    }
+    let last = taken_state<Total>(place)
+    assert last.name.len() == 102 && last.parts.len() == 99 && last.parts[98] == 99
+    assert there.len() == 16
+}
+
+/// What the source for a closure that Rust calls on several threads does.
+priv fn call_shared<State>(place: u64, n: u64) -> u64 {
+    let run = function_of<fn(State, u64) -> u64>(place)
+    run(lent<State, str>("", place), n)
+}
+
+test "a state that is only looked at" {
+    let words: [u64; 16] = [0; 16]
+    let function: fn(Vec<str>, u64) -> u64 = { list, i => list[i].len() }
+    put_closure<Vec<str>, fn(Vec<str>, u64) -> u64>(["one", "a text that is too long to be kept in the handle"], function, mut words)
+    let there = words_there(words)
+    let place = words_address(there.view_of())
+    assert call_shared<Vec<str>>(place, 0) == 3 && call_shared<Vec<str>>(place, 1) == 48
+    drop_state<Vec<str>>(place)
+    assert there.len() == 16
+}
+
+test "a large state is in a box" {
+    let words: [u64; 16] = [0; 16]
+    let function: fn(mut WideState) -> u64 = { mut w => w.parts[3] += 1; w.parts[3] }
+    put_closure<WideState, fn(mut WideState) -> u64>(move WideState { name: "wide", parts: [7; 8] }, function, mut words)
+    let there = words_there(words)
+    let place = words_address(there.view_of())
+    let run = function_of<fn(mut WideState) -> u64>(place)
+    for n in 8..10 {
+        let state = borrow_state<WideState>(place)
+        assert run(mut state) == n
+        return_state<WideState>(place, move state)
+    }
+    drop_state<WideState>(place)
+    assert there.len() == 16
+}

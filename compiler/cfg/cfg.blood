@@ -325,6 +325,10 @@ pub struct FnHeader {
     /// True for graphs produced by `lift_cfg`, so capturing a forwarding callback never marks a
     /// plain lifted closure as a forwarding helper.
     lifted: bool = false
+    /// True for the body of a closure that reaches no service of the body that makes it, only those
+    /// that it provides itself. The crossing check holds any other `fn` to be one that a Rust library
+    /// may keep.
+    alone: bool = false
     pub fork_role: ForkRole = .Ordinary
 }
 

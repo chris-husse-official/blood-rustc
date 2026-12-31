@@ -111,3 +111,32 @@ test "closures_that_no_view_has" {
     let r = render(closure_view(closure_type([], "\"type\": ${demo_named("Cut")}", "null")))?
     assert why_skipped(r, "f") == "takes a closure that gives a `Cut`, whose bytes only Rust reads"
 }
+
+/// The source for a function whose closure Rust may keep.
+priv fn kept(call: str, send: str, sync: str) -> str fails { RustImportFault } {
+    let type = "{\"kind\": \"closure\", \"call\": \"$call\", \"kept\": {\"send\": $send, \"sync\": $sync}, \"params\": [{\"type\": $U64}], \"result\": {\"type\": $U64}, \"error\": null}"
+    render(closure_view(type))?.source
+}
+
+test "a_closure_that_rust_keeps" {
+    let once = kept("fn_once", "true", "false")?
+    assert once.contains("""
+pub fn f<State: std.Portable + std.Storable>(move g_state: State, g: fn(move State, u64) -> u64) needs { Rust } {
+    let g_words: [u64; 16] = [0; 16]
+    std.rust.put_closure<State, fn(move State, u64) -> u64>(move g_state, g, mut g_words)
+    let reply = Rust.f({ (word0_0: u64, place: u64, _: std.ffi.Ctx) -> Reply =>
+        let given0: u64 = word0_0
+        let run = std.rust.function_of<fn(move State, u64) -> u64>(place)
+        let state = std.rust.taken_state<State>(place)
+        let value = run(move state, given0)
+        Reply { status: 1, word: value }
+    }, std.ffi.Ctx.null(), { (place: u64, _: std.ffi.Ctx) -> () => std.rust.drop_state<State>(place) }, std.ffi.Ctx.null(), g_words)
+""")
+    let alone = kept("fn_mut", "false", "false")?
+    assert alone.contains("pub fn f<State: std.Storable>(move g_state: State, g: fn(mut State, u64) -> u64)")
+    // The state is back before Rust hears from the closure.
+    assert alone.contains("        let value = run(mut state, given0)\n        std.rust.return_state<State>(place, move state)\n        Reply {")
+    let shared = kept("fn", "true", "true")?
+    assert shared.contains("pub fn f<State: std.Portable + std.Shareable + std.Storable>(move g_state: State, g: fn(State, u64) -> u64)")
+    assert shared.contains("run(std.rust.lent<State, str>(\"\", place), given0)")
+}
