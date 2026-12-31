@@ -152,7 +152,8 @@ pub fn unit_fn_syms_labeled(id: UnitId, fail_enum: Option<LayoutId>, label: Opti
     compiler.symbol_fn_syms_labeled(unit_id_sym(id)?, if fail_enum is Option.Some { compiler.FnFallibility.Fallible } else { compiler.FnFallibility.Infallible }, label)?
 }
 pub fn unit_fn_syms(id: UnitId, fail_enum: Option<LayoutId>) -> compiler.UnitFnSyms fails { compiler.BodyGap } { unit_fn_syms_labeled(id, fail_enum, Option<str>.None)? }
-priv fn unit_const_sym(id: UnitId) -> compiler.UnitSym fails { compiler.BodyGap } { compiler.symbol_const_sym(unit_id_sym(id)?)? }
+/// The linker symbol of a constant's emitted global.
+pub fn unit_const_sym(id: UnitId) -> compiler.UnitSym fails { compiler.BodyGap } { compiler.symbol_const_sym(unit_id_sym(id)?)? }
 
 pub fn decode_unit_body(lu: LinkUnit) -> compiler.BirFunction fails { blood.Unsupported, std.Malformed } { decode_unit_frame(lu, lu.unit.body)? }
 

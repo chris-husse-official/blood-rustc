@@ -325,6 +325,174 @@ test "x64_strict_runs_native_package" {
     }
 }
 
+/// One run of the package at `root` on strict x64, which should pass `passed` tests. The
+/// answer says how the image was made: its mode, then how many functions it compiled and kept.
+priv fn kf_x64_run(mut disk: blood.drive_core.Disk, dir: str, root: str, id: blood.emit.BinaryIdentity, passed: u64) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, NotFound, std.sys.IoError, blood.drive_core.Corrupt,
+} {
+    let stats = "$dir/stats.log"
+    std.sys.Fs.write(stats, [])?
+    blood.drive_core.host_setenv("BLOOD_DEV_STATS", stats)
+    let req = TestRequest {}
+    let inv = CliInvocation { db: "$dir/db", branch: "main", format: .Compact, cmd: .Test { req: req.clone() } }
+    let lib = kf_open_std(mut disk, dir, id)?
+    let prof = blood.drive_core.RunProfile.off()
+    let r = k2_test_checkout(mut disk, inv, req, root, root, mut lib, id, mut prof)?
+    if !r.ok || r.passed != passed || r.executed != passed || r.refused != 0u64 {
+        return "not $passed passes: ${k2_render(r, .Compact).text}"
+    }
+    for line in kf_read_text(stats).split("\n") {
+        if !line.contains(" mode=") { continue }
+        let said = ""
+        for f in line.split(" ") {
+            if !(f.starts_with("mode=") || f.starts_with("functions=") || f.starts_with("kept=")) { continue }
+            if said != "" { said.push(" ") }
+            said.push(f)
+        }
+        break said
+    } else { "none" }
+}
+
+/// Each function is `@inline(never)`, so what an edit reaches is what calls or reads the edited thing.
+priv const EDITED: str = """
+namespace edits;
+
+struct Row { a: u64, b: u64, c: u64 }
+
+const ROWS: [Row; 3] = [Row { a: 1, b: 20, c: 3 }, Row { a: 4, b: 50, c: 6 }, Row { a: 7, b: 80, c: 9 }]
+const NAMES: [str; 2] = ["one", "three"]
+
+@inline(never) fn row(i: u64) -> u64 { ROWS[i].a + ROWS[i].b * 100 + ROWS[i].c * 10000 }
+@inline(never) fn name_len(i: u64) -> u64 { std.probe.size(NAMES[i]) }
+@inline(never) fn scaled(x: u64) -> u64 { x * 2 }
+@inline(never) fn summed(x: u64) -> u64 { scaled(x) + scaled(x) }
+
+test "rows" { assert row(1) == 65004 && row(2) == 98007 }
+test "names" { assert name_len(0) == 3 && name_len(1) == 5 }
+test "sums" { assert summed(3) == 12 }
+"""
+
+test "x64_edit_recompiles_what_depends_on_it" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    blood.dev_x64.enable_test_host_override()
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved_env = bp_save_env(["BLOOD_TEST_COHORT", "BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_DEV_STATS", "BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved_env) }
+        bp_unsetenv("BLOOD_TEST_COHORT")
+        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "x64")
+        blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-edits-x64")?
+        defer { std.os.remove_all(dir) ?? () }
+        assert qv2_std_source(dir, "${blood.query.LIVE_DERIVER_STD_SRC}${KF_ASSERTS_SHIM}namespace std.probe;\npub fn size(s: str) -> u64 = @intrinsic(\"str_len\");\n")? == 0u8
+        let root = "$dir/repo"
+        b2b_put(root, "package.blood", "Package { name: \"edits\", src: \"src\" }\n")
+        let disk = blood.drive_core.system_disk()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(641), "")?
+
+        let text = EDITED.clone()
+        b2b_put(root, "src/edits_tests.blood", text)
+        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=cold functions=7 kept=0"
+        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=warm functions=0 kept=7"
+        let steps: Vec<(str, Vec<(str, str)>, str)> = [
+            ("a callee's body, and what its test expects",
+                [("x * 2", "x * 5"), ("== 12", "== 30")], "mode=patch functions=2 kept=5"),
+            ("a constant, and what the test of its one reader expects",
+                [("b: 50", "b: 51"), ("65004", "65104")], "mode=patch functions=2 kept=5"),
+            ("a constant that holds pointers",
+                [("\"three\"]", "\"eleven\"]"), ("== 5", "== 6")], "mode=patch functions=2 kept=5"),
+            ("a type's layout under a constant", [("{ a: u64, b", "{ @align(32) a: u64, b")], "mode=patch functions=1 kept=6"),
+            ("a constant that the provider never had", [
+                ("test \"rows\"", "const MORE: [u64; 3] = [5, 6, 7]\ntest \"rows\""),
+                ("scaled(x) + scaled(x)", "scaled(x) + MORE[x - 1]"), ("== 30", "== 22"),
+            ], "mode=patch functions=4 kept=3"),
+            ("a signature: the function and its caller", [
+                ("scaled(x: u64) -> u64 { x * 5 }", "scaled(by: u64, x: u64) -> u64 { x * by }"), ("scaled(x) +", "scaled(5, x) +"),
+            ], "mode=patch functions=2 kept=5"),
+            ("a new function and its caller", [
+                ("scaled(5, x) +", "helper(x) +"),
+                ("test \"sums\" { assert summed(3) == 22 }", "test \"sums\" { assert summed(3) == 10 }\n@inline(never) fn helper(x: u64) -> u64 { x }"),
+            ], "mode=patch functions=3 kept=5"),
+            ("back to the function that nothing called", [("helper(x) +", "scaled(5, x) +"), ("== 10", "== 22")], "mode=patch functions=2 kept=6"),
+            ("a signature, with a function left that nothing calls",
+                [("scaled(by: u64, x: u64) -> u64 { x * by }", "scaled(x: u64) -> u64 { x * 5 }"), ("scaled(5, x) +", "scaled(x) +")], "mode=patch functions=2 kept=6"),
+            ("the function that a trap had replaced", [("scaled(x) +", "helper(x) +"), ("== 22", "== 10")], "mode=patch functions=3 kept=5"),
+            ("a new test", [("test \"rows\"", "test \"more\" { assert row(0) == 32001 }\ntest \"rows\"")], "mode=cold"),
+        ]
+        for (what, edits, want) in steps {
+            for (old, new) in edits {
+                assert text.contains(old)
+                text = text.replace(old, new)
+            }
+            b2b_put(root, "src/edits_tests.blood", text)
+            let tests: u64 = if want == "mode=cold" { 4 } else { 3 }
+            let got = kf_x64_run(mut disk, dir, root, id, tests)?
+            assert "$what: $got".starts_with("$what: $want")
+            assert kf_x64_run(mut disk, dir, root, id, tests)?.starts_with("mode=warm functions=0")
+        }
+        // Only the new test made a new provider.
+        assert kf_provider_sos("$dir/db").len() == 2u64
+    }
+}
+
+/// `getdtablesize` and `gethostid` are libc's names. The package defines its own.
+priv const NATIVE_EDITED: str = """
+namespace native;
+
+extern service Nat {
+    fn count() -> i32 = "nat_count";
+    fn size() -> i32 = "getdtablesize";
+    fn host() -> i64 = "gethostid";
+}
+
+@inline(never) fn plus(x: i32) -> i32 { x + 1 }
+
+test "count" { provide { Nat } { assert plus(Nat.count()) == 6i32 } }
+test "size" { provide { Nat } { assert plus(Nat.size()) == 78i32 } }
+"""
+
+test "x64_edit_of_a_native_package_keeps_its_c" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    blood.dev_x64.enable_test_host_override()
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved_env = bp_save_env(["BLOOD_TEST_COHORT", "BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_DEV_STATS", "BLOOD_NO_VERDICT_CACHE", "LIBRARY_PATH"])
+        defer { bp_restore_env(saved_env) }
+        for k in ["BLOOD_TEST_COHORT", "LIBRARY_PATH"] { bp_unsetenv(k) }
+        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "x64")
+        blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-native-edits-x64")?
+        defer { std.os.remove_all(dir) ?? () }
+        kf_seed_std(dir)?
+        let root = "$dir/repo"
+        b2b_put(root, "package.blood", "Package { name: \"native\", src: \"src\", ffi: .Some { value: Ffi { symbols: [\"nat_*\", \"getdtablesize\", \"gethostid\"], common: Link { c_sources: [\"native/c.c\"] } } } }\n")
+        let c = "int nat_count(void) { return 5; }\nint getdtablesize(void) { return 77; }\nlong gethostid(void) { return 123; }\n"
+        b2b_put(root, "native/c.c", c)
+        let text = NATIVE_EDITED.clone()
+        b2b_put(root, "src/native_tests.blood", text)
+        let disk = blood.drive_core.system_disk()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(643), "")?
+        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=cold")
+        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=warm functions=0")
+
+        // The tests moved down a line, so each is compiled again and binds its C names again.
+        text = text.replace("test \"count\"", "\ntest \"count\"")
+        b2b_put(root, "src/native_tests.blood", text)
+        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=patch functions=2")
+        // The provider has no name for `gethostid` yet, and libc's would answer something else.
+        text = text.replace("plus(Nat.size()) == 78i32", "plus(Nat.size()) == 78i32 && Nat.host() == 123i64")
+        b2b_put(root, "src/native_tests.blood", text)
+        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=cold")
+
+        // New C is a new provider, for every function.
+        b2b_put(root, "native/c.c", c.replace("return 5", "return 8"))
+        text = text.replace("== 6i32", "== 9i32")
+        b2b_put(root, "src/native_tests.blood", text)
+        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=cold")
+        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=warm functions=0")
+    }
+}
+
 /// C that writes through the slices of `CHECKED_SLICES`: `v` at byte `at` of `n` elements.
 priv const CHECKED_SLICES_C: str = """
 #include <errno.h>
