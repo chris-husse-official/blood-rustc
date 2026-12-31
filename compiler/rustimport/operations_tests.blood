@@ -11,9 +11,11 @@ priv fn demo_taking(f: str, type: str, lent: str, taken: str) -> str {
     "${f[..f.len() - 1]}, \"async\": {\"start\": $start}}"
 }
 
+priv const OPERATIONS: str = "\"operations\": {\"wait_for\": \"__blood_demo__0wait_for\", \"cancel\": \"__blood_demo__0cancel\", \"first\": \"__blood_demo__0first\", \"listen\": \"__blood_demo__0listen\", \"leave\": \"__blood_demo__0leave\"}"
+
 priv fn demo_operations(types: str, functions: str) -> str {
     let view = demo_view(types, functions)
-    "${view[..view.len() - 1]}, \"operations\": {\"wait_for\": \"__blood_demo__0wait_for\", \"cancel\": \"__blood_demo__0cancel\"}}"
+    "${view[..view.len() - 1]}, $OPERATIONS}"
 }
 
 /// A method that fetches a text, given a text and another object that it goes on to use.
@@ -60,11 +62,30 @@ test "an operation holds the objects that it was started with" {
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
 
+/// What waits for several operations has a view of each, so none of them can end meanwhile.
+test "one thread waits for operations of any type" {
+    let source = render(demo_operations("$OPAQUE, $MESSAGE", fetching("[0, 2]")))?.source
+    for part in [
+        "\n@derive(std.Copy)\npub struct Pending {\n    priv operation: u64\n    priv pin: std.Pinned\n    priv lender: [Lender]\n}\n"
+        "\npub fn StartedRopeFetch.pending(this: StartedRopeFetch) -> Pending from { this } {\n    Pending { operation: this.operation, pin: std.Pinned {}, lender: lender_of(this, 0, 0) }\n}\n"
+        "\npub fn StartedRopeFetch.wait_cancel(this: StartedRopeFetch, timeout: std.Option<std.time.Duration>) -> bool needs { Rust } {\n"
+        "\npub fn wait_any(operations: [Pending], timeout: std.Option<std.time.Duration>) -> std.Option<u64> needs { Rust } fails { std.tasks.Cancelled } {\n"
+        "    priv fn op0first(@ptr operations: [u64], operations_len: u64) -> Reply = \"__blood_demo__0first\"\n"
+        "    priv fn op0listen(@ptr operations: [u64], operations_len: u64, ring: (u64, std.ffi.Ctx) -> (), ring_context: std.ffi.Ctx) -> Reply = \"__blood_demo__0listen\"\n"
+        "    priv fn op0leave(@ptr operations: [u64], operations_len: u64, bell: u64) -> Reply = \"__blood_demo__0leave\"\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+    // The names are the crate's if it has them.
+    let taken = render(demo_operations("$OPAQUE, $MESSAGE", "${fetching("[0, 2]")}, ${demo_fn("", "wait_any", "", demo_returns(U64))}"))?.source
+    assert taken.contains("\npub fn wait_any() -> u64 needs { Rust } {\n") && taken.contains("\npub fn wait_any_(operations: [Pending], ")
+    // Nothing to wait for.
+    assert !render(demo_view(OPAQUE, demo_fn("", "direct", "", demo_returns(U64))))?.source.contains("wait_any")
+}
+
 /// `Q` goes only in, so what waits needs to know `A` alone.
 test "the type of an operation says what it gives" {
     let ask = demo_async(demo_fn("", "ask", demo_param("question", VALUE), demo_returns("{\"kind\": \"option\", \"of\": ${VALUE.replace("0", "1")}}")), "StartedAsk", "[]")
     let view = demo_values("", demo_generic(ask, "${demo_type("Q", true, false)}, ${demo_type("A", false, true)}"))
-    let source = render("${view[..view.len() - 1]}, \"operations\": {\"wait_for\": \"__blood_demo__0wait_for\", \"cancel\": \"__blood_demo__0cancel\"}}")?.source
+    let source = render("${view[..view.len() - 1]}, $OPERATIONS}")?.source
     for part in [
         "\npub linear struct StartedAsk<A> {\n"
         "\npub fn start_ask<Q: std.Serde, A: std.Serde>(question: Q) -> StartedAsk<A> needs { Rust } {\n"

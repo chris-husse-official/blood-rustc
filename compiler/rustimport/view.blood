@@ -38,8 +38,9 @@ priv struct Streams { priv release: str, priv stack: Option<Stack> }
 /// for a value of a type that can hold itself. Only there if a function has such a value.
 priv struct Stack { priv symbol: str, priv margin: u64 }
 
-/// The symbols of the wrappers that wait for an operation for some time, and that end it.
-priv struct Operations { priv wait_for: str, priv cancel: str }
+/// The symbols of the wrappers that wait for an operation for some time, and that end it. The others are for several
+/// operations: `first` finds one that has ended, and between `listen` and `leave` Rust says when to look again.
+priv struct Operations { priv wait_for: str, priv cancel: str, priv first: str, priv listen: str, priv leave: str }
 
 priv struct TypeDef {
     priv name: str
@@ -207,7 +208,10 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
         }
     }
     let operations: Option<Operations> = match view.opt_field("operations")? {
-        .Some(o) => .Some(Operations { wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()? })
+        .Some(o) => .Some(Operations {
+            wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()?
+            first: o.field("first")?.as_str()?, listen: o.field("listen")?.as_str()?, leave: o.field("leave")?.as_str()?
+        })
         .None => .None
     }
     let streams: Option<Streams> = match view.opt_field("stream")? {
@@ -240,7 +244,7 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
     }
     for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
     if view.values is .Some(v) { symbols.push(v.shape.clone()); symbols.push(v.describe.clone()) }
-    if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
+    if view.operations is .Some(o) { symbols.append_move([o.wait_for.clone(), o.cancel.clone(), o.first.clone(), o.listen.clone(), o.leave.clone()]) }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
         if seen.contains(symbol) { fail bad_view("two functions have the symbol `$symbol`") }
