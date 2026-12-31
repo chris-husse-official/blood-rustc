@@ -360,7 +360,7 @@ test "wasm32 c_call guards foreign calls before result lowering; trampolines lat
     assert trap_has_site_key(mut fe.traps, "@__blood_wasm_host_enter")
     assert trap_has_site_key(mut fe.traps, "@__blood_wasm_host_leave")
 
-    // A wrapper of a Rust library calls nothing back, so the latch stays closed around it.
+    // The latch stays closed around a wrapper of a Rust library, whose callbacks do not enter.
     let sig_rust = CSignature { symbol: "__blood_geom__area", kind: FfiKind.Plain, params: [], ret: CRet.Int { scalar: BirScalar.I32 }, errno: false, variadic_from: .None, callbacks: [] }
     let fe_rust = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r0", "%r1"], next: 0 }, key: tsym(0), traps: trap_table(), glue: [], states: [], moved: [], at: .None, target: LlvmTarget.Wasm32Unknown, ptr_width: PtrWidth.B32 }
     let body_rust = ""
@@ -433,6 +433,12 @@ test "wasm32 c_call guards foreign calls before result lowering; trampolines lat
     assert cir.contains("cbr_done:\n  call void @__blood_wasm_leave()\n")
     assert trap_has_site_key(mut ctraps, "@__blood_wasm_enter")
     assert trap_has_site_key(mut ctraps, "@__blood_wasm_leave")
+
+    let rtraps = trap_table()
+    let rrows: Vec<EmitRow> = []
+    trampoline_for(mut rrows, cm, mut cmemo, mut rtraps, LlvmTarget.Wasm32Unknown, unit_flags(), 10, ltf_cb_bare(), RtMode.Library, false, .Unknown)?
+    assert rrows.len() > 0 && !rrows.any({ r => r.text.contains("__blood_wasm_") })
+    assert !trap_has_site_key(mut rtraps, "@__blood_wasm_enter")
 
     let ftraps = trap_table()
     let fir = ltf_tramp_ir(cm, mut cmemo, mut ftraps, LlvmTarget.Wasm32Unknown, unit_flags(), 4, ltf_cb_fall(), RtMode.Library)?

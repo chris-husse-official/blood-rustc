@@ -11,7 +11,8 @@ priv const DEDUP_SET_THRESHOLD: u64 = 8u64
 pub struct UnitRefs {
     tys: Vec<u32>, enums: Vec<u32>, callees: Vec<u32>, consts: Vec<u32>, slices: Vec<u32>,
     closures: Vec<(u32, ClosureGlue)>, cb_targets: Vec<u32>, cb_encs: Vec<(u32, CCallback)>,
-    cb_list: Vec<(u32, CCallback)>, objc_blocks: Vec<(u32, ObjcBlockKind, CCallback)>,
+    /// The callbacks, each with what the C function that gets it may do.
+    cb_list: Vec<(u32, CCallback, CLending)>, objc_blocks: Vec<(u32, ObjcBlockKind, CCallback)>,
     fail_exits: Vec<u32>,
     objc_sels: Vec<str>, objc_classes: Vec<str>,
     callee_set: Set<u32> = Set.new<u32>(),
@@ -151,10 +152,10 @@ pub fn scan_unit_ops(m: BirModule, mut memo: EmitMemo, f: BirFunction, ops: Vec<
                             if !seen_blk { refs.objc_blocks.push((target, kind, cb.clone())) }
                         }
                         Option.None => {
-                            let seen_cb = for existing in refs.cb_list { let (et, _): (u32, CCallback) = existing; if et == target { break true } } else { false }
+                            let seen_cb = for existing in refs.cb_list { let (et, _, _): (u32, CCallback, CLending) = existing; if et == target { break true } } else { false }
                             if !seen_cb {
                                 if sig.kind is FfiKind.ClassAddMethod { refs.cb_encs.push((target, cb.clone())) }
-                                refs.cb_list.push((target, cb.clone()))
+                                refs.cb_list.push((target, cb.clone(), c_lending(sig.symbol)))
                                 if m.functions[fn_row_or_gap(memo.abi.functions, target)?].function.fails is Option.Some(fen) && !spill_u32_has(refs.fail_exits, mut refs.fail_exits_spill, fen.def) {
                                     spill_u32_push(mut refs.fail_exits, mut refs.fail_exits_spill, fen.def); refs.enums.push(fen.def)
                                 }
@@ -571,7 +572,7 @@ priv fn push_unit_glue_and_helpers(mut rows: Vec<EmitRow>, m: BirModule, mut mem
     let defs = layout_glue_group_fresh(m, mut memo, glue, glue_ops, tags, refs.slices, refs.closures, target, shard_glue, mut fresh)?
     let helpers: Vec<EmitRow> = Vec.new()
     for enc in refs.cb_encs { let (t, c): (u32, CCallback) = enc; helpers.push(cstr_row(memo_cbenc_symbol(m, memo, t)?, objc_type_encoding(m, mut memo, target, c)?)) }
-    for cb in refs.cb_list { let (t, c): (u32, CCallback) = cb; trampoline_for(mut helpers, m, mut memo, mut traps, target, flags, t, c, rt_mode, apple_objc)? }
+    for cb in refs.cb_list { let (t, c, lending): (u32, CCallback, CLending) = cb; trampoline_for(mut helpers, m, mut memo, mut traps, target, flags, t, c, rt_mode, apple_objc, lending)? }
     for ob in refs.objc_blocks { let (t, kind, c): (u32, ObjcBlockKind, CCallback) = ob; let _ = emit_objc_block_helpers(mut helpers, m, mut memo, mut traps, target, flags, t, kind, c, rt_mode, apple_objc)? }
     if m.uses_arena && (refs.cb_list.len() > 0 || refs.objc_blocks.len() > 0) {
         let exit_sym = cb_arena_exit_sym()
