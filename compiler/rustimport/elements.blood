@@ -136,6 +136,8 @@ priv fn holds_element(type: TypeUse) -> bool {
     match type {
         .Element(_) => true
         .Option(some) => holds_element(some.view())
+        .Tuple(parts) => parts.any({ part => holds_element(part) })
+        .Array { of, .. } => holds_element(of.view())
         _ => false
     }
 }
@@ -149,14 +151,18 @@ priv fn lends_element(type: TypeUse) -> bool {
     }
 }
 
-/// Whether Rust gets the glue of the type parameter: a value of it stands in a parameter, or Rust can make one itself.
+/// Whether Rust gets the glue of the type parameter: a value of it stands in a parameter, a closure gives one, or Rust
+/// can make one itself.
 priv fn takes_element(f: Function, e: Element) -> bool { e.has("read") || f.params.any({ p => mentions(p.type, e.name) }) }
 
 priv fn mentions(type: TypeUse, name: str) -> bool {
     match type {
         .Element { name: own } => own == name
         .Option(some) => mentions(some.view(), name)
+        .Tuple(parts) => parts.any({ part => mentions(part, name) })
+        .Array { of, .. } => mentions(of.view(), name)
         .Ref { to, .. } => mentions(to.view(), name)
+        .Closure(c) => mentions(c.view().result.type, name) || c.view().error is .Some(e) && mentions(e.type, name)
         _ => false
     }
 }
@@ -178,29 +184,47 @@ pub fn Call.add_elements(mut call: Call, krate: Crate, f: Function) fails { Left
     }
 }
 
-/// A value of a type parameter that Rust takes over, alone or in an `Option`.
-pub fn Call.add_element(mut call: Call, type: TypeUse, i: u64) {
+/// A value of a type parameter that Rust takes over, alone or in an `Option`, a tuple or an array.
+pub fn Call.add_element(mut call: Call, krate: Crate, type: TypeUse, i: u64) {
     let name = call.called[i].clone()
     let words = fresh(mut call.names, "${plain_name(name)}_words")
     call.params.push("move $name: ${type_text(type)}")
-    let count = element_words(type)
+    let count = words_of(krate, type)
     call.before.push("let $words: [u64; $count] = [0; $count]")
-    call.before.append_move(move moved_in(type, name, words, 0))
+    call.before.append_move(move moved_in(krate, type, name, words, "", 0))
     call.declared.push("@ptr a$i: [u64]")
     call.passed.push(words)
 }
 
-/// The words of a value that [[holds_element]].
-priv fn element_words(type: TypeUse) -> u64 { if type is .Option(some) { 1 + element_words(some.view()) } else { ELEMENT_WORDS } }
-
-priv fn moved_in(type: TypeUse, value: str, words: str, offset: u64) -> Vec<str> {
-    if type is .Option(some) {
-        let lines: Vec<str> = ["match move $value {", "    .Some(some) => {", "        $words[$offset] = 1"]
-        for line in moved_in(some.view(), "some", words, offset + 1) { lines.push("        $line") }
-        lines.append_move(["    }", "    .None => ()", "}"])
-        return lines
+/// Statements that move the local `value` into `words` from `base` and `offset` on: see [[encoded]].
+priv fn moved_in(krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    if !holds_element(type) { return encoded(krate, type, value, words, base, offset) }
+    let at = word_at(base, offset)
+    match type {
+        .Option(some) => {
+            let lines: Vec<str> = ["match move $value {", "    .Some(some) => {", "        $words[$at] = 1"]
+            for line in moved_in(krate, some.view(), "some", words, base, offset + 1) { lines.push("        $line") }
+            lines.append_move(["    }", "    .None => ()", "}"])
+            lines
+        }
+        .Tuple(parts) => {
+            let names: Vec<str> = ["${base}part${offset}_$i" for i in 0..parts.len()]
+            let (lines, next): (Vec<str>, u64) = (["let (${std.text.join(names, ", ")}) = move $value"], offset)
+            for i in 0..parts.len() {
+                lines.append_move(move moved_in(krate, parts[i], names[i], words, base, next))
+                next += words_of(krate, parts[i])
+            }
+            lines
+        }
+        .Array { of, .. } => {
+            let next = "${base}at$offset"
+            let lines: Vec<str> = ["let $next: u64 = $at", "for one in move $value {"]
+            for line in moved_in(krate, of.view(), "one", words, next, 0) { lines.push("    $line") }
+            lines.append_move(["    $next += ${words_of(krate, of.view())}", "}"])
+            lines
+        }
+        _ => ["std.rust.put<${type_text(type)}>(move $value, mut $words, $at)"]
     }
-    ["std.rust.put<${type_text(type)}>(move $value, mut $words, $offset)"]
 }
 
 /// One that Rust only looks at.

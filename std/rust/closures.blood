@@ -21,17 +21,30 @@ pub fn put_closure<S, F: std.Copy>(move state: S, function: F, mut words: [u64])
 @inline
 pub fn function_of<F: std.Copy>(place: u64) -> F { std.rt.cell_load_at<Called<F>>(place + 8 * MOST_WORDS).function }
 
+/// Gives that function to `body`, for which it is a parameter: it keeps the rules of its type, because whoever called
+/// [[put_closure]] had it as a parameter of that type. Not `@inline`: the function would be a local then, of which the
+/// checker believes nothing.
+pub fn with_function<F: std.Copy, R>(place: u64, body: (F) -> R) -> R { body(function_of<F>(place)) }
+
 /// The state at `place`, which is the caller's from here on. Rust must neither use nor drop it any more.
 @inline
 pub fn taken_state<S>(place: u64) -> S { take_at<S>(place) }
 
-/// The state at `place`, for the time of one call that changes it: [[return_state]] puts it back. Rust must neither use
-/// nor drop it in between.
+/// The state at `place`, or another value that Rust keeps there, for the time of one call that changes it: [[return_value]]
+/// puts it back. Rust must neither use nor drop it in between.
 @inline
-pub fn borrow_state<S>(place: u64) -> S { std.rt.cell_load_at<S>(value_address<S>(place)) }
+pub fn borrow_value<T>(place: u64) -> T { std.rt.cell_load_at<T>(value_address<T>(place)) }
 
 @inline
-pub fn return_state<S>(place: u64, move state: S) { std.rt.cell_store_at<S>(value_address<S>(place), move state) }
+pub fn return_value<T>(place: u64, move value: T) { std.rt.cell_store_at<T>(value_address<T>(place), move value) }
+
+/// Moves what a closure gives to `room`, where Rust has [[MOST_WORDS]] for it.
+@inline
+pub fn give<T>(move value: T, room: u64) { store_at<T>(room, move value) }
+
+/// The same for `words`, into which [[put]] may have moved values: they are Rust's from here on.
+@inline
+pub fn give_words(words: [u64], room: u64) { copy_bytes(room, 0, words_address(words), 0, 8 * words.len()) }
 
 /// Drops the state of a closure that is not called any more.
 pub fn drop_state<S>(place: u64) { let _ = take_at<S>(place) }

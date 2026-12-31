@@ -27,9 +27,9 @@ test "a state that changes in place" {
     let place = words_address(there.view_of())
     let run = function_of<fn(mut Total, u64) -> u64>(place)
     for n in 1..100 {
-        let state = borrow_state<Total>(place)
+        let state = borrow_value<Total>(place)
         assert run(mut state, n) == n
-        return_state<Total>(place, move state)
+        return_value<Total>(place, move state)
     }
     let last = taken_state<Total>(place)
     assert last.name.len() == 102 && last.parts.len() == 99 && last.parts[98] == 99
@@ -61,9 +61,9 @@ test "a large state is in a box" {
     let place = words_address(there.view_of())
     let run = function_of<fn(mut WideState) -> u64>(place)
     for n in 8..10 {
-        let state = borrow_state<WideState>(place)
+        let state = borrow_value<WideState>(place)
         assert run(mut state) == n
-        return_state<WideState>(place, move state)
+        return_value<WideState>(place, move state)
     }
     drop_state<WideState>(place)
     assert there.len() == 16

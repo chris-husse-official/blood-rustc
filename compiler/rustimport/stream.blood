@@ -41,6 +41,8 @@ priv struct Streaming {
     priv known: Set<str> = Set.new()
     /// The structs of which the source lends a list.
     priv lent: Set<str> = Set.new()
+    /// How many functions there are that belong to another one.
+    priv apart: u64 = 0
 }
 
 priv struct Wanted { priv name: str, priv type: TypeUse, priv role: Role }

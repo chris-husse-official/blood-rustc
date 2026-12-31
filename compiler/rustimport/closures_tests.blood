@@ -135,8 +135,64 @@ pub fn f<State: std.Portable + std.Storable>(move g_state: State, g: fn(move Sta
     let alone = kept("fn_mut", "false", "false")?
     assert alone.contains("pub fn f<State: std.Storable>(move g_state: State, g: fn(mut State, u64) -> u64)")
     // The state is back before Rust hears from the closure.
-    assert alone.contains("        let value = run(mut state, given0)\n        std.rust.return_state<State>(place, move state)\n        Reply {")
+    assert alone.contains("        let value = run(mut state, given0)\n        std.rust.return_value<State>(place, move state)\n        Reply {")
     let shared = kept("fn", "true", "true")?
     assert shared.contains("pub fn f<State: std.Portable + std.Shareable + std.Storable>(move g_state: State, g: fn(State, u64) -> u64)")
     assert shared.contains("run(std.rust.lent<State, str>(\"\", place), given0)")
+}
+
+/// The source of `f` with the type parameters `T` and `U` and one closure.
+priv fn of_values(params: Vec<str>, result: str, error: str) -> str fails { RustImportFault } {
+    let f = demo_fn("", "f", demo_param("g", closure_type(params, result, error)), demo_returns(UNIT))
+    render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": []}, {\"name\": \"U\", \"needs\": [\"ord\", \"eq\"]}", f)))?.source
+}
+
+priv fn borrow(mutable: str) -> str { "{\"type\": {\"kind\": \"ref\", \"mut\": $mutable, \"to\": $OF_T}}" }
+
+/// An answer that goes to Rust's `room`.
+priv fn room(of: str) -> str { "\"type\": $of, \"room\": true" }
+
+test "values_of_a_type_parameter_in_closures" {
+    let key = of_values([borrow("false")], room(demo_element("U")), "null")?
+    assert key.contains("g: (view T) -> U) needs")
+    assert key.contains("std.rust.lent<T, str>(lend_str(here, 0, 0), ")
+    assert key.contains("        std.rust.give<U>(move value, room)\n        Reply { status: 1, word: 0 }\n")
+    // Rust gets what it has to know of a `U`, and makes no `T`.
+    assert key.contains("std.rust.code_of(ord_eq_glue<U>)") && !key.contains("std.rust.code_of(glue<T>)")
+
+    let changes = of_values([borrow("true")], "\"type\": $U64", "null")?
+    assert changes.contains("g: (mut T) -> u64)")
+    assert changes.contains("        let held0: T = std.rust.borrow_value<T>(place0)\n        let value = g(mut held0)\n        std.rust.return_value<T>(place0, move held0)\n        Reply {")
+
+    let option = "{\"kind\": \"option\", \"of\": $OF_T}"
+    let moves = of_values(["{\"type\": $option}"], room(option), "{${room(demo_element("U"))}}")?
+    assert moves.contains("g: (move std.Option<T>) -> std.Result<std.Option<T>, U>)")
+    assert moves.contains("std.rust.take<T>(words0, 1)") && moves.contains("std.rust.give_words(said, room)")
+    assert moves.contains("std.rust.put<T>(move some, mut said, 1)") && moves.contains("std.rust.give<U>(move inner, room)\n                Reply { status: 2, word: 0 }")
+}
+
+/// What such a closure gives is moved to Rust as it is. The checker allows that where the closure is a parameter.
+test "a_value_from_a_closure_that_rust_keeps" {
+    let kept = "{\"kind\": \"closure\", \"call\": \"fn\", \"kept\": {\"send\": true, \"sync\": true}, \"params\": [{\"type\": $OF_T}], \"result\": {${room(demo_element("U"))}}, \"error\": null}"
+    let params = "${demo_param("g", kept)}, ${demo_param("called_0", kept)}"
+    let f = demo_fn("", "f", params, demo_returns(UNIT))
+    let source = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": []}, {\"name\": \"U\", \"needs\": []}", f)))?.source
+    assert source.contains(" std.rust.with_function<fn(State, move T) -> U, Reply>(place) { run => called__0<T, U, State>(run, word0_0, ")
+    assert source.contains("priv fn called__0<T: ") && source.contains("(run: fn(State, move T) -> U, word0_0: u64, ")
+    // Each closure has a function of its own, whose name is none of the crate's.
+    assert source.contains("priv fn called__1<T: ") && !source.contains("fn called_0") && !source.contains("std.rust.function_of")
+}
+
+/// A value inside a tuple or an array crosses like any other, with its glue.
+test "values_of_a_type_parameter_next_to_others" {
+    let pair = "{\"kind\": \"tuple\", \"parts\": [$OF_T, $U64]}"
+    let two = "{\"kind\": \"array\", \"of\": $OF_T, \"len\": 2}"
+    let f = demo_fn("", "f", "${demo_param("p", pair)}, ${demo_param("q", two)}", demo_returns(UNIT))
+    let elements = "{\"name\": \"T\", \"needs\": []}"
+    let source = render(demo_view("", demo_elements(elements, f)))?.source
+    assert source.contains("(move p: (T, u64), move q: [T; 2])")
+    assert source.contains("std.rust.put<T>(move part0_0, mut p_words, 0)") && source.contains("p_words[8] = part0_1")
+    assert source.contains("std.rust.put<T>(move one, mut q_words, at0)") && source.contains("std.rust.code_of(glue<T>)")
+    let lent = demo_fn("", "f", demo_param("p", "{\"kind\": \"ref\", \"mut\": false, \"to\": $pair}"), demo_returns(UNIT))
+    assert why_skipped(render(demo_view("", demo_elements(elements, lent)))?, "f").starts_with("takes `p`, a borrow of a value of a type parameter next to others")
 }

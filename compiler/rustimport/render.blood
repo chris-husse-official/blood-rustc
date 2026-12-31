@@ -80,6 +80,8 @@ priv struct Crate {
     /// The functions that lend from Rust, and the Blood type of what each lends.
     priv lends: Vec<LendName>
     priv helpers: Vec<Helper>
+    /// What the names of functions begin with that belong to another one, and no other name does.
+    priv apart: str
     /// If any value crosses in a stream.
     priv streams: Option<StreamNames>
     /// The function that ties an empty view to two others.
@@ -280,7 +282,9 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         .Some(v) => .Some(ValueNames { shape_of: head(mut taken, mut heads, "shape_of"), symbols: v.clone() })
         .None => .None
     }
-    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, streams, lent_by_both, glues, values }
+    let apart = "called_"
+    while taken.items().any({ t => t.starts_with(apart) }) || view.functions.any({ f => f.params.any({ p => p.name.starts_with(apart) }) }) { apart.push("_") }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -1031,13 +1035,15 @@ priv struct Call {
     priv writes: Vec<str>
     /// Whether one of them can be nested without an end.
     priv sends_deep: bool
+    /// Functions that belong to this one: see [[Call.put_apart]].
+    priv apart: Vec<str>
 }
 
 pub fn Call.new(krate: Crate, f: Function) -> Call {
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
     let names = krate.heads.clone()
     for g in f.generics { names.insert(g.name.clone()) }
-    Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), after: [], has_self, sent: "", writes: [], sends_deep: false }
+    Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), after: [], has_self, sent: "", writes: [], sends_deep: false, apart: [] }
 }
 
 /// The other types that get the method `f` as well: what Rust lends of its object, as `&` if it has `&self`, and as
@@ -1220,6 +1226,7 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     } else if f.result is .Stream(of) { source.push("    ${taking(mut streaming, krate, of.view(), out)?}\n") }
     else if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, given.rest)?}\n") }
     source.push("}\n")
+    for function in call.apart { source.push(function) }
 }
 
 /// Calls the wrapper `op`. If it waits, another thread runs Blood's other tasks meanwhile.
@@ -1425,11 +1432,12 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
         }
         .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `$type` crosses outside of a stream")
         .Option(some) => {
-            if holds_element(some.view()) { call.add_element(p.type, i) }
+            if holds_element(some.view()) { call.add_element(krate, p.type, i) }
             else if lends_element(some.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
             else if is_optional(krate, some.view())? { call.add_optional(krate, p, some.view(), i, shared is .Own)? } else { call.add_plain(krate, p, p.type, i)? }
         }
-        .Element(_) => call.add_element(p.type, i)
+        .Element(_) => call.add_element(krate, p.type, i)
+        .Tuple(_) | .Array { .. } if holds_element(p.type) => call.add_element(krate, p.type, i)
         .Unit | .Ordering | .Char | .Tuple(_) | .Array { .. } => call.add_plain(krate, p, p.type, i)?
         .Value { .. } => call.add_value(krate, p.type, i)
         .Named { name: of, .. } => {
@@ -1465,6 +1473,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                 if mutable { fail bad_view("a parameter is a `&mut` of a value of a type parameter") }
                 return call.add_lent_element(to.view(), i)
             }
+            if holds_element(to.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow of a value of a type parameter next to others: take a `&` of the value itself" } }
             let .Named { name: of, .. } = to.view() else {
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
                 return call.add_plain(krate, p, to.view(), i)?
