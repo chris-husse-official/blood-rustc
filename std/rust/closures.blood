@@ -1,0 +1,37 @@
+/// Closures that Rust keeps: a state, and a function that captures nothing and gets the state each time.
+///
+/// Rust has both as words. Whoever calls the closure passes the address of the first, so what these functions believe is
+/// that Rust says it right: one call at a time where the state changes, and none after it has been taken.
+namespace std.rust
+
+/// The function of a closure.
+@derive(Copy)
+@repr(C)
+priv struct Called<F> { priv function: F }
+
+/// Moves the state of a closure and its function, a `fn(..)`, into `words`: [[MOST_WORDS]] for each, though the function
+/// needs only two. Rust owns the state from there.
+@inline
+pub fn put_closure<S, F: std.Copy>(move state: S, function: F, mut words: [u64]) {
+    put<S>(move state, mut words, 0)
+    put<Called<F>>(move Called<F> { function }, mut words, MOST_WORDS)
+}
+
+/// The function of the closure whose state is at `place`.
+@inline
+pub fn function_of<F: std.Copy>(place: u64) -> F { std.rt.cell_load_at<Called<F>>(place + 8 * MOST_WORDS).function }
+
+/// The state at `place`, which is the caller's from here on. Rust must neither use nor drop it any more.
+@inline
+pub fn taken_state<S>(place: u64) -> S { take_at<S>(place) }
+
+/// The state at `place`, for the time of one call that changes it: [[return_state]] puts it back. Rust must neither use
+/// nor drop it in between.
+@inline
+pub fn borrow_state<S>(place: u64) -> S { std.rt.cell_load_at<S>(value_address<S>(place)) }
+
+@inline
+pub fn return_state<S>(place: u64, move state: S) { std.rt.cell_store_at<S>(value_address<S>(place), move state) }
+
+/// Drops the state of a closure that is not called any more.
+pub fn drop_state<S>(place: u64) { let _ = take_at<S>(place) }

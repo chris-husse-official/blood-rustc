@@ -13,11 +13,11 @@ pub fn provide_is_arena_sig(sig: blood.Sig) -> bool {
     }
 }
 
-/// Whether the body being checked is a scoped or parallel closure (`Scoped` or `Parallel`).
+/// Whether the body being checked is a scoped, parallel or detached closure (`Scoped`, `Parallel`, `Detached`).
 /// Such a body holds no provide authority of its own: like a plain `fn` closure it grants itself
 /// no capability and may call neither `main` nor a same-package `@export` root.
 pub fn body_no_authority(s: State) -> bool {
-    s.cur.to_u64() < s.bodies.len() && (s.bodies[s.cur.to_u64()].ambient is (BodyAmbient.Parallel | BodyAmbient.Scoped | BodyAmbient.Isolated))
+    s.cur.to_u64() < s.bodies.len() && (s.bodies[s.cur.to_u64()].ambient is (BodyAmbient.Parallel | BodyAmbient.Detached | BodyAmbient.Scoped | BodyAmbient.Isolated))
 }
 
 /// Whether the body being checked is nested inside the enclosing definition (any closure, lambda,

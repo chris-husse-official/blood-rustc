@@ -78,7 +78,7 @@ pub enum ServiceRefusal {
 
 /// Why a captured service cannot cross: the four closure shapes a call can land in.
 @derive(bind.Pack, Copy)
-pub enum CaptureKind { ParallelForwarding, ParallelUnshareable, PlainFn, ClosureParam }
+pub enum CaptureKind { ParallelForwarding, ParallelUnshareable, PlainFn, ClosureParam, Detached }
 
 /// An enclosing body that cannot write its own `needs { ... }` clause.
 @derive(Eq, bind.Pack, Copy)
@@ -972,6 +972,7 @@ priv fn capture_sentence(kind: CaptureKind, service: str) -> str {
             "crosses into a worker",
         ], " ")
         CaptureKind.PlainFn => "`$service` cannot be used inside a `fn` callback because `fn` values capture no environment or ambient services"
+        CaptureKind.Detached => "`$service` cannot be used inside a closure that a Rust library may keep: any thread may call it, so it reaches only `shareable` services"
         CaptureKind.ClosureParam => "`$service` cannot be captured by a non-inline closure parameter (`T -> U` carries no `needs` clause); perform the `$service` call outside the closure, or mark the higher-order helper `@inline`"
     }
 }
@@ -1231,6 +1232,8 @@ priv fn capture_hint(kind: CaptureKind, service: str) -> str {
     match kind {
         CaptureKind.ParallelForwarding | CaptureKind.ParallelUnshareable =>
             "call `$service` outside `par_map` and pass plain `Shareable` data in, or use `scope { fork { ... } }` only with `Shareable` services. A closure passed to a function with `needs { std.tasks.Tasks }` counts as parallel; only `@inline` on that function can change that"
+        CaptureKind.Detached =>
+            "mark the service `shareable` if any thread may use it, or call `$service` before and pass what it gives into the closure's state"
         CaptureKind.PlainFn | CaptureKind.ClosureParam =>
             "perform the `$service` call outside the closure, or pass a block closure to an `@inline` helper"
     }

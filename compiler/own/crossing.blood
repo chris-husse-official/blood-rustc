@@ -157,6 +157,7 @@ priv fn cx_needs_check(g: blood.cfg.Cfg, env: blood.Sigs, oracle: CalleeOracle) 
                 // A monomorphic callee taking `f: |u64| -> u64 from {}` has bounds too (`CallbackShareable`).
                 let si = oracle_sig_idx(oracle, i); if si != std.u32.MAX && oracle.summaries[si.to_u64()].slot_bounds.len() != 0 { return true }
             }
+            .Closure { dst, .. } => if cx_is_fn(g, dst) { return true }
             _ => ()
         }
     }
@@ -241,6 +242,12 @@ priv fn crossing_body(g: blood.cfg.Cfg, root: blood.cfg.Cfg, owner: blood.cfg.Cf
                         }
                     }
                 }
+            }
+            .Closure { dst, closure, .. } => if cx_is_fn(g, dst) {
+                let bad = try {
+                    cx_kept_fn(root, owner, self_row, env, oracle, closure, mut bounds)?
+                } catch { gap => fail gap.with_fallback_site(own_point_site(g, .BeforeOp { op })) }
+                if bad is .Some(v) { diags.push(cx_worker_diag(site, v)) }
             }
             _ => ()
         }

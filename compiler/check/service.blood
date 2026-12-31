@@ -648,7 +648,7 @@ priv fn service_is_foreign(env: Env, service: blood.SlotPath) -> bool {
 
 /// Whether service `service` may be reached from a body checked in `s`: inside a scoped closure
 /// every service except `std.mem.Arena` is forwardable (TLS arena watermarks cannot cross an
-/// opaque non-`@inline` HOF); inside a parallel closure only a service a worker may forward is
+/// opaque non-`@inline` HOF); inside a parallel or detached closure only a service a worker may forward is
 /// (`std.tasks.Tasks`, or a `shareable` service), and the crossing check then judges the layer
 /// wired at that call.
 priv fn service_forwardable(env: Env, s: State, service: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
@@ -657,7 +657,7 @@ priv fn service_forwardable(env: Env, s: State, service: blood.SlotPath, at: blo
         let is_arena = provide_is_arena_sig(nominal_sig_view(env, service, at)?)
         return !is_arena
     }
-    if !(ambient is BodyAmbient.Parallel) { return true }
+    if !(ambient is (BodyAmbient.Parallel | BodyAmbient.Detached)) { return true }
     service_is_shareable(env, service) && (service_is_foreign(env, service) || blood_service(env, service, at)?)
 }
 
@@ -668,6 +668,7 @@ pub fn closure_service_wiring_args(env: Env, s: State, service: blood.SlotPath) 
     let kind = match ambient {
         BodyAmbient.Parallel => if service_is_shareable(env, service) { blood.CaptureKind.ParallelForwarding } else { blood.CaptureKind.ParallelUnshareable }
         BodyAmbient.PlainFn => blood.CaptureKind.PlainFn
+        BodyAmbient.Detached => blood.CaptureKind.Detached
         _ => blood.CaptureKind.ClosureParam
     }
     [blood.DiagArg.Def { slot: service.clone() }, blood.DiagArg.Refusal { refusal: blood.ServiceRefusal.Capture { service: svc, kind } }]
