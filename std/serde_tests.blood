@@ -116,6 +116,91 @@ test "each form of variant comes back" {
     assert back(all) == all
 }
 
+@derive(std.Serde, std.Eq)
+@std.Json(transparent: true)
+priv struct Nest { inner: std.Vec<Nest> }
+
+test "a transparent struct can hold itself" {
+    let nest = Nest { inner: [Nest { inner: [] }, Nest { inner: [Nest { inner: [] }] }] }
+    assert back(nest) == nest
+}
+
+test "arrays, long tuples and the other collections come back" {
+    assert back<[u8; 0]>([]) == []
+    assert back<[str; 3]>(["a", "", "c"]) == ["a", "", "c"]
+    let long: [i32; 32] = [-7; 32]
+    assert back(long) == long
+    let (a, _, _, _, five, _, g) = back((1u8, 2u8, 3u8, 4u8, "five", 6u8, 7u8))
+    assert a == 1 && five == "five" && g == 7
+    let good: std.Result<u8, str> = .Ok(1)
+    let bad: std.Result<u8, str> = .Err("no")
+    assert back(good) == good && back(bad) == bad
+    let queue: std.VecDeque<u8> = std.VecDeque.new()
+    queue.push_back(2)
+    queue.push_back(3)
+    queue.push_front(1)
+    assert words_of(queue) == [3, 1, 2, 3]
+    let again = back(queue)
+    assert again.len() == 3 && again.get(0) is .Some(first) && first == 1
+    let map: std.OrderedMap<str, u8> = std.OrderedMap.new()
+    map.insert("z", 0)
+    map.insert("a", 1)
+    map.insert("m", 2)
+    assert back(map).keys() == ["z", "a", "m"] && back(map).values() == [0, 1, 2]
+}
+
+test "any value of JSON comes back" {
+    for text in ["null", "true", "-5", "18446744073709551615", "0.5", "\"é\"", "[1,[],{}]", "{\"b\":[null],\"a\":{\"b\":false}}"] {
+        let value = std.json.decode<std.json.Value>(text)?
+        assert std.json.encode(back(value)) == text
+    }
+    // A number has the digits that it had, as far as an `f64` holds them.
+    let big = std.json.decode<std.json.Value>("[1e400,123456789012345678901234567890,1.10]")?
+    assert std.json.encode(back(big)) == "[null,1.2345678901234568e+29,1.1]"
+}
+
+/// The words that describe `T`, without the texts.
+priv fn described<T: std.Serde>() -> std.Vec<u64> {
+    let shapes = std.serde.Shapes.new()
+    let root = std.Serde.shape<T>(mut shapes)
+    std.serde.Shapes.finish(move shapes, root).words.view_of().to_vec()
+}
+
+@derive(std.Serde, std.Eq)
+@std.Json(tag: "t", content: "c")
+priv enum Beside { None, One(u8), Two(u8, u8) }
+
+@derive(std.Serde, std.Eq)
+@std.Json(untagged: true)
+priv enum Either { Number(i64), Text(str), Both { a: u8, b: u8 } }
+
+test "enums with their content beside the tag, or without a tag" {
+    let all: std.Vec<Beside> = [.None, .One(1), .Two(1, 2)]
+    assert back(all) == all
+    let all: std.Vec<Either> = [.Number(-1), .Text("x"), .Both { a: 1, b: 2 }]
+    assert back(all) == all
+    // The root, the number of descriptions, and that of `u8`; then length, kind, name, flags, tag and content.
+    assert described<Beside>()[2..13].to_vec() == [described<Beside>()[2], 21, 0, 6, 0, 6, 1, 7, 1, 3, 8]
+    let either = described<Either>()
+    assert either[6] == 4 && either[8] == 0 && either[10] == 0 && either[11] == 3
+}
+
+@derive(std.Serde, std.Eq)
+priv struct Computed { list: std.Vec<u8> = [1, 2], line: Line = Line { name: "l", count: 1, price: 0.0 }, plain: u8 }
+
+@derive(std.Serde, std.Eq)
+priv enum Late { Here { list: std.Vec<u8> = [1, 2], plain: u8 }, Gone }
+
+test "a default that has to be computed" {
+    let none: Computed = read_words([0, 9], "")
+    assert none == Computed { plain: 9 }
+    let one: Computed = read_words([1, 1, 5, 9], "")
+    assert one == Computed { list: [5], plain: 9 }
+    let late: Late = read_words([0, 0, 9], "")
+    assert late == .Here { list: [1, 2], plain: 9 }
+    assert back(late) == late && back(one) == one
+}
+
 test "a type that holds itself is described once" {
     let shapes = std.serde.Shapes.new()
     let root = std.Serde.shape<Tree>(mut shapes)
