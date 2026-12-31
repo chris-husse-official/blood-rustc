@@ -174,6 +174,8 @@ priv struct Literal {
 fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
     let name = call.called[i].clone()
     let (in_room, in_place) = (c.result.room || c.error is .Some(e) && e.room, c.result.put != "" || c.error is .Some(e) && e.put != "")
+    // An object that a closure gives is moved to Rust, see [[Call.put_apart]].
+    let is_apart = in_room || is_given(krate, c.result.type) || c.error is .Some(e) && is_given(krate, e.type)
     let made = Literal {
         words: [], lines: [], types: [], passed: [], after: [], here: fresh(mut call.names, "here"), lends: false,
         answer: fresh(mut call.names, "answer"), room: fresh(mut call.names, "room"), parted: in_room && c.error is .Some(_)
@@ -195,7 +197,7 @@ fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut stream
             made.words.push(place.clone())
             let (state, run_, of) = (names.state.clone(), names.run.clone(), names.type.clone())
             let (stored, within) = if call.ends { ("std.rust.Ending<$of>", ".state") } else { (of.clone(), "") }
-            if !in_room { made.lines.push("let $run_ = std.rust.function_of<${names.function}>($place)") }
+            if !is_apart { made.lines.push("let $run_ = std.rust.function_of<${names.function}>($place)") }
             let given = match k.call {
                 .Once => {
                     made.lines.push("let $state = std.rust.${if call.ends { "taken_ending" } else { "taken_state" }}<$of>($place)")
@@ -246,8 +248,8 @@ fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut stream
     call.declared.push("a$i: ($of$context) -> $reply, a${i}_context: $context")
     let words = std.text.join([ "$w: u64, " for w in made.words], "")
     let literal = "{ (${words}_: $context) -> $reply =>\n"
-    if made.lends && !(kept is .Some(_) && in_room) { literal.push("        let ${made.here}: [u64; 1] = [0]\n") }
-    let lines: Vec<str> = if kept is .Some(names) && in_room { [Call.put_apart(mut call, krate, names, made, mut streaming)] } else { made.lines.clone() }
+    if made.lends && !(kept is .Some(_) && is_apart) { literal.push("        let ${made.here}: [u64; 1] = [0]\n") }
+    let lines: Vec<str> = if kept is .Some(names) && is_apart { [Call.put_apart(mut call, krate, names, made, mut streaming)] } else { made.lines.clone() }
     for line in lines { literal.push("        $line\n") }
     literal.push("    }, $context.null()")
     if kept is .Some(names) {
@@ -261,8 +263,8 @@ fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut stream
 /// calls it.
 ///
 /// What the closure gives holds nothing of the state that it was lent. The checker holds every closure to that where it is
-/// passed to a parameter of such a type, and believes it of a parameter only. For a value of a type parameter it matters:
-/// that is moved to Rust as it is.
+/// passed to a parameter of such a type, and believes it of a parameter only. It matters for what is moved to Rust as it
+/// is: a value of a type parameter, and an object of Rust's.
 priv fn Call.put_apart(mut call: Call, krate: Crate, names: KeptNames, made: Literal, mut streaming: Streaming) -> str {
     let name = "${krate.apart}${streaming.apart}"
     streaming.apart += 1

@@ -143,6 +143,16 @@ pub fn f<State: std.Portable + std.Storable>(move g_state: State, g: fn(move Sta
     assert shared.contains("run(std.rust.lent<State, str>(\"\", place), given0)")
 }
 
+/// What a closure gives is moved to Rust. That it holds nothing of the state is known of a parameter only.
+test "a_kept_closure_that_gives_an_object" {
+    for (result, gives) in [("\"type\": ${demo_named("Rope")}, \"put\": \"__blood_demo__0put2\"", "Rope"), ("\"type\": $STRING, \"put\": \"__blood_demo__0put1\"", "str")] {
+        let closure = closure_type([given(U64, "")], result, "null").replace("\"fn_mut\"", "\"fn\"").replace("\"params\"", "\"kept\": {\"send\": true, \"sync\": true}, \"params\"")
+        let source = render(closure_view(closure))?.source
+        assert source.contains("(run: fn(State, u64) -> $gives, ")
+        assert source.contains("std.rust.with_function<fn(State, u64) -> $gives, Reply>(place) { run => ")
+    }
+}
+
 /// A state with an object of Rust's cannot just be dropped. The other form of the function takes what ends it.
 test "a_state_that_has_an_end" {
     let once = kept("fn_once", "true", "false")?
