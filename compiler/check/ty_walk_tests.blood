@@ -557,21 +557,21 @@ test "shared closure walk enforces per-caller target, infer, depth, missing, and
 }
 
 /// What the compiler says about a value of `most` types that hold each other in a ring, each in a `Vec` of the last.
-priv fn ring_verdict(most: u64) -> str {
+priv fn ring_verdict(most: u64) -> str fails { blood.drive.CloseFault, NotFound, blood.Unsupported, blood.Rejected, blood.eval.Gap, blood.eval.Trap } {
     let types: Vec<str> = ["namespace rp\n"]
     for i in 0..most { types.push("pub struct R$i { next: std.Vec<R${(i + 1) % most}> }\n") }
     types.push("fn keep(move r: R0) -> u64 { std.Vec.len<R1>(r.next) }\npub fn entry() -> u64 { keep(R0 { next: std.Vec.new<R1>() }) }\n")
     let std_files: Vec<(str, str)> = [("core.blood", RP_STD), ("vec.blood", RP_VEC_STD), ("rt.blood", RP_RT)]
     try { "ok ${check_k2_run(std_files, std.text.join(types, ""), "rp.entry", 200000)?}" } catch {
         blood.drive.CloseFault.Check { fault } => blood.drive_core.render_why_human(fault.why)
-        _ => "another fault"
+        err => fail err
     }
 }
 
 /// They are followed up to a limit, and the refusal says which.
 test "a ring of too many types names the limit" {
-    let small = ring_verdict(60)
+    let small = ring_verdict(60)?
     std.r#test.assert_msg(small == "ok 0", small)
-    let large = ring_verdict(70)
+    let large = ring_verdict(70)?
     std.r#test.assert_msg(large.starts_with("unsupported budget") && large.contains(": the types here hold each other in a chain of more than 128,"), large)
 }
