@@ -98,13 +98,13 @@ test "what Rust lends can start an operation" {
     let r = render(demo_operations(OPAQUE, "$fetch, $part, $half"))?
     assert r.skipped.is_empty()
     for part in [
-        "pub fn Rope.start_fetch(this: Rope, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
+        "pub fn Rope.start_fetch(this: Rope, other: std.Option<RopeRef>) -> StartedRopeFetch needs { Rust } {\n"
         "    StartedRopeFetch { operation: reply.word, pin: std.Unshared {}, lender_0: lender_of(this, 0, 0), lender_1: lender_of(other_lender_0, 0, 0) }\n"
-        "    let other_lender_0: view str = if other is .Some(some) { lend_str(some.cell.view_of(), 0, 0) } else { \"\" }\n"
+        "    let other_lender_0: view str = if other is .Some(some) { some.lender_0 } else { \"\" }\n"
         "lender_0: lender_of(this.lender_0, 0, 0), lender_1: lender_of(other_lender_0, 0, 0) }\n"
         "\n@repr(C)\npriv struct Lender { priv words: [u64; 1] }\n"
-        "pub fn RopeRef.start_fetch(this: RopeRef, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
-        "pub fn RopeMut.start_fetch(this: RopeMut, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
+        "pub fn RopeRef.start_fetch(this: RopeRef, other: std.Option<RopeRef>) -> StartedRopeFetch needs { Rust } {\n"
+        "pub fn RopeMut.start_fetch(this: RopeMut, other: std.Option<RopeRef>) -> StartedRopeFetch needs { Rust } {\n"
         "Rust.op0start_Rope__fetch(lend_RopeRaw(this, this.slot[0], 12), other_given, other_cell)\n"
     ] { std.r#test.assert_msg(r.source.contains(part), "no `$part` in\n${r.source}") }
     let clash = "{\"name\": \"Lender\", \"kind\": \"inline\", \"size\": 8}"

@@ -348,8 +348,9 @@ pub struct RopeRef {
     assert r.source.contains("    if out[0] == 0 { .None } else { .Some(ref_Rope(this.lender_0, out[1])) }\n")
     assert r.source.contains("pub fn RopeRef.same<T1: AnyRope + ?std.Discard>(this: RopeRef, other: T1) -> u64 needs { Rust } {")
     assert r.source.contains("Rust.Rope__same(this.cell, AnyRope.shared(other))")
-    // What the result borrows from is known by its type.
-    assert r.source.contains("pub fn Rope.longest(this: Rope, other: Rope) -> RopeRef needs { Rust } {")
+    // It may borrow from any of them.
+    assert r.source.contains("pub fn Rope.longest<T1: AnyRope + ?std.Discard>(this: Rope, other: T1) -> RopeRef needs { Rust } {")
+    assert r.source.contains("    ref_Rope(lent_by_both(lend_str(this, 0, 0), lend_str(other, 0, 0)), out[0])\n")
     assert r.source.contains("pub fn Rope.clear(mut this: Rope)") && !r.source.contains("RopeRef.clear")
     // One wrapper for both.
     assert r.source.split("priv fn Rope__part(").len() == 2
@@ -377,7 +378,7 @@ test "what_rust_lends_is_as_large_as_it_is" {
             "    fn shared(x: Self) -> [u8] { lend_RopeRaw(x, x.slot[0], $size) }\n"
             "    fn shared(x: Self) -> [u8] { bytes_RopeRaw(x.cell.view_of()) }\n"
             "Rust.Rope__part(bytes_RopeRaw(this.cell.view_of()))\n"
-            "    let rope_cell: [u8] = if rope is .Some(some) { bytes_RopeRaw(some.cell.view_of()) } else { [] }\n"
+            "    let rope_cell: [u8] = if rope is .Some(some) { some.cell } else { [] }\n"
             "priv fn Rope__part(@ptr a0: [u8]) -> Reply"
         ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
     }
@@ -453,13 +454,48 @@ pub fn text(x: std.Option<view str>) -> u64 needs { Rust } {
 """)
     assert r.source.contains("priv fn text(a0_some: bool, @ptr a0: [u8], a0_len: u64) -> Reply")
     assert r.source.contains("pub fn list(x: std.Option<[u64]>) -> u64 needs { Rust } {")
-    assert r.source.contains("pub fn shared(x: std.Option<view Rope>) -> u64 needs { Rust } {")
+    assert r.source.contains("""
+pub fn shared(x: std.Option<RopeRef>) -> u64 needs { Rust } {
+    let x_given = x is .Some(_)
+    let x_cell: [u8] = if x is .Some(some) { some.cell } else { [] }
+    let reply = Rust.shared(x_given, x_cell)
+""")
+    // An object that Blood owns goes there as what Rust would lend of it.
+    assert r.source.contains("""
+
+/// A `&` of it, for a function that takes one inside an `Option`.
+pub fn Rope.as_ref(this: Rope) -> RopeRef {
+    RopeRef { cell: bytes_RopeRaw(this.cell.view_of()), pin: std.Pinned {}, lender_0: lend_str(this, 0, 0) }
+}
+
+""")
     assert r.source.contains("pub fn cut(x: std.Option<Cut>) -> u64 needs { Rust } {")
     assert r.source.contains("pub fn owned(move x: std.Option<Rope>) -> u64 needs { Rust } {")
     assert r.source.contains("pub fn number(x: std.Option<u64>) -> u64 needs { Rust } {\n    let x_words")
     assert r.source.contains("pub fn same(x: std.Option<view str>) -> view str needs { Rust } {")
     assert r.source.contains("    let x_lender_0: view str = if x is .Some(some) { lend_str(some, 0, 0) } else { \"\" }\n")
     assert r.source.contains("    lend_str(x_lender_0, out[0], out[1])\n")
+}
+
+/// What such a parameter lends comes from what the reference borrows, and lives on without it.
+test "renders_optional_references" {
+    let same = demo_fn("", "same", demo_param("x", "{\"kind\": \"option\", \"of\": ${demo_ref("Walk", false)}}"), demo_lent(TEXT, ["0 0.1"]))
+    let r = render(demo_view(WALK, same))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("""
+pub fn same(x: std.Option<WalkRef>) -> view str needs { Rust } {
+    let out: [u64; 2] = [0; 2]
+    let x_given = x is .Some(_)
+    let x_cell: [u8] = if x is .Some(some) { some.cell } else { [] }
+    let x_lender_0: view str = if x is .Some(some) { some.lender_0 } else { \"\" }
+    let x_lender_0_: view str = if x is .Some(some) { some.lender_1 } else { \"\" }
+    let x_lender_1: view str = if x is .Some(some) { some.lender_2 } else { \"\" }
+""")
+    assert r.source.contains("lender_0: lend_str(this, 0, 0), lender_1: this.lender_0, lender_2: this.lender_1 }\n")
+    // The name is taken where it is needed, and only there.
+    let own = demo_fn("Walk", "as_ref", demo_param("self", demo_ref("Walk", false)), demo_returns(U64))
+    assert why_skipped(render(demo_view(WALK, "$same, $own"))?, "Walk::as_ref").contains("a `WalkRef`")
+    assert render(demo_view(WALK, own))?.skipped.is_empty()
 }
 
 test "renders_ordering" {
