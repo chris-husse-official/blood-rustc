@@ -777,7 +777,7 @@ priv struct AccessCause {
     /// Slice-holder tag on `LiveView` (`.Cloneable` advises `.to_vec()`; `.Uncloneable` omits copy
     /// advice).
     priv slice_kind: Option<SliceViewKind> = .None
-    /// Set if the access that `LiveView` refuses only reads.
+    /// Set if the access that `LiveView` refuses changes nothing itself.
     priv reads: bool = false
     borrow_expr: Option<u32> = Option<u32>.None
     move_expr: Option<u32> = Option<u32>.None
@@ -1007,8 +1007,9 @@ priv fn aliased_call_verb(args: Vec<blood.DiagArg>) -> str {
     match args[args.len() - 1] { blood.DiagArg.Word { text } => text.clone(), _ => "uses" }
 }
 
-/// The same for a read of `loc`, which only a borrow that may change it keeps from being read.
-priv fn live_view_read_clause(c: AccessCause, loc: u64, pres: Option<blood.Presentation>) -> str {
+/// The same for a use of `loc` that a view which borrows it alone refuses, though the use itself may only read it. A
+/// value without a name has no `loc`.
+priv fn live_view_alone_clause(c: AccessCause, loc: Option<u64>, pres: Option<blood.Presentation>) -> str {
     let (what, view) = if c.view is .Some(vw) && c.lender is .None {
         let v = cause_local_word(c, vw, pres)
         ("view $v borrows it to change it${at_expr_note("borrowed", c.borrow_expr)}", "using $v")
@@ -1022,14 +1023,15 @@ priv fn live_view_read_clause(c: AccessCause, loc: u64, pres: Option<blood.Prese
         .Some(.Uncloneable) => ""
     }
     let first = if copy == "" || view != "the view" { " first" } else { "" }
-    "cannot read ${cause_local_word(c, loc, pres)} while $what — finish $view$first$copy"
+    let used = if loc is .Some(l) { cause_local_word(c, l, pres) } else { "a value that has no name, such as the iterator of a `for`," }
+    "cannot use $used while $what — finish $view$first$copy"
 }
 
 /// Causal clause for `live_view`, switching `.clone()` advice to `.to_vec()` for cloneable slice
 /// holders and dropping copy advice for non-cloneable or linear slice holders.
 priv fn live_view_clause(c: AccessCause, pres: Option<blood.Presentation>) -> Option<str> {
+    if c.reads { return .Some(live_view_alone_clause(c, c.local, pres)) }
     let .Some(loc) = c.local else { return .None }
-    if c.reads { return .Some(live_view_read_clause(c, loc, pres)) }
     if c.lender is .Some(len) {
         let h = cause_local_word(c, loc, pres)
         let l = cause_local_word(c, len, pres)
