@@ -3,7 +3,7 @@ namespace blood.rustimport
 
 /// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
 priv fn demo_view(types: str, functions: str) -> str {
-    "{\"schema_version\": 4, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+    "{\"schema_version\": 5, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
 }
 
 /// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
@@ -768,7 +768,7 @@ test "refuses_opaque_errors" {
 test "rejects_bad_schema" {
     let view = demo_view("", "")
     assert refusal(view) == "rendered"
-    assert refusal(view.replace("\"schema_version\": 4", "\"schema_version\": 7")) == "bad view: schema_version 7, and this Blood reads 4"
+    assert refusal(view.replace("\"schema_version\": 5", "\"schema_version\": 7")) == "bad view: schema_version 7, and this Blood reads 5"
     assert refusal("{").starts_with("bad view: ")
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
