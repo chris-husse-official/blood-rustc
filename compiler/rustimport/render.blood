@@ -4,17 +4,22 @@
 /// What makes the source safe to use:
 ///
 /// - An object that is not `Copy` is a `linear` struct around a private `Box`. Blood owns that storage and
-///   lends it to Rust; no code outside the namespace can change, copy or forget it.
+///   lends it to Rust; no code outside the namespace can change, copy or forget it. Its content is undefined until
+///   Rust has put an object there, and nothing but Rust ever looks at it.
 /// - `&mut` lends the storage as `mut`, so the checker sees a write: a live view of the object, or a second
 ///   use of it in the same call, is refused. `&` lends it read-only.
-/// - Such an object, and a `Copy` one, stays on its thread: the view does not say whether it is `Send`.
-/// - A text or a list that Rust gives away is taken once, right after the status is known. Blood hands back the
-///   three words it got and never looks at the pointer among them. If a check traps in between, what is not
-///   taken yet leaks; nothing is freed twice.
+/// - The service is `shareable`: in Rust, every thread may call every safe function, and the types of the arguments
+///   say which values may get there. So each opaque type holds a mark ([[pin_type]]) for what rustc says of it. A
+///   `Send` object can move to another thread, one that is `Sync` too can be read from several, and any other stays
+///   on its thread, as does what borrows from it.
+/// - The buffer of a text or a list that Rust gives away becomes Blood's, once, right after the status is known:
+///   `std.rust` does that, which no other source may name. If a check traps in between, what is not taken yet
+///   leaks; nothing is freed twice.
 /// - A text or a slice that Rust lends stays where it is: Blood gets a view of it, made by the one operation that
 ///   can (`@intrinsic("rust_lend")`, which no other source may name) and tied to the argument it was borrowed
 ///   from. The checker then refuses to release, move or change that argument while the view lives. Rust promises
 ///   that a text is UTF-8, so nothing looks at the bytes, and an empty one gets an address that Blood can use.
+/// - An `async` function that was started goes on after the call: see [[put_operation]].
 /// - Status 2, a panic in Rust, always traps, and nothing is read from its result.
 /// - The wrappers are `priv`: no other code can call one with storage of its own making.
 ///
@@ -25,6 +30,9 @@ namespace blood.rustimport
 /// The service in the rendered namespace: `needs { geom.Rust }`. Named alike for every crate, so that it
 /// doesn't change with the types a crate exposes.
 priv const SERVICE: str = "Rust"
+
+/// A plain argument of more words than this is passed as a pointer to them. The driver knows the same number.
+priv const REGISTER_WORDS: u64 = 4
 
 pub struct Rendered {
     pub source: str
@@ -49,21 +57,15 @@ priv struct Crate {
     priv heads: Set<str>
     /// The function that lends the bytes of a `str`.
     priv text_bytes: str
-    priv takes: Vec<TakeName>
-    /// The function that takes a `String`.
-    priv take_text: str
+    /// The struct that every wrapper returns.
+    priv reply: str
+    priv operations: Option<Operations>
     /// The functions that lend from Rust, and the Blood type of what each lends.
     priv lends: Vec<LendName>
 }
 
 /// A function that makes a view of the Blood type `type`, and the name for it in the source.
 priv struct LendName { priv type: str, priv name: str }
-
-/// A take function of the crate, and the name for it in the source: of the function and of the wrapper.
-priv struct TakeName { priv take: Take, priv name: str }
-
-/// What the source takes from Rust: lists, by their elements, and whether any of them is a text.
-priv struct Taken { priv elements: Set<str> = Set.new(), priv text: bool = false }
 
 /// A type of the crate, and what the source calls the things that belong to it.
 priv struct Known {
@@ -92,24 +94,28 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     }
     let takes_text = false
     let lent: Set<str> = Set.new()
-    let taken = Taken {}
-    for known in krate.types { if known.left_out is .None { put_taken(krate, .Named(known.def.name.clone()), mut taken) } }
     for f in view.functions {
         try {
             put_function(krate, f, mut source, mut ops)?
             takes_text = takes_text || f.params.any({ p => p.type is .Text })
-            put_taken(krate, f.result, mut taken)
             if lent_in(f.result) is .Some(type) { let _ = lent.insert(result_text(type)) }
         } catch {
             LeftOut { why } => skipped.push(Skipped { item: rust_name(f), why })
             _ => ?
         }
+        if f.start is .Some(start) {
+            try { put_operation(krate, f, start, mut source, mut ops)? } catch {
+                LeftOut { why } => skipped.push(Skipped { item: rust_name(starting(f)), why })
+                _ => ?
+            }
+        }
     }
     if takes_text { source.push(text_bytes_source(krate.text_bytes)) }
-    put_takes(krate, taken, mut source, mut ops)?
     for l in krate.lends { if lent.contains(l.type) { source.push(lend_source(l)) } }
     if !ops.is_empty() {
-        source.push("\n/// The library. Rust's panics trap, and calls from parallel workers are refused.\npub extern service $SERVICE {\n")
+        source.push(reply_source(krate.reply))
+        source.push("\n/// The library. Rust's panics trap. Any thread may call it; its types say what may be passed there.\npub shareable extern service $SERVICE {\n")
+        if view.functions.any({ f => f.start is .Some(_) }) && krate.operations is .Some(o) { put_operation_ops(krate, o, mut ops)? }
         for op in ops { source.push("    $op\n") }
         source.push("}\n")
     }
@@ -121,6 +127,11 @@ priv fn text_bytes_source(name: str) -> str {
     "\n/// The bytes of `text` itself, for Rust to read during one call.\npriv fn $name(text: str) -> [u8] from { text } { text }\n"
 }
 
+/// `status` is 0 for a result, 1 for the error, 2 for a panic. A result of more words has the others in `out`.
+priv fn reply_source(name: str) -> str {
+    "\n/// How a call ended, and the first word of what it gives.\n@repr(C) @derive(std.Copy)\npriv struct $name { priv status: u64, priv word: u64 }\n"
+}
+
 /// The one place where an address from Rust becomes a view.
 priv fn lend_source(l: LendName) -> str {
     """
@@ -129,62 +140,6 @@ priv fn lend_source(l: LendName) -> str {
 priv fn ${l.name}<O: ?std.Discard>(owner: O, address: u64, length: u64) -> ${l.type} from { owner } = @intrinsic("rust_lend")
 
 """
-}
-
-/// Adds what a value of this type takes when it is decoded.
-priv fn put_taken(krate: Crate, type: TypeUse, mut taken: Taken) {
-    match type {
-        .OwnedText => {
-            taken.text = true
-            let _ = taken.elements.insert("u8")
-        }
-        .OwnedList { element } => {
-            let _ = taken.elements.insert(element.clone())
-        }
-        .Option(some) => put_taken(krate, some.view(), mut taken)
-        .Named(name) => if krate.index.lookup(name) is .Some(i) {
-            for f in plain_fields(krate.types[i].def) { put_taken(krate, f.type, mut taken) }
-        }
-        _ => ()
-    }
-}
-
-/// The functions that take what is in `taken`: one for the lists of each element, and one for a text.
-priv fn put_takes(krate: Crate, taken: Taken, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
-    for t in krate.takes {
-        if !taken.elements.contains(t.take.element) { continue }
-        let scalar = blood_scalar(t.take.element)
-        let zero = match scalar { "bool" => "false", "f32" | "f64" => "0.0", _ => "0" }
-        source.push("""
-
-/// The list that Rust left in three words of `words`, from `at` on. Rust frees its buffer, so this is called
-/// once for each result.
-priv fn ${t.name}(words: [u64], at: u64) -> std.Vec<$scalar> needs { $SERVICE } {
-    let parts: [u64; 3] = [words[at], words[at + 1], words[at + 2]]
-    let list: std.Vec<$scalar> = std.Vec.filled(parts[1], $zero)
-    let status = $SERVICE.${t.name}(parts, mut list)
-    assert status == 0
-    list
-}
-
-""")
-        ops.push("priv fn ${t.name}(@ptr parts: [u64], @ptr mut list: [$scalar]) -> u8 = \"${t.take.symbol}\"")
-    }
-    if !taken.text { return }
-    source.push("""
-
-/// The text that Rust left in three words of `words`, from `at` on. It keeps the buffer of the list.
-priv fn ${krate.take_text}(words: [u64], at: u64) -> str needs { $SERVICE } {
-    let assert .Ok(text) = try ${take_name(krate, "u8")?}(words, at).into_str()
-    text
-}
-
-""")
-}
-
-priv fn take_name(krate: Crate, element: str) -> str fails { RustImportFault } {
-    for t in krate.takes { if t.take.element == element { return t.name.clone() } }
-    fail bad_view("it has no take function for `$element`")
 }
 
 // ---- what the crate has
@@ -205,6 +160,11 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         if index.contains(t) { fail bad_view("two types are called `$t`") }
         index.insert(t.clone(), i)
         heads.insert(t.clone())
+    }
+    for f in view.functions {
+        let .Some(start) = f.start else { continue }
+        if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
+        heads.insert(start.type.clone())
     }
     // A generated name also keeps clear of the free functions.
     let taken = heads.clone()
@@ -231,17 +191,8 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         heads.insert(known.encode.clone())
     }
     heads.insert(text_bytes.clone())
-    let take_text = fresh(mut taken, "take_text")
-    heads.insert(take_text.clone())
-    let takes: Vec<TakeName> = []
-    for take in view.takes {
-        // The rest of the symbol starts with a digit, which no name of the crate does.
-        let rest = symbol_rest(name, take.symbol)
-        if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `${take.symbol}` is not one of `$name`") }
-        let own = fresh(mut taken, "take_${take.element}")
-        heads.insert(own.clone())
-        takes.push(TakeName { take: take.clone(), name: own })
-    }
+    let reply = fresh(mut taken, "Reply")
+    heads.insert(reply.clone())
     let lends: Vec<LendName> = []
     for f in view.functions {
         let .Some(type) = lent_in(f.result) else { continue }
@@ -251,7 +202,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         heads.insert(own.clone())
         lends.push(LendName { type: text, name: own })
     }
-    Crate { name, types, index, heads, text_bytes, takes, take_text, lends }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lends }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -465,26 +416,26 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
             source.push("}\n")
             put_enum_words(krate, known, variants, mut source)?
         }
-        .Object { size, drop } => {
+        .Object { size, drop, .. } => {
             put_storage(krate, known, size, "@repr(C)", mut source)
-            source.push("$doc, in storage that Blood owns. `release` drops it.\npub linear struct $name {\n    priv cell: std.Box<${known.raw}>\n    priv pin: std.Pinned\n${lender_field(known)}}\n")
+            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_field(known)}}\n")
             let rest = if known.lender is .Some(_) { ", lender: _" } else { "" }
             let op = op_name(krate, drop)?
             source.push("""
 
 /// Drops the Rust value and frees its storage.
 pub fn $name.release(move this: $name) needs { $SERVICE } {
-    let $name { cell, pin: _$rest } = move this
-    let status = ${blood.print.escape_path("$SERVICE.$op")}(mut cell.view_of_mut())
-    assert status == 0
+    let $name { cell, pin: ${if is_shared(known) { "pin" } else { "_" }}$rest } = move this
+${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(mut cell.view_of_mut())
+    assert reply.status == 0
 }
 
 """)
-            ops.push("priv fn ${blood.print.escape_ident(op)}(@ptr mut object: [${known.raw}]) -> u8 = \"$drop\"")
+            ops.push("priv fn ${blood.print.escape_ident(op)}(@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
         }
-        .Inline { size } => {
+        .Inline { size, .. } => {
             put_storage(krate, known, size, "@repr(C) @derive(std.Copy)", mut source)
-            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n    priv pin: std.Pinned\n${lender_field(known)}}\n")
+            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_field(known)}}\n")
         }
     }
 }
@@ -496,11 +447,25 @@ priv fn put_storage(krate: Crate, known: Known, size: u64, attrs: str, mut sourc
 
 priv fn storage_words(size: u64) -> u64 { std.num.max(1, size / 8 + (if size % 8 == 0 { 0 } else { 1 })) }
 
-/// An empty storage value.
-priv fn storage(krate: Crate, known: Known) -> str {
-    let size = match known.def.kind { .Object { size, .. } | .Inline { size } => size, _ => 0 }
-    "${known.raw} { words: [0; ${storage_words(size)}] }"
+/// Whether several threads may use a value at once: rustc says that the type is `Send` and `Sync`.
+priv fn is_shared(known: Known) -> bool {
+    known.def.kind is .Object { threads, .. } | .Inline { threads, .. } && threads.send && threads.sync
 }
+
+/// The mark in an object that tells Blood's checker what threads may do with it.
+///
+/// - `Send` and `Sync`: `std.Linear`, in a struct that is not declared `linear`, because Blood never lets two
+///   threads see one that is.
+/// - `Send`: `std.Unshared`. Being `linear` doesn't do, because the callback of a `par_map` may read such a struct.
+/// - Any other: `std.Pinned`, also one that is `Sync` alone.
+priv fn pin_type(known: Known) -> str {
+    match known.def.kind {
+        .Object { threads, .. } if threads.send => if threads.sync { "std.Linear" } else { "std.Unshared" }
+        _ => "std.Pinned"
+    }
+}
+
+priv fn pin_value(known: Known) -> str { if is_shared(known) { "std.Linear.new()" } else { "${pin_type(known)} {}" } }
 
 priv fn lender_field(known: Known) -> str {
     match known.lender {
@@ -544,7 +509,7 @@ priv fn type_text(type: TypeUse) -> str {
         .Slice { element, .. } => "[${type_text(element.view())}]"
         .Ref { to, .. } => type_text(to.view())
         .OwnedText => "str"
-        .OwnedList { element } => "std.Vec<${blood_scalar(element)}>"
+        .OwnedList { element } => "std.Vec<$element>"
         .Option(some) => "std.Option<${type_text(some.view())}>"
         .Named(name) => blood.print.escape_ident(name)
     }
@@ -610,8 +575,7 @@ priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut s
 priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: Vec<str>, mut source: str) {
     let name = blood.print.escape_ident(known.def.name)
     let owns = owns_list(krate, .Named(known.def.name.clone()))
-    let needs = if owns { " needs { $SERVICE }" } else { "" }
-    source.push("\npriv fn ${known.decode}(words: [u64], at: u64) -> $name$needs {\n")
+    source.push("\npriv fn ${known.decode}(words: [u64], at: u64) -> $name {\n")
     for line in made { source.push("    $line\n") }
     source.push("}\n")
     if owns { return }
@@ -632,7 +596,7 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     }
 }
 
-/// An expression for the value whose words start at `offset`, which takes each list among them once. The words
+/// An expression for the value whose words start at `offset`, which takes over each buffer among them once. The words
 /// don't say all of a borrow or an opaque value: `rest` is the argument that a text or a slice is borrowed from,
 /// or the value itself, out of its slot.
 priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64, rest: str) -> str fails { RustImportFault } {
@@ -645,8 +609,10 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             "f32" => "std.f32.from_bits($word.to_u32())"
             _ => "$word.to_$name()"
         }
-        .OwnedText => "${krate.take_text}($words, ${word_at(base, offset)})"
-        .OwnedList { element } => "${take_name(krate, element)?}($words, ${word_at(base, offset)})"
+        .OwnedText | .OwnedList { .. } => {
+            let from = if type is .OwnedList { element } { "vec<$element>" } else { "text" }
+            "std.rust.$from($word, $words[${word_at(base, offset + 1)}], $words[${word_at(base, offset + 2)}])"
+        }
         .Option(some) => "if $word == 0 { .None } else { .Some(${decoded(krate, some.view(), words, base, offset + 1, rest)?}) }"
         .Named(name) => match krate.index.lookup(name) {
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
@@ -661,20 +627,40 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
     }
 }
 
+/// An expression for the word of a scalar.
+priv fn scalar_word(name: str, value: str) -> str {
+    match name {
+        "u64" => value.clone()
+        "bool" => "if $value { 1 } else { 0 }"
+        "f64" => "$value.to_bits()"
+        "f32" => "$value.to_bits().to_u64()"
+        _ => "$value.to_u64()"
+    }
+}
+
+/// Expressions for the words of `value`, one each, if it is only scalars and structs of them.
+priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> {
+    match type {
+        .Scalar(name) => .Some([scalar_word(name, value)])
+        .Named(name) => {
+            let .Some(i) = krate.index.lookup(name) else { return .None }
+            let .Struct { fields } = krate.types[i].def.kind else { return .None }
+            let words: Vec<str> = []
+            for f in fields {
+                let .Some(part) = flat_words(krate, f.type, "$value.${field_name(f)}") else { return .None }
+                words.append_move(move part)
+            }
+            .Some(move words)
+        }
+        _ => .None
+    }
+}
+
 /// Statements that put the plain `value` into `words` from `offset` on.
 priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
     let at = word_at(base, offset)
     match type {
-        .Scalar(name) => {
-            let word = match name {
-                "u64" => value.clone()
-                "bool" => "if $value { 1 } else { 0 }"
-                "f64" => "$value.to_bits()"
-                "f32" => "$value.to_bits().to_u64()"
-                _ => "$value.to_u64()"
-            }
-            ["$words[$at] = $word"]
-        }
+        .Scalar(name) => ["$words[$at] = ${scalar_word(name, value)}"]
         .Option(some) => {
             let lines: Vec<str> = ["if $value is .Some(some) {", "    $words[$at] = 1"]
             for line in encoded(krate, some.view(), "some", words, base, offset + 1) { lines.push("    $line") }
@@ -704,7 +690,9 @@ priv fn symbol_rest(krate: str, symbol: str) -> str {
 
 /// The wrapper's name in the service: its symbol without what all symbols of the crate start with.
 priv fn op_name(krate: Crate, symbol: str) -> str fails { RustImportFault } {
-    let op = symbol_rest(krate.name, symbol)
+    let rest = symbol_rest(krate.name, symbol)
+    // Of the functions that Rust's crate doesn't have itself.
+    let op = if rest.starts_with("0") { "op$rest" } else { rest }
     if !blood.codec.nominal_ident_ok(op) { fail bad_view("the symbol `$symbol` is not one of `${krate.name}`") }
     op
 }
@@ -726,22 +714,57 @@ priv struct Call {
     priv passes_on: Option<u64>
 }
 
+pub fn Call.new(krate: Crate) -> Call {
+    Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passes_on: .None }
+}
+
 priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     need_function_name(krate, f)?
-    let op = op_name(krate, f.symbol)?
-    let call = Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passes_on: .None }
+    let call = Call.new(krate)
     // Rust's names go first: the other names in the body make way for them.
     call.name_params(f)
+    let given = call.add_result(krate, f)?
+    for i in 0..f.params.len() { call.add_param(krate, f.params[i], i)? }
+    source.push("\n/// `${krate.name}::${rust_name(f)}`\npub fn ${function_path(f)}(${std.text.join(call.params, ", ")})${given.returns} needs { $SERVICE }${given.fails_with} {\n")
+    call.put_body(krate, f, given, f.symbol, mut source, mut ops)?
+}
+
+priv fn function_path(f: Function) -> str {
+    match f.owner {
+        .Some(owner) => blood.print.escape_path("$owner.${f.name}")
+        .None => blood.print.escape_ident(f.name)
+    }
+}
+
+/// What a call gives, and what its body calls the places for it.
+priv struct Given {
+    /// The words of the result or the error, whichever has more.
+    priv words: u64
+    priv out: str
+    priv reply: str
+    priv opaque: bool
+    /// The value that is no words, or the owner of what the result borrows: see [[decoded]].
+    priv rest: str
+    priv failure: Option<Known>
+    /// The parts of the signature.
+    priv returns: str
+    priv fails_with: str
+}
+
+/// Makes room for the result and passes it to the wrapper. The parameters of `f` have their names already.
+pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails { RustImportFault, LeftOut } {
     let out = fresh(mut call.names, "out")
-    let status = fresh(mut call.names, "status")
+    let reply = fresh(mut call.names, "reply")
     let slot = fresh(mut call.names, "slot")
 
     let result = need_result(krate, f.result)?
     let failure = need_failure(krate, f)?
-    let words = std.num.max(1, std.num.max(words_of(krate, f.result), match failure { .Some(e) => e.words, .None => 0 }))
-    call.before.push("let $out: [u64; $words] = [0; $words]")
-    call.declared.push("@ptr mut out: [u64]")
-    call.passed.push("mut $out")
+    let words = std.num.max(words_of(krate, f.result), match failure { .Some(e) => e.words, .None => 0 })
+    if words > 1 {
+        call.before.push("let $out: [u64; $words] = [0; $words]")
+        call.declared.push("@ptr mut out: [u64]")
+        call.passed.push("mut $out")
+    }
     let (rest, from): (str, str) = ("", "")
     if result is .Some(known) {
         let lender = need_lender(krate, f, known, call.called)?
@@ -749,16 +772,17 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
         let name = blood.print.escape_ident(known.def.name)
         let borrow = if lender.value == "" { "" } else { ", lender: ${lender.value}" }
         if lender.param != "" { from = " from { ${lender.param} }" }
-        if known.def.kind is .Object { .. } {
-            call.before.push("let $slot = std.Box.new(${storage(krate, known)})")
-            call.declared.push("@ptr mut slot: [${known.raw}]")
-            call.passed.push("mut $slot.view_of_mut()")
-            rest = "$name { cell: move $slot, pin: std.Pinned {}$borrow }"
-        } else {
-            call.before.push("let $slot = ${storage(krate, known)}")
+        if known.def.kind is .Inline { size, .. } {
+            call.before.push("let $slot = ${known.raw} { words: [0; ${storage_words(size)}] }")
             call.declared.push("mut slot: ${known.raw}")
             call.passed.push("mut $slot")
-            rest = "$name { raw: $slot, pin: std.Pinned {}$borrow }"
+            let pin = if is_shared(known) { "" } else { ", pin: std.Pinned {}" }
+            rest = "$name { raw: $slot$pin$borrow }"
+        } else {
+            call.before.push("let $slot = std.rust.slot<${known.raw}>()")
+            call.declared.push("@ptr mut slot: [${known.raw}]")
+            call.passed.push("mut $slot.view_of_mut()")
+            rest = "$name { cell: move $slot, pin: ${pin_value(known)}$borrow }"
         }
     }
     if lent_in(f.result) is .Some(_) {
@@ -767,23 +791,42 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
         rest = lender.value.clone()
         from = " from { ${lender.param} }"
     }
-    for i in 0..f.params.len() { call.add_param(krate, f.params[i], i)? }
-
-    let name = match f.owner {
-        .Some(owner) => blood.print.escape_path("$owner.${f.name}")
-        .None => blood.print.escape_ident(f.name)
-    }
     let returns = if f.result is .Unit { "" } else { " -> ${result_text(f.result)}$from" }
     let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
-    source.push("\n/// `${krate.name}::${rust_name(f)}`\npub fn $name(${std.text.join(call.params, ", ")})$returns needs { $SERVICE }$fails_with {\n")
+    Given { words, out, reply, opaque: result is .Some(_), rest, failure, returns, fails_with }
+}
+
+/// The body that calls the wrapper `symbol`, which gives what `f` does, and the wrapper itself.
+pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, symbol: str, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
+    let op = op_name(krate, symbol)?
     for line in call.before { source.push("    $line\n") }
-    source.push("    let $status = ${blood.print.escape_path("$SERVICE.$op")}(${std.text.join(call.passed, ", ")})\n")
-    if failure is .Some(e) {
-        source.push("    assert $status < 2\n    if $status == 1 { fail ${e.decode}($out, 0) }\n")
-    } else { source.push("    assert $status == 0\n") }
-    if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, rest)?}\n") }
+    let (reply, out) = (given.reply.clone(), given.out.clone())
+    put_waiting_call(op, call.passed, reply, f.is_async, mut call.names, mut source)
+    source.push(if given.failure is .Some(_) { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
+    // Neither `()` nor an object alone has words to look at.
+    let is_read = given.words > 0 || given.failure is .Some(_) || (!given.opaque && !(f.result is .Unit))
+    if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
+    else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
+    if given.failure is .Some(e) { source.push("    if $reply.status == 1 { fail ${e.decode}($out, 0) }\n") }
+    if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, given.rest)?}\n") }
     source.push("}\n")
-    ops.push("priv fn ${blood.print.escape_ident(op)}(${std.text.join(call.declared, ", ")}) -> u8 = \"${f.symbol}\"")
+    ops.push(wrapper_op(krate, op, call.declared, symbol))
+}
+
+/// Calls the wrapper `op`. If it waits, another thread runs Blood's other tasks meanwhile.
+priv fn put_waiting_call(op: str, passed: Vec<str>, reply: str, waits: bool, mut names: Set<str>, mut source: str) {
+    let line = "    let $reply = ${blood.print.escape_path("$SERVICE.$op")}(${std.text.join(passed, ", ")})\n"
+    if !waits {
+        source.push(line)
+        return
+    }
+    let token = fresh(mut names, "token")
+    // Rust ends a panic before it returns, so nothing gets past the last line.
+    source.push("    let $token = std.rust.wait_begins()\n$line    std.rust.wait_ends($token)\n")
+}
+
+priv fn wrapper_op(krate: Crate, op: str, declared: Vec<str>, symbol: str) -> str {
+    "priv fn ${blood.print.escape_ident(op)}(${std.text.join(declared, ", ")}) -> ${krate.reply} = \"$symbol\""
 }
 
 /// Whether the function can keep its name.
@@ -893,7 +936,7 @@ priv fn need_lending_param(krate: Crate, f: Function, called: Vec<str>) -> Lende
 }
 
 /// Names the parameters as in Rust, unless Blood can't. `self` is `this`, which makes way for the others.
-fn Call.name_params(mut call: Call, f: Function) {
+pub fn Call.name_params(mut call: Call, f: Function) {
     let rest: Vec<str> = []
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
     let first: u64 = if has_self { 1 } else { 0 }
@@ -908,7 +951,7 @@ fn Call.name_params(mut call: Call, f: Function) {
 }
 
 /// Adds the `i`-th parameter to the function and to the call.
-fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustImportFault, LeftOut } {
+pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustImportFault, LeftOut } {
     let name = call.called[i].clone()
     let type = type_text(p.type)
     match p.type {
@@ -938,7 +981,9 @@ fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustIm
                     let cell = fresh(mut call.names, "${plain_name(name)}_cell")
                     let rest = if known.lender is .Some(_) { ", lender: _" } else { "" }
                     call.params.push("move $name: $type")
-                    call.before.push("let $type { cell: $cell, pin: _$rest } = move $name")
+                    let pin = if is_shared(known) { fresh(mut call.names, "${plain_name(name)}_pin") } else { "_" }
+                    call.before.push("let $type { cell: $cell, pin: $pin$rest } = move $name")
+                    if pin != "_" { call.before.push("std.Linear.consume(move $pin)") }
                     call.declared.push("@ptr mut a$i: [${known.raw}]")
                     call.passed.push("mut $cell.view_of_mut()")
                 }
@@ -968,7 +1013,8 @@ fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustIm
     }
 }
 
-/// The plain value of `p`, or the one `p` refers to, goes into words of its own.
+/// The plain value of `p`, or the one `p` refers to, goes over as its words: each a parameter, or a pointer to them if
+/// they are many.
 fn Call.add_plain(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
     if lent_in(type) is .Some(_) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
     if need_result(krate, type)? is .Some(known) { fail LeftOut { why: "takes a `${known.def.name}` inside an `Option`" } }
@@ -976,13 +1022,22 @@ fn Call.add_plain(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64)
         fail LeftOut { why: "takes `${p.name}`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`" }
     }
     let name = call.called[i].clone()
-    let words = fresh(mut call.names, "${plain_name(name)}_words")
-    let count = std.num.max(1, words_of(krate, type))
+    let count = words_of(krate, type)
     call.params.push("$name: ${type_text(type)}")
+    if count == 0 { return }
+    if count <= REGISTER_WORDS {
+        for k in 0..count { call.declared.push("a${i}_$k: u64") }
+        if flat_words(krate, type, name) is .Some(flat) { return call.passed.append_cloned(flat) }
+    }
+    let words = fresh(mut call.names, "${plain_name(name)}_words")
     call.before.push("let $words: [u64; $count] = [0; $count]")
     call.before.append_move(move encoded(krate, type, name, words, "", 0))
-    call.declared.push("@ptr a$i: [u64]")
-    call.passed.push(words)
+    if count > REGISTER_WORDS {
+        call.declared.push("@ptr a$i: [u64]")
+        call.passed.push(words)
+    } else {
+        for k in 0..count { call.passed.push("$words[$k]") }
+    }
 }
 
 fn Call.add_inline(mut call: Call, known: Known, name: str, i: u64, mutable: bool) {

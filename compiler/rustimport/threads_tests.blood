@@ -1,0 +1,49 @@
+/// What the import lets other threads do with a type: exactly what rustc says of it.
+namespace blood.rustimport
+
+/// A view with one object, and one `Copy` type that is opaque, whose `send` and `sync` are written as in `says`.
+priv fn crossing_view(says: str) -> str {
+    let types = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Rope__drop\"$says}, {\"name\": \"Cut\", \"kind\": \"inline\", \"size\": 16$says}"
+    let functions: Vec<str> = [
+        demo_fn("", "rope", "", demo_returns(demo_named("Rope")))
+        demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), "\"result\": ${demo_named("Cut")}, \"error\": null, \"borrows\": 0")
+        demo_fn("", "eat", demo_param("rope", demo_named("Rope")), demo_returns(U64))
+    ]
+    demo_view(types, std.text.join(functions, ", "))
+}
+
+priv fn has_all(source: str, parts: [str]) needs { std.test.Asserts } {
+    for part in parts { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+test "a type that is `Send` and `Sync` can be shared, and still has to be released once" {
+    let source = render(crossing_view(", \"send\": true, \"sync\": true"))?.source
+    has_all(source, [
+        "pub struct Rope {\n    priv cell: std.Box<RopeRaw>\n    priv pin: std.Linear\n}"
+        "    let Rope { cell, pin: pin } = move this\n    std.Linear.consume(move pin)\n    let reply"
+        "    Rope { cell: move slot, pin: std.Linear.new() }\n"
+        "    let Rope { cell: rope_cell, pin: rope_pin } = move rope\n    std.Linear.consume(move rope_pin)\n"
+        "pub struct Cut {\n    priv raw: CutRaw\n    priv lender: view Rope\n}"
+        "    Cut { raw: slot, lender: this }\n"
+        "pub shareable extern service Rust {"
+    ])
+    assert !source.contains("std.Pinned") && !source.contains("std.Unshared")
+}
+
+test "a type that is only `Send` moves to a thread, and a `Copy` one stays" {
+    let source = render(crossing_view(", \"send\": true, \"sync\": false"))?.source
+    has_all(source, [
+        "pub linear struct Rope {\n    priv cell: std.Box<RopeRaw>\n    priv pin: std.Unshared\n}"
+        "    let Rope { cell, pin: _ } = move this\n"
+        "    Rope { cell: move slot, pin: std.Unshared {} }\n"
+        "pub struct Cut {\n    priv raw: CutRaw\n    priv pin: std.Pinned\n"
+    ])
+}
+
+test "every other type stays on its thread" {
+    for says in [", \"send\": false, \"sync\": false", ", \"send\": false, \"sync\": true", ""] {
+        let source = render(crossing_view(says))?.source
+        has_all(source, ["pub linear struct Rope {\n    priv cell: std.Box<RopeRaw>\n    priv pin: std.Pinned\n}", "priv raw: CutRaw\n    priv pin: std.Pinned\n"])
+        assert !source.contains("std.Linear") && !source.contains("std.Unshared")
+    }
+}

@@ -1,0 +1,69 @@
+/// Blocks of the host's `malloc`, as a Rust library gives them away, taken over by the runtime.
+namespace std.rt
+
+/// A block of `cap` bytes of which the first `len` are `a`, `b`, .. in turn.
+priv fn malloced(len: u64, cap: u64) -> u64 {
+    let block = rt_alloc_host(cap)
+    for i in 0..len { rt_store_u8(block, i, (97 + i % 26).to_u8()) }
+    block
+}
+
+test "a text of any length" {
+    // Inline, in a cached block, at both sides of the largest one, and the host's own block.
+    for len in [0u64, 1, 23, 24, 100, 4095, 4096, 4097, 5000, 300_000] {
+        for room in [0u64, 1, 5000] {
+            let cap = len + room
+            let block = if cap == 0 { 8 } else { malloced(len, cap) }
+            let text = std.rust.text(block, len, cap)
+            assert text.len() == len
+            for i in 0..len { assert text.byte(i).to_u64() == 97 + i % 26 }
+            // It can grow, and a copy is independent of it.
+            let copy = text.clone()
+            text.push("!")
+            assert text.len() == len + 1 && text.ends_with("!") && copy.len() == len
+        }
+    }
+}
+
+test "a list of any length" {
+    for len in [0u64, 1, 3, 512, 513, 40_000] {
+        for room in [0u64, 7, 3000] {
+            let cap = len + room
+            let block = if cap == 0 { 8 } else { rt_alloc_host(cap * 8) }
+            for i in 0..len { rt_store_u64(block, i * 8, i * 3) }
+            let list: std.Vec<u64> = std.rust.vec<u64>(block, len, cap)
+            assert list.len() == len
+            for i in 0..len { assert list[i] == i * 3 }
+            for i in 0..4000 { list.push(i) }
+            assert list.len() == len + 4000 && list[len + 3999] == 3999
+        }
+    }
+}
+
+/// One allocation at most, and nothing for a text that fits in the `str` itself.
+test "allocations" {
+    for (len, want) in [(0u64, 0u64), (23, 0), (24, 1), (5000, 1)] {
+        let block = malloced(len, 6000)
+        let before = std.perf.heap_allocs()
+        let text = std.rust.text(block, len, 6000)
+        assert std.perf.heap_allocs() - before == want && text.len() == len
+    }
+}
+
+priv struct Storage { priv words: [u64; 433] }
+
+/// Boxes from [[std.rust.slot]] are boxes like any other.
+test "storage for Rust to fill" {
+    let before = std.perf.heap_allocs()
+    let boxes: std.Vec<std.Box<Storage>> = std.Vec.with_capacity(3)
+    for i in 0u64..3 {
+        let slot = std.rust.slot<Storage>()
+        slot.set(Storage { words: [i; 433] })
+        boxes.push(move slot)
+    }
+    assert std.perf.heap_allocs() - before == 4
+    for i in 0u64..3 { assert boxes[i].view_of()[0].words[0] == i && boxes[i].view_of()[0].words[432] == i }
+    let small = std.rust.slot<u64>()
+    small.set(7)
+    assert small.into_inner() == 7
+}

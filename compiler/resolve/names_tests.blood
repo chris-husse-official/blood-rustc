@@ -103,6 +103,26 @@ test "runtime bindings are hidden by complete segment and report the resolved sp
     assert lookup_dotted_mut(mut f.c, "rt.Hidden", at)? is Meaning.Def
 }
 
+/// Whose package a unit belongs to decides, not its namespace: only `std` and the source of a Rust library, which
+/// the compiler renders, may name `std.rust`. The latter still has no `std.rt`.
+test "std.rust is for the source of a Rust library" {
+    let f = fixture("namespace geom; fn f() {}", ["std.rust.vec", "std.rt.Hidden", "std.rusty.Public"])?
+    let at = f.c.s.items[0].span
+    let cases: Vec<(Option<blood.PackageTrust>, str, bool)> = [
+        (.Some(.RustImport), "std.rust.vec", true), (.Some(.RustImport), "std.rt.Hidden", false),
+        (.Some(.User), "std.rust.vec", false), (.None, "std.rust.vec", false),
+        (.Some(.User), "std.rusty.Public", true),
+    ]
+    for (trust, path, want) in cases {
+        f.c.trust = trust
+        let found = try { lookup_dotted_mut(mut f.c, path, at)? is .Def } catch {
+            blood.Rejected { diags } => !nt_is_unbound(diags, path)
+            blood.Unsupported { .. } => false
+        }
+        assert found == want
+    }
+}
+
 test "runtime lookups check the resolved prefix in short and scratch-buffer keys" {
     let f = fixture("namespace std; fn f() {}", ["std.rt.Hidden", "std.rt.LongRuntimeBinding", "std.rtx.Public"])?
     let at = f.c.s.items[0].span
