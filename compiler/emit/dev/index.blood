@@ -266,6 +266,28 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
     .Some(DevStream { base, testing, path, request: blood.digest(DEV_INDEX_SCHEMA, req.view_of()) })
 }
 
+/// The stream that last made an image for the tests of one cohort, whatever tests those were. `cohort` is a stream of
+/// its own for the cohort, whose request says that the toolchain and the settings are still the same.
+@derive(bind.Pack)
+priv struct DevLastStream { priv cohort: blood.Hash, priv key: blood.Hash, priv request: blood.Hash }
+
+/// Only a hint of where to look: the stream itself is checked like any other before its image is used.
+priv fn dev_note_last(cohort: DevStream, stream: DevStream) needs { std.os.Libc } {
+    let name = std.path.file_name_in(.Posix, stream.base) ?? return
+    let key = blood.Hash.from_hex(name) ?? return
+    let bytes = blood_core.packed(DevLastStream { cohort: cohort.request, key, request: stream.request })
+    std.os.replace_file("${cohort.base}.meta", bytes.view_of(), .RenameOnly) ?? ()
+}
+
+priv fn dev_last_stream(cohort: DevStream) -> Option<DevStream> needs { std.os.Libc } {
+    let bytes = dev_read("${cohort.base}.meta") ?? return .None
+    let last = blood.codec.unpack_bytes<DevLastStream>(bytes.view_of()) ?? return .None
+    if last.cohort != cohort.request { return .None }
+    let dir = std.path.parent_in(.Posix, cohort.base) ?? return .None
+    let base = "$dir/${last.key.hex()}"
+    .Some(DevStream { base, testing: true, path: "$base.bin", request: last.request })
+}
+
 /// Opens `${stream.base}.lock` through `blood.host.StageDir` (regular file,
 /// no symlink follow, `O_NONBLOCK` on POSIX `Pinned`, post-lock `FileId`
 /// check) and waits up to `blood.dev.PROVIDER_LOCK_WAIT_MS` (120 s) for an

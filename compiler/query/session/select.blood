@@ -606,6 +606,51 @@ pub fn QuerySession.selected_test_batch(mut cs: QuerySession, source: blood_core
     SelectedTestBatch { source: link_prod, products, link }
 }
 
+/// What a report about one test of a batch says: the name of the test, and of each error that it can return, in the
+/// order of their tags. A name is empty when the error isn't a declared type. `memo` is the test's unit, and `words`
+/// how many arguments it takes.
+@derive(Eq, bind.Pack)
+pub struct TestCaseName { memo: blood.Hash, name: str, errors: Vec<str>, words: u64 }
+
+/// The names for `batch`, in dispatch order, read from the definitions alone. `.None` when a test takes something other
+/// than a few integers of 64 bits, or an error is an instance of a generic type, whose name only a closed program spells.
+pub fn QuerySession.test_case_names(mut cs: QuerySession, batch: SelectedTestBatch) -> Option<Vec<TestCaseName>> needs { std.sys.Fs } {
+    let .Tests { tests } = batch.link.request.roots else { return .None }
+    let nodes = Map.with_capacity<blood.ingest.Lineage, u64>(tests.len())
+    for lin in tests { nodes.insert(lin, std.u64.MAX) }
+    for i in 0..batch.link.graph.len() {
+        if batch.link.graph[i].node is .Member { def } && nodes.contains(def) { nodes.insert(def, i) }
+    }
+    let memos = Map.with_capacity<blood.link.UnitId, blood.Hash>(batch.link.units.len())
+    for row in batch.link.units { memos.insert(row.id, row.memo) }
+    let out: Vec<TestCaseName> = Vec.with_capacity(tests.len())
+    for lin in tests {
+        let at = nodes.get_cloned(lin) ?? return .None
+        if at == std.u64.MAX { return .None }
+        let summary = batch.link.graph[at].summary
+        let memo = memos.get_cloned(summary.id) ?? return .None
+        let abi = summary.abi ?? return .None
+        if abi.caller_site || abi.params.len() > 5 { return .None }
+        for p in abi.params {
+            if !(p.convention is .Read) || !(abi.types[p.ty.to_u64()] is .Scalar { scalar: .U64 | .I64 }) { return .None }
+        }
+        let errors: Vec<str> = []
+        if summary.failure is .Some(fs) {
+            for ty in fs.error_types {
+                let def = match fs.types[ty.to_u64()] {
+                    .Struct { def } | .Enum { def } => def
+                    _ => { errors.push(""); continue }
+                }
+                let want = blood.link.layout_id_hash(fs.defs[def.to_u64()])
+                let id = for l in summary.layouts { if close_identity(as_id(l)) == want { break as_id(l) } } else { return .None }
+                errors.push(close_row_label(cs.binding(id) ?? return .None, true))
+            }
+        }
+        out.push(TestCaseName { memo, name: display_name(cs.binding(as_id(lin)) ?? return .None), errors, words: abi.params.len() })
+    }
+    .Some(out)
+}
+
 /// Fetch settled `UnitInput` rows for a `SelectedTestBatch`, checking each row against the
 /// cohort `source` `Group(d).Link` that authorized `(row.id, row.stamp)`.
 pub fn QuerySession.selected_batch_inputs(mut cs: QuerySession, batch: SelectedTestBatch, rows: Vec<DevRow>) -> Vec<compiler.UnitInput> needs { std.sys.Fs } fails { QueryFault } {

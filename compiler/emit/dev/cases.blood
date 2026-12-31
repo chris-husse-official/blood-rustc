@@ -1,0 +1,151 @@
+/// The tests of an x64 image that is entered through a table. The provider calls case `i` by its symbol, and the image
+/// holds a small body for each: it calls the test that is `i`th now. So a new, renamed or dropped test changes these
+/// bodies and not the provider.
+namespace blood.emit;
+
+/// One test of the list, in dispatch order. Everything that its case is built from, so that an edit rebuilds the case
+/// exactly when one of these changes.
+@derive(Eq, bind.Pack)
+pub struct DevCase {
+    /// The test's unit, its ABI and its symbol, which the provider exposes when LLVM compiled the test.
+    pub id: blood.Hash
+    pub signature: blood.Hash
+    pub symbol: str
+    pub name: str
+    pub errors: Vec<str>
+    pub result: blood.dev_x64.CaseResult
+}
+
+priv const CASE_ABI_DOMAIN: str = "b2.x64.case-abi.v1"
+
+priv fn dev_case_id(index: u64) -> blood.Hash { blood.digest("b2.x64.case.v1", blood_core.packed(index).view_of()) }
+
+/// Give the cases of the table a row each, as functions that the program doesn't reach.
+priv fn dev_add_cases(mut dir: DevDirectory, move cases: Vec<DevCase>, words: u64) {
+    let table = blood.dev_x64.case_capacity(cases.len())
+    let signature = blood.digest(CASE_ABI_DOMAIN, [])
+    let ids: Vec<blood.Hash> = [dev_case_id(i) for i in 0..table]
+    for i in 0..table {
+        dir.bodies.insert(ids[i], DevBody { symbol: blood.dev_x64.case_symbol(i), owner: "", stamp: blood.zero_hash(), signature, uses: 0 })
+    }
+    dir.shape.table = table
+    dir.shape.words = words
+    dir.shape.cases = cases
+    dir.shape.retired = dev_sorted_hashes(ids.view_of())
+}
+
+/// How the entry reads a test's result, in the terms of the image. `.None` for one that a case has no code for.
+priv fn dev_case_result(result: compiler.EntryTestResult, words: u64) -> Option<blood.dev_x64.CaseResult> {
+    let (place, offset, bytes, niche): (blood.dev_x64.CasePlace, u64, u64, Option<blood.dev_x64.CaseNiche>) = match result {
+        .Unit => return .Some(.Unit)
+        .FallibleScalar { tag } | .FallibleCoerced { tag, .. } => (.Registers, 0, compiler.scalar_layout(tag).size, .None)
+        .FallibleSret { tag, size, align, .. } => (dev_case_memory(size, align, words)?, 0, compiler.scalar_layout(tag).size, .None)
+        .FallibleNiche { tag, words: lanes } => {
+            if !dev_case_lanes(lanes) { return .None }
+            (.Registers, tag.offset, compiler.scalar_layout(tag.raw).size, .Some(dev_case_niche(tag)?))
+        }
+        .FallibleNicheSret { tag, size, align, .. } =>
+            (dev_case_memory(size, align, words)?, tag.offset, compiler.scalar_layout(tag.raw).size, .Some(dev_case_niche(tag)?))
+    }
+    let room: u64 = if place is .Memory(size) { size } else { 24 }
+    if offset + bytes > room { return .None }
+    .Some(.Fallible { place, offset, bytes, niche })
+}
+
+/// The caller's memory for a result is an argument in front of the test's own.
+priv fn dev_case_memory(size: u64, align: u64, words: u64) -> Option<blood.dev_x64.CasePlace> {
+    if words != 0 || align > 16 || size > blood.dev_x64.CASE_RESULT_MAX { .None } else { .Some(.Memory(size)) }
+}
+
+priv fn dev_case_niche(tag: compiler.NicheTag) -> Option<blood.dev_x64.CaseNiche> {
+    if tag.raw is .F16 | .F32 | .F64 { return .None }
+    let bits = compiler.scalar_layout(tag.raw).size * 8
+    let mask = if bits == 64 { std.u64.MAX } else { (1u64 << bits) - 1 }
+    .Some(blood.dev_x64.CaseNiche { dataful: tag.dataful.to_u64(), units: [v & mask for v in tag.values] })
+}
+
+/// Whether a value of this LLVM type comes back in `rax`, `rdx` and `rcx`, eight bytes in each.
+priv fn dev_case_lanes(ty: str) -> bool {
+    if !ty.starts_with("{") { return ty == "ptr" || ty == "i64" || ty == "i32" || ty == "i16" || ty == "i8" }
+    let lanes = ty[1..ty.len - 1].trim().split(", ")
+    lanes.len() <= 3 && for lane in lanes { if lane != "ptr" && lane != "i64" { break false } } else { true }
+}
+
+/// The cases of the program that `prog` closed, or `.None` when its entry has to call the tests itself.
+priv fn dev_program_cases(prog: blood.query.ClosedBundle, rows: Vec<blood.query.DevRow>, names: Vec<blood.query.TestCaseName>) -> Option<Vec<DevCase>> fails { EmitFault } {
+    let .Tests { cases, .. } = prog.entry else { return .None }
+    let target = compiler.target_from_triple(prog.target) ?? return .None
+    let const_by_hash = Map.with_capacity<blood.Hash, blood.link.UnitId>(prog.consts.len())
+    for c in prog.consts { const_by_hash.insert(c.baked.def, c.id) }
+    let cache = Map.new<blood.link.UnitId, ResolvedCallee>()
+    let abis = emit_test_cases(prog, const_by_hash, cases, target, emit_program_label_map(prog), mut cache)?
+    if abis.has_tape || cases.len() != names.len() { return .None }
+    let signatures = Map.with_capacity<blood.Hash, blood.Hash>(rows.len())
+    for row in rows { signatures.insert(row.memo, row.signature) }
+    let out: Vec<DevCase> = Vec.with_capacity(cases.len())
+    for i in 0..cases.len() {
+        let abi = abis.tests[i]
+        let blood.query.TestCaseName { memo, name, errors, words } = names[i].clone()
+        let unit = prog.unit_by_id.lookup(cases[i].unit_id) ?? return .None
+        // An edit reads the names from the definitions. They have to be what the program itself says.
+        if prog.units[unit].content != memo || abi.name != name || abi.error_names != errors { return .None }
+        out.push(DevCase {
+            id: memo, signature: signatures.get_cloned(memo) ?? return .None,
+            symbol: compiler.sym_ident(compiler.unit_sym_text(abi.sym)), name, errors, result: dev_case_result(abi.result, words)?,
+        })
+    }
+    .Some(out)
+}
+
+/// How a test that an edit compiles returns its result.
+priv fn dev_input_case_result(input: compiler.UnitInput, words: u64) -> Option<blood.dev_x64.CaseResult> {
+    if input.function.fails is .None { return .Some(.Unit) }
+    let target = compiler.target_from_triple(input.target) ?? return .None
+    let abis = compiler.entry_test_abis_for(compiler.unit_input_module(input, input.function), target, [input.function.def]) ?? return .None
+    dev_case_result(abis.results[0], words)
+}
+
+/// The body of every case: its test, or a trap for one past the list.
+priv fn x64_case_units(shape: DevShape, entries: Map<str, blood.dev.Entry>) -> Vec<blood.dev.DevUnit> fails { blood.dev.Fallback } {
+    let out: Vec<blood.dev.DevUnit> = Vec.with_capacity(shape.table)
+    for i in 0..shape.table {
+        let entry = entries.lookup(blood.dev_x64.case_symbol(i)) ?? fail blood.dev.Fallback { reason: "missing case $i" }
+        if i >= shape.cases.len() { out.push(blood.dev_x64.trap_unit(entry)); continue }
+        let c = shape.cases[i]
+        let callee: blood.dev.Target = if entries.lookup(c.symbol) is .Some(e) { .Function(e) } else { .Import { provider: .Runtime, name: c.symbol.clone() } }
+        out.push(blood.dev_x64.case_unit(entry, move callee, c.result, c.name, c.errors))
+    }
+    out
+}
+
+/// Bring the table of an edited image to the tests that `names` lists. `results` has the tests that the edit compiled.
+/// The answer says whether the table changed, or `.None` when a test needs an entry that calls it.
+priv fn x64_patch_cases(
+    names: Vec<blood.query.TestCaseName>, results: Map<blood.Hash, blood.dev_x64.CaseResult>, graph: DevGraphStamps,
+    mut dir: DevDirectory, entries: Map<str, blood.dev.Entry>, mut image: blood.dev_x64.Image,
+) -> Option<bool> needs { std.os.Libc } {
+    if names.len() > dir.shape.table || (for row in names { if row.words > dir.shape.words { break true } } else { false }) { return .None }
+    let held = Map.with_capacity<blood.Hash, u64>(dir.shape.cases.len())
+    for i in 0..dir.shape.cases.len() { held.insert(dir.shape.cases[i].id, i) }
+    let next: Vec<DevCase> = Vec.with_capacity(names.len())
+    for row in names {
+        let signature = (graph.callees.lookup(row.memo)?).signature
+        let old: Option<DevCase> = if held.get_cloned(row.memo) is .Some(i) { .Some(dir.shape.cases[i].clone()) } else { .None }
+        let result = match results.get_cloned(row.memo) {
+            .Some(now) => now
+            .None => match old {
+                .Some(was) if was.signature == signature => was.result.clone()
+                _ => return .None
+            }
+        }
+        let symbol = (dir.bodies.lookup(row.memo)?).symbol.clone()
+        if symbol == "" { symbol = (old?).symbol }
+        next.push(DevCase { id: row.memo, signature, symbol, name: row.name.clone(), errors: row.errors.clone(), result })
+    }
+    if next == dir.shape.cases { return .Some(false) }
+    dir.shape.cases = next
+    let units = x64_case_units(dir.shape, entries) ?? return .None
+    blood.dev_x64.stage_changed(mut image, units) ?? return .None
+    image.roots = x64_roots(.Tests([row.memo for row in names]), entries)
+    .Some(true)
+}

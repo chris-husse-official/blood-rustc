@@ -418,7 +418,7 @@ test "x64_edit_recompiles_what_depends_on_it" {
             ("a signature, with a function left that nothing calls",
                 [("scaled(by: u64, x: u64) -> u64 { x * by }", "scaled(x: u64) -> u64 { x * 5 }"), ("scaled(5, x) +", "scaled(x) +")], "mode=patch functions=2 kept=6"),
             ("the function that a trap had replaced", [("scaled(x) +", "helper(x) +"), ("== 22", "== 10")], "mode=patch functions=3 kept=5"),
-            ("a new test", [("test \"rows\"", "test \"more\" { assert row(0) == 32001 }\ntest \"rows\"")], "mode=cold"),
+            ("a new test", [("fn helper(x: u64) -> u64 { x }", "fn helper(x: u64) -> u64 { x }\ntest \"more\" { assert row(0) == 32001 }")], "mode=patch functions=1 kept=8"),
         ]
         for (what, edits, want) in steps {
             for (old, new) in edits {
@@ -426,13 +426,137 @@ test "x64_edit_recompiles_what_depends_on_it" {
                 text = text.replace(old, new)
             }
             b2b_put(root, "src/edits_tests.blood", text)
-            let tests: u64 = if want == "mode=cold" { 4 } else { 3 }
+            let tests: u64 = if what == "a new test" { 4 } else { 3 }
             let got = kf_x64_run(mut disk, dir, root, id, tests)?
-            assert "$what: $got".starts_with("$what: $want") && got.ends_with(" companion=0")
+            if !got.starts_with(want) { std.os.eprint("$what: $got, not $want\n") ?? () }
+            assert got.starts_with(want) && got.ends_with(" companion=0")
             assert kf_x64_run(mut disk, dir, root, id, tests)?.starts_with("mode=warm functions=0")
         }
-        // Only the new test made a new provider.
-        assert kf_provider_sos("$dir/db").len() == 2u64
+        assert kf_provider_sos("$dir/db").len() == 1u64
+    }
+}
+
+/// Tests of every way to fail, each through functions that aren't inlined. `Small` is only a tag, `Wide` needs memory
+/// of the caller, and `Named` has a pointer that says which variant it is.
+priv const LISTED: str = """
+namespace listed;
+
+struct Small { }
+struct Wide { a: u64, b: u64, c: u64, d: u64, e: u64 }
+struct Named { why: str }
+
+@inline(never) fn small(x: u64) -> u64 fails { Small } { if x == 0 { fail Small { } }; x }
+@inline(never) fn wide(x: u64) -> u64 fails { Wide } { if x == 0 { fail Wide { a: 1, b: 2, c: 3, d: 4, e: 5 } }; x }
+@inline(never) fn named(x: u64) -> u64 fails { Named } { if x == 0 { fail Named { why: "zero" } }; x }
+
+test "one" { assert small(1)? == 1 }
+test "two" { assert wide(2)? == 2 }
+test "three" { assert named(3)? == 3 }
+test "four" { assert small(4)? + wide(4)? == 8 }
+test "five" { assert small(5)? + wide(5)? + named(5)? == 15 }
+test "six" { assert 6u64 == 6 }
+test "seeded"(seed: u64) { assert seed + 1 != seed }
+"""
+
+/// What a run says of each test: its name, and why it failed if it did. The first line says how its image was made.
+priv fn kf_x64_verdicts(mut disk: blood.drive_core.Disk, dir: str, root: str, id: blood.emit.BinaryIdentity) -> (str, Vec<str>) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, NotFound, std.sys.IoError, blood.drive_core.Corrupt,
+} {
+    let stats = "$dir/stats.log"
+    std.sys.Fs.write(stats, [])?
+    blood.drive_core.host_setenv("BLOOD_DEV_STATS", stats)
+    let req = TestRequest {}
+    let inv = CliInvocation { db: "$dir/db", branch: "main", format: .Compact, cmd: .Test { req: req.clone() } }
+    let lib = kf_open_std(mut disk, dir, id)?
+    let prof = blood.drive_core.RunProfile.off()
+    let r = k2_test_checkout(mut disk, inv, req, root, root, mut lib, id, mut prof)?
+    let rows: Vec<str> = []
+    for c in r.choices {
+        let obs = c.observation ?? {
+            std.os.eprint(k2_render(r, .Compact).text) ?? ()
+            fail NotFound {}
+        }
+        rows.push(if obs.stop is .Complete { "${c.name}: passed" } else { "${c.name}: ${obs.detail}" })
+    }
+    rows.sort()
+    let mode = for f in kf_read_text(stats).split(" ") { if f.starts_with("mode=") { break f.clone() } } else { "none" }
+    (mode, rows)
+}
+
+test "x64_tests_go_through_the_table_of_the_image" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    blood.dev_x64.enable_test_host_override()
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved_env = bp_save_env(["BLOOD_TEST_COHORT", "BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_DEV_STATS", "BLOOD_DEV_FRESH", "BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved_env) }
+        for k in ["BLOOD_TEST_COHORT", "BLOOD_DEV_FRESH"] { bp_unsetenv(k) }
+        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "x64")
+        blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-table-x64")?
+        defer { std.os.remove_all(dir) ?? () }
+        assert qv2_std_source(dir, "${blood.query.LIVE_DERIVER_STD_SRC}${KF_ASSERTS_SHIM}")? == 0u8
+        let root = "$dir/repo"
+        b2b_put(root, "package.blood", "Package { name: \"listed\", src: \"src\" }\n")
+        let disk = blood.drive_core.system_disk()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(645), "")?
+
+        let text = LISTED.clone()
+        let more = ""
+        for i in 0..90u64 { more.push("test \"more $i\" { assert ${i}u64 + 1 == ${i + 1} }\n") }
+        // Each step: what changes, how the image is made, and what fails with which error.
+        let steps: Vec<(str, Vec<(str, str)>, str, Vec<(str, str)>)> = [
+            ("the first run", [], "mode=cold", []),
+            ("a new test", [("test \"six\"", "test \"extra\" { assert small(9)? == 9 }\ntest \"six\"")], "mode=patch", []),
+            ("a new test that fails", [("test \"six\"", "test \"broken\" { assert small(0)? == 9 }\ntest \"six\"")], "mode=patch", [("broken", "Small")]),
+            ("a renamed test", [("\"broken\"", "\"damaged\"")], "mode=patch", [("damaged", "Small")]),
+            ("two names change places", [("\"extra\"", "\"swap\""), ("\"damaged\"", "\"extra\""), ("\"swap\"", "\"damaged\"")], "mode=patch", [("extra", "Small")]),
+            ("a test that is gone", [("test \"extra\" { assert small(0)? == 9 }\n", "")], "mode=patch", []),
+            ("another order", [("test \"one\" { assert small(1)? == 1 }\n", ""), ("test \"six\"", "test \"one\" { assert small(1)? == 1 }\ntest \"six\"")], "mode=patch", []),
+            ("each error by itself", [("small(1)?", "small(0)?"), ("wide(2)?", "wide(0)?"), ("named(3)?", "named(0)?")], "mode=patch",
+                [("one", "Small"), ("three", "Named"), ("two", "Wide")]),
+            ("the later of several errors", [("wide(4)?", "wide(0)?"), ("named(5)?", "named(0)?")], "mode=patch",
+                [("five", "Named"), ("four", "Wide"), ("one", "Small"), ("three", "Named"), ("two", "Wide")]),
+            ("the errors have other names", [("Small", "Tiny"), ("Wide", "Broad"), ("Named", "Known")], "mode=cold",
+                [("five", "Known"), ("four", "Broad"), ("one", "Tiny"), ("three", "Known"), ("two", "Broad")]),
+            ("the errors have other layouts", [("struct Tiny { }", "struct Tiny { a: u64, b: u64, c: u64, d: u64, e: u64 }"), ("fail Tiny { }", "fail Tiny { a: 1, b: 2, c: 3, d: 4, e: 5 }"), ("struct Known { why: str }", "struct Known { }"), ("fail Known { why: \"zero\" }", "fail Known { }")], "mode=patch",
+                [("five", "Known"), ("four", "Broad"), ("one", "Tiny"), ("three", "Known"), ("two", "Broad")]),
+            ("a test that no longer fails", [("test \"one\" { assert small(0)? == 1 }", "test \"one\" { assert 1u64 == 1 }")], "mode=patch",
+                [("five", "Known"), ("four", "Broad"), ("three", "Known"), ("two", "Broad")]),
+            ("more tests than the table has room for", [("test \"six\"", "${more}test \"six\"")], "mode=cold",
+                [("five", "Known"), ("four", "Broad"), ("three", "Known"), ("two", "Broad")]),
+            ("and one more", [("test \"six\"", "test \"last\" { assert small(1)? == 1 }\ntest \"six\"")], "mode=patch",
+                [("five", "Known"), ("four", "Broad"), ("three", "Known"), ("two", "Broad")]),
+        ]
+        for (what, edits, want, failures) in steps {
+            for (old, new) in edits {
+                assert text.contains(old)
+                text = text.replace(old, new)
+            }
+            b2b_put(root, "src/listed_tests.blood", text)
+            let (mode, rows) = kf_x64_verdicts(mut disk, dir, root, id)?
+            let failed = [r.clone() for r in rows if !r.ends_with(": passed")]
+            if mode != want || failed.len() != failures.len() {
+                std.os.eprint("$what: $mode, not $want; ${failures.len()} should fail\n") ?? ()
+                for row in failed { std.os.eprint("$row\n") ?? () }
+                std.os.eprint(kf_read_text("$dir/stats.log.miss")) ?? ()
+            }
+            assert mode == want && failed.len() == failures.len()
+            for i in 0..failures.len() {
+                let (name, error) = failures[i]
+                assert failed[i].starts_with("listed.$name: ") && failed[i].contains(".$error") && failed[i].contains("listed.$name")
+            }
+            // An image made from nothing says the same, word for word.
+            blood.drive_core.host_setenv("BLOOD_DEV_FRESH", "1")
+            let (fresh, again) = kf_x64_verdicts(mut disk, dir, root, id)?
+            bp_unsetenv("BLOOD_DEV_FRESH")
+            assert fresh == "mode=cold"
+            if rows != again {
+                std.os.eprint("$what: a new image says\n") ?? ()
+                for row in again { std.os.eprint("$row\n") ?? () }
+            }
+            assert rows == again
+        }
     }
 }
 

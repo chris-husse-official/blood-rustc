@@ -267,6 +267,21 @@ priv fn emit_test_cases(prog: blood.query.ClosedBundle, const_by_hash: Map<blood
     TestEntryAbis { tests, typedefs: abis.typedefs, cold_syms, has_tape }
 }
 
+/// The cases of a dispatch through a table: each takes as many words as the test with the most, and returns nothing.
+priv fn emit_table_cases(count: u64, tests: Vec<compiler.EntryTestCase>) -> Vec<compiler.EntryTestCase> fails { EmitFault } {
+    let words: u64 = 0
+    for t in tests { if t.args.len() > words { words = t.args.len() } }
+    let args: Vec<compiler.EntryTestArg> = [compiler.EntryTestArg.Word { scalar: .U64 } for _ in 0..words]
+    let out: Vec<compiler.EntryTestCase> = Vec.with_capacity(count)
+    for i in 0..count {
+        let sym = try { compiler.unit_sym("@${blood.dev_x64.case_symbol(i)}")? } catch {
+            compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: "entry", reason }
+        }
+        out.push(compiler.EntryTestCase { sym, name: "", args: args.clone(), result: .Unit, error_names: [], caller_site: .Off })
+    }
+    out
+}
+
 /// The name each error tag of a test or fallible `main` carries, in tag order, delegating to
 /// [[blood.link.resolve_error_names]] so native entry emission and the VM runner share one policy.
 priv fn emit_test_error_names(
@@ -434,12 +449,19 @@ priv fn emit_entry_unit_labeled(prog: blood.query.ClosedBundle, const_by_hash: M
         blood.query.BundleEntry.Tests { dispatch_unit, cases } => {
             let abis = emit_test_cases(prog, const_by_hash, cases, target, labels, mut cache)?
             if abis.has_tape { prop_rt = Option.Some(emit_prop_rt(prog, const_by_hash, labels, mut cache, mut cold_syms)?) }
-            cold_syms.append_move(move abis.cold_syms)
+            if prog.case_table == 0 { cold_syms.append_move(move abis.cold_syms) }
             let dispatch = emit_unit_syms(prog.units[dispatch_unit].id, labels)?
             let dispatch_blame = emit_unit_blame_sym(prog.units[dispatch_unit])?
-            compiler.EntryIrKind.TestBatch {
-                dispatch_sym: dispatch.fn_sym, dispatch_blame,
-                tests: abis.tests, typedefs: abis.typedefs,
+            if prog.case_table != 0 {
+                compiler.EntryIrKind.TestBatch {
+                    dispatch_sym: dispatch.fn_sym, dispatch_blame,
+                    tests: emit_table_cases(prog.case_table, abis.tests)?, typedefs: "",
+                }
+            } else {
+                compiler.EntryIrKind.TestBatch {
+                    dispatch_sym: dispatch.fn_sym, dispatch_blame,
+                    tests: abis.tests, typedefs: abis.typedefs,
+                }
             }
         }
         blood.query.BundleEntry.Exports { .. } => fail EmitFault.BodyGap { item: "entry", reason: "export bundle requires EntryAbi.Library" }

@@ -1095,6 +1095,14 @@ priv fn dev_prepare_selection_with(mut cs: blood.query.QuerySession, mut selecti
     }
     if dir.bodies.len() != selection.rows.len() { fail EmitFault.BodyGap { item: "query", reason: "duplicate unit" } }
     let roots = dev_roots(prog)?
+    if c.backend is .X64 && c.selection is .Batch(batch) && cs.test_case_names(batch) is .Some(names) {
+        if dev_program_cases(prog, selection.rows, names)? is .Some(cases) {
+            let words: u64 = 0
+            for row in names { if row.words > words { words = row.words } }
+            dev_add_cases(mut dir, move cases, words)
+            prog.case_table = dir.shape.table
+        }
+    }
     let backend = if c.backend is .X64 { "x64" } else { "arm64" }
     let planned = std.rt.monotonic_ns()
     dev_stats("backend=$backend phase=verify units=${prog.units.len()} plan_ns=${planned - start}")

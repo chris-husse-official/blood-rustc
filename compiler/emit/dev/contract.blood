@@ -32,6 +32,14 @@ pub struct DevShape {
     /// Functions of the program that LLVM compiled into the provider. An edit of one needs a new
     /// provider, so the count holds for every later image of this one.
     pub companions: u64 = 0
+    /// [[selection_list]] of the program that the provider was built for. Only a provider with a table fits another list.
+    pub list: blood.Hash = blood.zero_hash()
+    /// How many cases the provider's entry calls through the image, or 0 when it calls the tests themselves.
+    pub table: u64 = 0
+    /// How many words the entry passes to a case.
+    pub words: u64 = 0
+    /// The tests behind those cases, in dispatch order.
+    pub cases: Vec<DevCase> = []
 }
 
 /// Digests of the baked bytes of a program's constants: of each one by its linker symbol, and of
@@ -181,6 +189,8 @@ pub struct DevContract {
     pub provider: blood.Hash
     /// [[selection_shape]] and the constants of an x64 selection; zero and empty for another backend.
     pub shape: blood.Hash = blood.zero_hash()
+    /// [[selection_list]] of an x64 selection, which `shape` leaves out.
+    pub list: blood.Hash = blood.zero_hash()
     pub consts: DevConsts = DevConsts {}
     pub backend: DevBackend
     pub target: str
