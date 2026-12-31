@@ -60,6 +60,42 @@ test "a list of structs of any length" {
     }
 }
 
+/// The way back: a list is as many whole words as it needs, at any place, and what is behind it in the last one is 0.
+test "a list as a block of words" {
+    for len in [0u64, 1, 2, 7, 8, 9, 15, 16, 4099] {
+        let bytes: std.Vec<u8> = [(i % 251).to_u8() for i in 0..len]
+        for at in [0u64, 1, 5] {
+            let words: std.Vec<u64> = [7 for _ in 0..at]
+            // A part of a list doesn't start at a word.
+            std.rust.push_block<u8>(mut words, bytes[std.num.min(len, 1)..])
+            let left = len - std.num.min(len, 1)
+            assert words.len() == at + (left + 7) / 8
+            for i in 0..at { assert words[i] == 7 }
+            for i in 0..(words.len() - at) * 8 {
+                let want = if i < left { (i + 1) % 251 } else { 0 }
+                assert words[at + i / 8] >> (i % 8 * 8) & 255 == want
+            }
+        }
+    }
+    let words: std.Vec<u64> = []
+    std.rust.push_block<Three>(mut words, [Three { a: 9, b: 2, c: 3, d: 1.0 }, Three { a: 8, b: 0, c: 1, d: 0.0 }])
+    assert words == [9, (3 << 32) + 2, 1.0f64.to_bits(), 8, 1 << 32, 0]
+}
+
+/// Many short lists take room as a list does that grows one by one, and a long one only what it needs.
+test "blocks take no more room than pushes" {
+    let words: std.Vec<u64> = []
+    let before = std.perf.heap_allocs()
+    for i in 0u64..10_000 { std.rust.push_block<u32>(mut words, [i.to_u32(), 1, 2]) }
+    assert words.len() == 20_000 && words[19_998] == (1 << 32) + 9999
+    assert std.perf.heap_allocs() - before < 20
+    let long: std.Vec<u8> = std.Vec.filled(1 << 20, 3)
+    let words: std.Vec<u64> = [long.len()]
+    let before = std.perf.heap_allocs()
+    std.rust.push_block<u8>(mut words, long)
+    assert std.perf.heap_allocs() - before == 1 && words.len() == (1 << 17) + 1
+}
+
 /// One allocation at most, and nothing for a text that fits in the `str` itself.
 test "allocations" {
     for (len, want) in [(0u64, 0u64), (23, 0), (24, 1), (5000, 1)] {

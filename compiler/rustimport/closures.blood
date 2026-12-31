@@ -99,6 +99,7 @@ priv fn is_given(krate: Crate, type: TypeUse) -> bool {
         .OwnedText | .OwnedList { .. } => true
         .Stream(of) => !is_copied(krate, of.view())
         .Option(some) => is_given(krate, some.view())
+        .Tuple(_) | .Array { .. } => owns_list(krate, type)
         .Named(name) => is_object(krate, name) || owns_list(krate, type)
         _ => false
     }
@@ -189,19 +190,22 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
     made.words.append_cloned(words)
     let lender = "${text_lender(krate)}(${made.here}, 0, 0)"
     // What the words don't say: see [[decoded]].
-    let rest = made.here.clone()
+    let rest: Vec<str> = []
     if opaque is .Some(known) {
         let from = fresh(mut call.names, "place$n")
         made.words.push(from.clone())
-        rest = "${Crate.helper(krate, p.take)?}($from${if known.def.lifetimes > 0 { ", $lender" } else { "" }})"
+        rest.push("${Crate.helper(krate, p.take)?}($from${if known.def.lifetimes > 0 { ", $lender" } else { "" }})")
         if known.def.lifetimes > 0 { made.lends = true }
     }
-    if lent_object(type) != "" { rest = std.text.join([lender.clone() for _ in 0..Crate.known(krate, lent_object(type))?.def.lifetimes + 1], ", ") }
-    if lent_object(type) != "" || lent_in(type) is .Some(_) { made.lends = true }
+    for part in lent_parts(type) {
+        let count: u64 = if part is .Ref { .. } { Crate.known(krate, lent_object(part))?.def.lifetimes + 1 } else { 1 }
+        rest.push(std.text.join([lender.clone() for _ in 0..count], ", "))
+        made.lends = true
+    }
     let value = match type {
         .Unit => "()"
         .Scalar(name) => scalar_of_word(name, words[0])
-        .Named(_) if words.is_empty() && opaque is .Some(_) => rest.clone()
+        .Named(_) if words.is_empty() && opaque is .Some(_) => rest[0].clone()
         _ => {
             let all = fresh(mut call.names, "words$n")
             made.lines.push("let $all: [u64; ${words.len()}] = [${std.text.join(words, ", ")}]")
@@ -240,7 +244,7 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
 /// The type of what a closure gives.
 priv fn answer_type(krate: Crate, a: Answered) -> str fails { RustImportFault, LeftOut } {
     if need_result(krate, a.type)? is .Some(_) && !is_moved(krate, a.type) { fail LeftOut { why: "takes a closure that gives a `${type_text(a.type)}`, whose bytes only Rust reads" } }
-    if lent_object(a.type) != "" || lent_in(a.type) is .Some(_) { fail bad_view("a closure gives a borrow") }
+    if !lent_parts(a.type).is_empty() { fail bad_view("a closure gives a borrow") }
     type_text(a.type)
 }
 

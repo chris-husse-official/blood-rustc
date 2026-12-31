@@ -1,0 +1,134 @@
+/// A `char`, a tuple and a short array as plain values, and what a tuple in a result borrows, as text. `e2e/nested`,
+/// `e2e/maps` and `e2e/rope` run it.
+namespace blood.rustimport
+
+priv fn tuple_of(parts: Vec<str>) -> str { "{\"kind\": \"tuple\", \"parts\": [${std.text.join(parts, ", ")}]}" }
+priv fn array_of(inner: str, len: u64) -> str { "{\"kind\": \"array\", \"of\": $inner, \"len\": $len}" }
+priv const U32: str = "{\"kind\": \"u32\"}"
+
+/// The source for the functions `functions`, with nothing left out.
+priv fn whole(functions: Vec<str>) -> str needs { std.test.Asserts } fails { RustImportFault } {
+    let r = render(demo_view("$REPORT, $OPAQUE, $WALK", std.text.join(functions, ", ")))?
+    for s in r.skipped { std.r#test.assert_msg(false, "${s.item}: ${s.why}") }
+    r.source
+}
+
+test "chars_tuples_and_arrays_are_words" {
+    let pair = tuple_of([U32, CHAR])
+    let source = whole([
+        demo_fn("", "letter", demo_param("c", CHAR), demo_returns(CHAR))
+        demo_fn("", "pair", demo_param("p", pair), demo_returns(tuple_of([STRING, array_of(U64, 2)])))
+        demo_fn("", "long", demo_param("x", array_of(tuple_of([U64, tuple_of([CHAR, U32])]), 2)), demo_returns(UNIT))
+        demo_fn("", "maybe", demo_param("x", of("option", pair)), demo_returns(of("option", pair)))
+    ])?
+    assert source.contains("""
+pub fn letter(c: std.text.Char) -> std.text.Char needs { Rust } {
+    let reply = Rust.letter(c.to_u64())
+    assert reply.status == 0
+    let out: [u64; 1] = [reply.word]
+    std.text.Char(out[0].to_u32())
+}
+""")
+    // In registers, and a list in a tuple is taken over once.
+    assert source.contains("""
+pub fn pair(p: (u32, std.text.Char)) -> (str, [u64; 2]) needs { Rust } {
+    let out: [u64; 5] = [0; 5]
+    let reply = Rust.pair(mut out, p.0.to_u64(), p.1.to_u64())
+    assert reply.status == 0
+    out[0] = reply.word
+    (std.rust.text(out[0], out[1], out[2]), [out[3], out[4]])
+}
+""")
+    assert source.contains("""
+pub fn long(x: [(u64, (std.text.Char, u32)); 2]) needs { Rust } {
+    let x_words: [u64; 6] = [0; 6]
+    x_words[0] = x[0].0
+    x_words[1] = x[0].1.0.to_u64()
+    x_words[2] = x[0].1.1.to_u64()
+    x_words[3] = x[1].0
+    x_words[4] = x[1].1.0.to_u64()
+    x_words[5] = x[1].1.1.to_u64()
+    let reply = Rust.long(x_words)
+""")
+    assert source.contains("""
+    let x_words: [u64; 3] = [0; 3]
+    if x is .Some(some) {
+        x_words[0] = 1
+        x_words[1] = some.0.to_u64()
+        x_words[2] = some.1.to_u64()
+    }
+    let reply = Rust.maybe(mut out, x_words[0], x_words[1], x_words[2])
+""")
+    assert source.contains("    if out[0] == 0 { .None } else { .Some((out[1].to_u32(), std.text.Char(out[2].to_u32()))) }\n")
+    assert source.contains("priv fn letter(a0_0: u64) -> Reply = ") && source.contains("priv fn long(@ptr a0: [u64]) -> Reply = ")
+    assert !source.contains("Sent") && !source.contains("Received")
+}
+
+/// A type with such fields is plain, too.
+test "structs_with_tuples" {
+    let cell = "{\"name\": \"Cell\", \"kind\": \"struct\", \"fields\": [${demo_param("at", tuple_of([U32, U32]))}, ${demo_param("mark", CHAR)}, ${demo_param("rgb", array_of(U32, 3))}]}"
+    let r = render(demo_view(cell, demo_fn("", "turn", demo_param("c", demo_named("Cell")), demo_returns(demo_named("Cell")))))?
+    assert r.skipped.is_empty() && r.source.contains("""
+@derive(std.Copy, std.Eq)
+pub struct Cell {
+    pub at: (u32, u32)
+    pub mark: std.text.Char
+    pub rgb: [u32; 3]
+}
+""")
+    assert r.source.contains("""
+    Cell { at: (words[at].to_u32(), words[at + 1].to_u32()), mark: std.text.Char(words[at + 2].to_u32()), rgb: [words[at + 3].to_u32(), words[at + 4].to_u32(), words[at + 5].to_u32()] }
+""")
+    assert r.source.contains("    words[at + 4] = value.rgb[1].to_u64()\n") && r.source.contains("let out: [u64; 6] = [0; 6]")
+}
+
+/// Each borrow in a tuple stays tied to where it comes from, and to nothing else.
+test "tuples_that_borrow" {
+    let rope = demo_param("self", demo_ref("Rope", false))
+    let text = demo_param("text", TEXT)
+    let entry = of("option", tuple_of([TEXT, U64]))
+    let source = whole([
+        demo_fn("", "split", text, "\"result\": ${tuple_of([TEXT, TEXT])}, \"error\": null, \"borrows\": [[{\"param\": 0}], [{\"param\": 0}]]")
+        demo_fn("Rope", "both", "$rope, $text", "\"result\": ${tuple_of([demo_ref("Rope", false), tuple_of([of("option", TEXT), TEXT])])}, \"error\": null, \"borrows\": [[{\"param\": 0}], [{\"param\": 1}], []]")
+        demo_fn("Walk", "next", demo_param("self", demo_ref("Walk", true)), "\"result\": $entry, \"error\": null, \"borrows\": [[{\"param\": 0, \"lifetime\": 1}]]")
+        demo_fn("Rope", "first", rope, "\"result\": $entry, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
+    ])?
+    assert source.contains("""
+pub fn split(text: str) -> (view str, view str) needs { Rust } {
+    let out: [u64; 4] = [0; 4]
+    let reply = Rust.split(mut out, text_bytes(text), text.len())
+    assert reply.status == 0
+    out[0] = reply.word
+    (lend_str(text, out[0], out[1]), lend_str(text, out[2], out[3]))
+}
+""")
+    assert source.contains("pub fn Rope.both(this: Rope, text: str) -> (RopeRef, (std.Option<view str>, view str)) needs { Rust } {\n")
+    assert source.contains("""
+    (ref_Rope(lend_str(this, 0, 0), out[0]), (if out[1] == 0 { .None } else { .Some(lend_str(text, out[2], out[3])) }, lend_str(lent_by_both("", ""), out[4], out[5])))
+""")
+    assert source.contains("""
+pub fn Walk.next(mut this: Walk) -> std.Option<(view str, u64)> needs { Rust } {
+""")
+    assert source.contains("    if out[0] == 0 { .None } else { .Some((lend_str(this.lender_1, out[1], out[2]), out[3])) }\n")
+    // With one borrow, a clause can say it.
+    assert source.contains("pub fn Rope.first(this: Rope) -> std.Option<(view str, u64)> from { this } needs { Rust } {\n")
+}
+
+test "tuples_that_are_left_out" {
+    let rope = demo_param("self", demo_ref("Rope", true))
+    let from_self = "\"error\": null, \"borrows\": [[{\"param\": 0}]]"
+    let r = render(demo_view(OPAQUE, std.text.join([
+        demo_fn("Rope", "change", rope, "\"result\": ${tuple_of([demo_ref("Rope", true), U64])}, $from_self")
+        demo_fn("", "made", "", demo_returns(tuple_of([demo_named("Rope"), U64])))
+        demo_fn("", "sent", demo_param("x", tuple_of([TEXT, U64])), demo_returns(UNIT))
+        demo_fn("", "given", demo_param("x", tuple_of([STRING, U64])), demo_returns(UNIT))
+        demo_fn("Rope", "some", rope, "\"result\": ${tuple_of([TEXT, TEXT])}, $from_self")
+    ], ", ")))?
+    assert why_skipped(r, "Rope::change") == "lends a `&mut Rope` in a tuple: it has to cross alone"
+    assert why_skipped(r, "made") == "has the object `Rope` in a tuple: it has to cross alone"
+    assert why_skipped(r, "sent") == "takes `x`, which holds a borrow"
+    assert why_skipped(r, "given").contains("owns a text or a list")
+    assert why_skipped(r, "Rope::some") == "returns a borrow without saying what it borrows from"
+    let long = demo_fn("", "long", demo_param("x", array_of(U64, 1_000_000_000)), demo_returns(UNIT))
+    assert refusal(demo_view(OPAQUE, long)) == "bad view: an array of 1000000000 outside of a stream"
+}

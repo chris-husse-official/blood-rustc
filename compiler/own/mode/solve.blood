@@ -20,7 +20,7 @@ priv fn mode_fail_slot(g: blood.cfg.Cfg, i: u64) -> Option<blood.SlotPath> {
 /// gap: the site joins `linear`.
 priv fn mode_admit_type(g: blood.cfg.Cfg, own: TypeOwn, move slot: Option<blood.SlotPath>, at: Option<blood.cfg.BlockId>, mut linear: Vec<LinearError>) fails { blood.Unsupported } {
     let site = match at { Option.Some(value) => own_point_site(g, blood.cfg.Point.BeforeTerm { block: value }), Option.None => mode_fails_site(g) }
-    if own.kind_refused is Option.Some(feature) { fail blood.Unsupported { site, feature } }
+    if own.kind_refused is Option.Some(feature) { fail blood.Unsupported { site, feature, rule: refused_type_rule(feature) } }
     if own.has_closure { fail blood.Unsupported { site, feature: blood.Feature.Closure } }
     if own.linear { linear.push(LinearError { site, slot }); return }
     fail blood.Unsupported { site, feature: blood.Feature.Region }

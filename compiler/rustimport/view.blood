@@ -94,11 +94,11 @@ priv enum TypeUse {
     Option { some: Box<TypeUse> }
     /// One of the view's types.
     Named { name: str }
-    /// A result or a parameter that crosses in a stream. The types below only stand in one, except that `Option`,
-    /// scalars and named types stand anywhere.
+    /// A result or a parameter that crosses in a stream. Lists other than [[OwnedList]], boxes, `Result`s, maps and
+    /// sets stand in no other place.
     Stream { of: Box<TypeUse> }
     Char
-    /// `flat` if a result has the elements in one block, laid out as in C.
+    /// `flat` if the elements are one block, laid out as in C.
     List { of: Box<TypeUse>, flat: bool }
     Boxed { of: Box<TypeUse> }
     Outcome { ok: Box<TypeUse>, error: Box<TypeUse> }

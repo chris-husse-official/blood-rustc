@@ -45,6 +45,7 @@ priv fn with_types(f: Function, type: TypeUse) -> TypeUse fails { RustImportFaul
         }
         .Ref { mutable, to } => .Ref { mutable, to: Box.new(with_types(f, to.view())?) }
         .Option(some) => .Option { some: Box.new(with_types(f, some.view())?) }
+        .Tuple(parts) => .Tuple([with_types(f, part)? for part in parts])
         _ => type.clone()
     }
 }
