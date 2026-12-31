@@ -13,12 +13,7 @@ priv struct View {
     priv r#crate: str
     priv types: Vec<TypeDef>
     priv functions: Vec<Function>
-    priv takes: Vec<Take>
 }
-
-/// The wrapper that copies a list of the crate into storage of Blood's and frees the crate's buffer.
-/// There is one for each `element`.
-priv struct Take { priv element: str, priv symbol: str }
 
 priv struct TypeDef {
     priv name: str
@@ -53,7 +48,7 @@ priv enum TypeUse {
     Slice { mutable: bool, element: Box<TypeUse> }
     /// `String`
     OwnedText
-    /// `Vec` of a scalar, by its name in Rust: `usize` and `isize` have take functions of their own.
+    /// `Vec` of a scalar, by its name in Blood
     OwnedList { element: str }
     Ref { mutable: bool, to: Box<TypeUse> }
     Option { some: Box<TypeUse> }
@@ -102,57 +97,13 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
     let functions: Vec<Function> = []
     let list = view.field("functions")?
     while list.next_elem()? is .Some(f) { functions.push(read_function(f)?) }
-    let takes: Vec<Take> = []
-    // A view of a library that gives no lists away can do without.
-    if view.opt_field("takes")? is .Some(list) {
-        let rest = list
-        while rest.next_elem()? is .Some(t) {
-            let take = Take { element: read_element(t.field("of")?)?, symbol: t.field("symbol")?.as_str()? }
-            if takes.any({ other => other.element == take.element }) { fail bad_view("it has two take functions for `${take.element}`") }
-            takes.push(take)
-        }
-    }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, takes }
-    check_takes(view)?
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions }
     check_symbols(view)?
     view
 }
 
-/// Every list that Rust gives away can be taken.
-priv fn check_takes(view: View) fails { RustImportFault } {
-    let elements: Set<str> = Set.new()
-    for t in view.types {
-        match t.kind {
-            .Struct { fields } => for f in fields { add_elements(f.type, mut elements) }
-            .Enum { variants } => for v in variants { for f in v.fields { add_elements(f.type, mut elements) } }
-            _ => ()
-        }
-    }
-    for f in view.functions {
-        add_elements(f.result, mut elements)
-        if f.error is .Some(e) { add_elements(e, mut elements) }
-    }
-    for t in view.takes { let _ = elements.remove(t.element) }
-    for missing in elements.items() { fail bad_view("it has no take function for `$missing`") }
-}
-
-/// Adds the elements of the lists that a value of this type owns itself. A text is a list of `u8`.
-priv fn add_elements(type: TypeUse, mut elements: Set<str>) {
-    match type {
-        .OwnedText => {
-            let _ = elements.insert("u8")
-        }
-        .OwnedList { element } => {
-            let _ = elements.insert(element.clone())
-        }
-        .Option { some } => add_elements(some.view(), mut elements)
-        _ => ()
-    }
-}
-
 priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
-    for t in view.takes { symbols.push(t.symbol.clone()) }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
@@ -236,11 +187,12 @@ priv fn blood_scalar(name: str) -> str {
     }
 }
 
-/// The element of a list that Rust gives away, by its name in Rust.
+/// The element of a list that Rust gives away.
 priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
     let name = c.field("kind")?.as_str()?
-    if blood_scalar(name) == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
-    name
+    let scalar = blood_scalar(name)
+    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
+    scalar
 }
 
 priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, std.json.Bad } {

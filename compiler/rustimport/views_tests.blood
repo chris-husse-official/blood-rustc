@@ -15,31 +15,36 @@ priv const LENDING_VIEW: str = """
 """
 /// As in Rust, a slice of nothing is at an address that is no memory, but aligned and not 0.
 priv const LENDING_C: str = """
-static uint8_t lend(uint64_t *out, const void *start, uint64_t len, uint64_t align) {
-    out[0] = len ? (uint64_t)(uintptr_t)start : align;
+static uint64_t address(const void *start, uint64_t len, uint64_t align) {
+    return len ? (uint64_t)(uintptr_t)start : align;
+}
+static Reply lend(uint64_t *out, const void *start, uint64_t len, uint64_t align) {
     out[1] = len;
-    return OK;
+    return ok(address(start, len, align));
 }
 WRAPPER(Polygon__points)(uint64_t *out, const Polygon *self) { return lend(out, self->points, self->len, 8); }
 WRAPPER(Polygon__label)(uint64_t *out, const Polygon *self) {
-    out[0] = self->len > 0;
-    return self->len > 0 ? lend(out + 1, self->name, self->name_len, 1) : OK;
+    if (self->len == 0) return ok(0);
+    out[1] = address(self->name, self->name_len, 1);
+    out[2] = self->name_len;
+    return ok(1);
 }
 WRAPPER(Polygon__checked_name)(uint64_t *out, const Polygon *self) {
-    if (self->len == 0) { out[0] = 0; out[1] = 0; return ERR; }
+    if (self->len == 0) { out[1] = 0; return err(0); }
     return lend(out, self->name, self->name_len, 1);
 }
-WRAPPER(Polygon__keeps_text)(uint64_t *out, const Polygon *self, const char *text, uint64_t len) {
-    out[0] = text == self->name && len == self->name_len;
-    return OK;
+WRAPPER(Polygon__keeps_text)(const Polygon *self, const char *text, uint64_t len) {
+    return ok(text == self->name && len == self->name_len);
 }
 WRAPPER(after)(uint64_t *out, const char *text, uint64_t len, uint64_t skip) {
     uint64_t from = skip < len ? skip : len;
     return lend(out, text + from, len - from, 1);
 }
 WRAPPER(rest)(uint64_t *out, const Point *points, uint64_t len) {
-    out[0] = len > 0;
-    return len > 0 ? lend(out + 1, points + 1, len - 1, 8) : OK;
+    if (len == 0) return ok(0);
+    out[1] = address(points + 1, len - 1, 8);
+    out[2] = len - 1;
+    return ok(1);
 }
 WRAPPER(zeroed)(uint64_t *out, int32_t *values, uint64_t len) {
     if (len) values[0] = 0;

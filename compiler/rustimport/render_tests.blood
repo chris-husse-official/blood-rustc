@@ -3,7 +3,7 @@ namespace blood.rustimport
 
 /// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
 priv fn demo_view(types: str, functions: str) -> str {
-    "{\"schema_version\": 1, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+    "{\"schema_version\": 2, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
 }
 
 /// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
@@ -17,12 +17,6 @@ priv fn demo_ref(name: str, mutable: bool) -> str { "{\"kind\": \"ref\", \"mut\"
 priv fn demo_param(name: str, type: str) -> str { "{\"name\": \"$name\", \"type\": $type}" }
 priv fn demo_returns(result: str) -> str { "\"result\": $result, \"error\": null, \"borrows\": null" }
 
-/// [[demo_view]] with a take function for the elements of `lists`.
-priv fn demo_lists(types: str, functions: str, lists: [str]) -> str {
-    let takes = std.text.join([demo_take(of, "0take_$of") for of in lists], ", ")
-    demo_view(types, functions).replace("\"skipped\"", "\"takes\": [$takes], \"skipped\"")
-}
-priv fn demo_take(of: str, name: str) -> str { "{\"of\": {\"kind\": \"$of\"}, \"symbol\": \"__blood_demo__$name\"}" }
 priv fn demo_vec(of: str) -> str { "{\"kind\": \"vec\", \"of\": {\"kind\": \"$of\"}}" }
 
 priv const U64: str = "{\"kind\": \"u64\"}"
@@ -47,7 +41,7 @@ priv fn full_view() -> str {
         demo_fn("Rope", "text", demo_param("self", demo_ref("Rope", false)), "\"result\": $TEXT, \"error\": null, \"borrows\": 0")
         demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), "\"result\": ${demo_named("Cut")}, \"error\": null, \"borrows\": 0")
     ]
-    demo_lists("$REPORT, $MESSAGE, $OPAQUE", std.text.join(functions, ", "), ["u8", "u32"])
+    demo_view("$REPORT, $MESSAGE, $OPAQUE", std.text.join(functions, ", "))
 }
 
 priv fn geom() -> Rendered needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, RustImportFault } {
@@ -81,17 +75,16 @@ priv struct PolygonRaw { priv words: [u64; 8] }
         assert source.contains("""
 pub fn Polygon.release(move this: Polygon) needs { Rust } {
     let Polygon { cell, pin: _ } = move this
-    let status = Rust.Polygon__drop(mut cell.view_of_mut())
-    assert status == 0
+    let reply = Rust.Polygon__drop(mut cell.view_of_mut())
+    assert reply.status == 0
 }
 """)
         assert source.contains("priv struct DropCounterRaw { priv words: [u64; 1] }")
         assert source.contains("""
 pub fn DropCounter.new() -> DropCounter needs { Rust } {
-    let out: [u64; 1] = [0; 1]
-    let slot = std.Box.new(DropCounterRaw { words: [0; 1] })
-    let status = Rust.DropCounter__new(mut out, mut slot.view_of_mut())
-    assert status == 0
+    let slot = std.rust.slot<DropCounterRaw>()
+    let reply = Rust.DropCounter__new(mut slot.view_of_mut())
+    assert reply.status == 0
     DropCounter { cell: move slot, pin: std.Pinned {} }
 }
 """)
@@ -120,19 +113,19 @@ test "renders_mut_as_write" {
         for (method, params) in [("count_drop", "counter: DropCounter"), ("push", "p: Point"), ("extend", "ps: [Point]")] {
             let head = "pub fn Polygon.$method(mut this: Polygon, $params) needs { Rust } {\n"
             let body = source[source.find(head)?..]
-            assert body[..body.find("\n}\n")?].contains("Rust.Polygon__$method(mut out, mut this.cell.view_of_mut(), ")
+            assert body[..body.find("\n}\n")?].contains("Rust.Polygon__$method(mut this.cell.view_of_mut(), ")
         }
-        for method in ["len", "touch", "touches", "winding", "area"] {
-            assert source.contains("Rust.Polygon__$method(mut out, this.cell.view_of())")
+        for method in ["len", "touch", "touches", "winding"] {
+            assert source.contains("Rust.Polygon__$method(this.cell.view_of())")
         }
         // The wrapper's own parameter says the same, so nothing can lend it read-only.
-        assert source.contains("priv fn Polygon__push(@ptr mut out: [u64], @ptr mut a0: [PolygonRaw], @ptr a1: [u64]) -> u8")
-        assert source.contains("priv fn Polygon__touch(@ptr mut out: [u64], @ptr a0: [PolygonRaw]) -> u8")
+        assert source.contains("priv fn Polygon__push(@ptr mut a0: [PolygonRaw], a1_0: u64, a1_1: u64) -> Reply")
+        assert source.contains("priv fn Polygon__touch(@ptr a0: [PolygonRaw]) -> Reply")
     }
     let source = render(demo_view(OPAQUE, demo_fn("Cut", "grow", demo_param("self", demo_ref("Cut", true)), demo_returns(UNIT))))?.source
     assert source.contains("pub fn Cut.grow(mut this: Cut) needs { Rust } {")
-    assert source.contains("Rust.Cut__grow(mut out, mut this.raw)")
-    assert source.contains("priv fn Cut__grow(@ptr mut out: [u64], mut a0: CutRaw) -> u8")
+    assert source.contains("Rust.Cut__grow(mut this.raw)")
+    assert source.contains("priv fn Cut__grow(mut a0: CutRaw) -> Reply")
 }
 
 test "renders_ops_priv" {
@@ -157,9 +150,10 @@ test "renders_result_as_fails" {
 /// `geom::Polygon::area`
 pub fn Polygon.area(this: Polygon) -> f64 needs { Rust } fails { GeomError } {
     let out: [u64; 2] = [0; 2]
-    let status = Rust.Polygon__area(mut out, this.cell.view_of())
-    assert status < 2
-    if status == 1 { fail decode_GeomError(out, 0) }
+    let reply = Rust.Polygon__area(mut out, this.cell.view_of())
+    assert reply.status < 2
+    out[0] = reply.word
+    if reply.status == 1 { fail decode_GeomError(out, 0) }
     std.f64.from_bits(out[0])
 }
 """)
@@ -196,16 +190,16 @@ priv fn decode_GeomError(words: [u64], at: u64) -> GeomError {
         assert source.contains("""
 pub fn Polygon.point(this: Polygon, i: u64) -> std.Option<Point> needs { Rust } {
     let out: [u64; 3] = [0; 3]
-    let status = Rust.Polygon__point(mut out, this.cell.view_of(), i)
-    assert status == 0
+    let reply = Rust.Polygon__point(mut out, this.cell.view_of(), i)
+    assert reply.status == 0
+    out[0] = reply.word
     if out[0] == 0 { .None } else { .Some(decode_Point(out, 1)) }
 }
 """)
         assert source.contains("""
 pub fn Polygon.touch(this: Polygon) needs { Rust } {
-    let out: [u64; 1] = [0; 1]
-    let status = Rust.Polygon__touch(mut out, this.cell.view_of())
-    assert status == 0
+    let reply = Rust.Polygon__touch(this.cell.view_of())
+    assert reply.status == 0
 }
 """)
     }
@@ -224,11 +218,11 @@ test "objects_by_value_leave_their_storage" {
     let source = render(demo_view(OPAQUE, demo_fn("Rope", "join", "${demo_param("self", demo_named("Rope"))}, ${demo_param("by", demo_named("Cut"))}", demo_returns("{\"kind\": \"option\", \"of\": ${demo_named("Rope")}}"))))?.source
     assert source.contains("""
 pub fn Rope.join(move this: Rope, by: Cut) -> std.Option<Rope> needs { Rust } {
-    let out: [u64; 1] = [0; 1]
-    let slot = std.Box.new(RopeRaw { words: [0; 2] })
+    let slot = std.rust.slot<RopeRaw>()
     let Rope { cell: this_cell, pin: _ } = move this
-    let status = Rust.Rope__join(mut out, mut slot.view_of_mut(), mut this_cell.view_of_mut(), by.raw)
-    assert status == 0
+    let reply = Rust.Rope__join(mut slot.view_of_mut(), mut this_cell.view_of_mut(), by.raw)
+    assert reply.status == 0
+    let out: [u64; 1] = [reply.word]
     if out[0] == 0 { .None } else { .Some(Rope { cell: move slot, pin: std.Pinned {} }) }
 }
 """)
@@ -335,8 +329,9 @@ test "renders_lent_text_and_slices" {
 /// `geom::Polygon::name`
 pub fn Polygon.name(this: Polygon) -> view str from { this } needs { Rust } {
     let out: [u64; 2] = [0; 2]
-    let status = Rust.Polygon__name(mut out, this.cell.view_of())
-    assert status == 0
+    let reply = Rust.Polygon__name(mut out, this.cell.view_of())
+    assert reply.status == 0
+    out[0] = reply.word
     lend_str(this, out[0], out[1])
 }
 """)
@@ -379,63 +374,44 @@ test "borrows_blood_cannot_follow_are_left_out" {
 
 test "renders_owned_text" {
     let functions = "${demo_fn("", "echo", demo_param("text", TEXT), demo_returns(STRING))}, ${demo_fn("", "find", "", demo_returns("{\"kind\": \"option\", \"of\": $STRING}"))}"
-    let r = render(demo_lists("", functions, ["u8"]))?
+    let r = render(demo_view("", functions))?
     assert r.skipped.is_empty()
     assert r.source.contains("""
 /// `demo::echo`
 pub fn echo(text: str) -> str needs { Rust } {
     let out: [u64; 3] = [0; 3]
-    let status = Rust.echo(mut out, text_bytes(text), text.len())
-    assert status == 0
-    take_text(out, 0)
+    let reply = Rust.echo(mut out, text_bytes(text), text.len())
+    assert reply.status == 0
+    out[0] = reply.word
+    std.rust.text(out[0], out[1], out[2])
 }
 """)
     assert r.source.contains("    let out: [u64; 4] = [0; 4]\n")
-    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(take_text(out, 1)) }\n")
-    // One buffer, which the text takes over.
-    assert r.source.contains("""
-priv fn take_text(words: [u64], at: u64) -> str needs { Rust } {
-    let assert .Ok(text) = try take_u8(words, at).into_str()
-    text
-}
-""")
+    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(std.rust.text(out[1], out[2], out[3])) }\n")
 }
 
 test "renders_owned_lists" {
     let functions: Vec<str> = [demo_fn("", "all_$of", "", demo_returns(demo_vec(of))) for of in ["u32", "usize", "isize", "bool", "f64"]]
-    let r = render(demo_lists("", std.text.join(functions, ", "), ["bool", "f64", "isize", "u32", "u64", "usize"]))?
+    let r = render(demo_view("", std.text.join(functions, ", ")))?
     assert r.skipped.is_empty()
     assert r.source.contains("""
 pub fn all_u32() -> std.Vec<u32> needs { Rust } {
     let out: [u64; 3] = [0; 3]
-    let status = Rust.all_u32(mut out)
-    assert status == 0
-    take_u32(out, 0)
+    let reply = Rust.all_u32(mut out)
+    assert reply.status == 0
+    out[0] = reply.word
+    std.rust.vec<u32>(out[0], out[1], out[2])
 }
 """)
-    assert r.source.contains("""
-priv fn take_u32(words: [u64], at: u64) -> std.Vec<u32> needs { Rust } {
-    let parts: [u64; 3] = [words[at], words[at + 1], words[at + 2]]
-    let list: std.Vec<u32> = std.Vec.filled(parts[1], 0)
-    let status = Rust.take_u32(parts, mut list)
-    assert status == 0
-    list
-}
-""")
-    assert r.source.contains("    priv fn take_u32(@ptr parts: [u64], @ptr mut list: [u32]) -> u8 = \"__blood_demo__0take_u32\"\n")
-    // 64 bits in Blood, but with a take function of its own.
-    assert r.source.contains("pub fn all_usize() -> std.Vec<u64> needs") && r.source.contains("pub fn all_isize() -> std.Vec<i64> needs")
-    assert r.source.contains("    priv fn take_usize(@ptr parts: [u64], @ptr mut list: [u64]) -> u8 = \"__blood_demo__0take_usize\"\n")
-    assert r.source.contains("priv fn take_bool(words: [u64], at: u64) -> std.Vec<bool> needs") && r.source.contains("std.Vec.filled(parts[1], false)")
-    assert r.source.contains("priv fn take_f64(words: [u64], at: u64) -> std.Vec<f64> needs") && r.source.contains("std.Vec.filled(parts[1], 0.0)")
-    // Nothing for what no result has.
-    assert !r.source.contains("take_u64") && !r.source.contains("take_text")
+    // 64 bits in Blood.
+    assert r.source.contains("pub fn all_usize() -> std.Vec<u64> needs") && r.source.contains("    std.rust.vec<u64>(out[0]")
+    assert r.source.contains("pub fn all_isize() -> std.Vec<i64> needs") && r.source.contains("    std.rust.vec<i64>(out[0]")
 }
 
 test "plain_data_can_own_text_and_lists" {
     let rejected = "{\"name\": \"Rejected\", \"kind\": \"enum\", \"variants\": [{\"name\": \"Empty\", \"fields\": []}, {\"name\": \"In\", \"fields\": [{\"name\": \"0\", \"type\": ${demo_named("Report")}}, {\"name\": \"1\", \"type\": $STRING}]}]}"
     let report = demo_fn("", "report", "", "\"result\": ${demo_named("Report")}, \"error\": ${demo_named("Rejected")}, \"borrows\": null")
-    let r = render(demo_lists("$REPORT, $rejected", report, ["u32", "u8"]))?
+    let r = render(demo_view("$REPORT, $rejected", report))?
     assert r.skipped.is_empty()
     // It is not `Copy`, and Rust never takes it back.
     assert r.source.contains("""
@@ -447,8 +423,8 @@ pub struct Report {
     pub words: u64
 }
 
-priv fn decode_Report(words: [u64], at: u64) -> Report needs { Rust } {
-    Report { text: take_text(words, at), sizes: if words[at + 3] == 0 { .None } else { .Some(take_u32(words, at + 4)) }, words: words[at + 7] }
+priv fn decode_Report(words: [u64], at: u64) -> Report {
+    Report { text: std.rust.text(words[at], words[at + 1], words[at + 2]), sizes: if words[at + 3] == 0 { .None } else { .Some(std.rust.vec<u32>(words[at + 4], words[at + 5], words[at + 6])) }, words: words[at + 7] }
 }
 """)
     assert !r.source.contains("encode_")
@@ -459,20 +435,20 @@ pub enum Rejected {
     In(Report, str)
 }
 
-priv fn decode_Rejected(words: [u64], at: u64) -> Rejected needs { Rust } {
+priv fn decode_Rejected(words: [u64], at: u64) -> Rejected {
     assert words[at] < 2
     match words[at] {
         0 => .Empty
-        _ => .In(decode_Report(words, at + 1), take_text(words, at + 9))
+        _ => .In(decode_Report(words, at + 1), std.rust.text(words[at + 9], words[at + 10], words[at + 11]))
     }
 }
 """)
     assert r.source.contains("    let out: [u64; 12] = [0; 12]\n")
-    assert r.source.contains("    if status == 1 { fail decode_Rejected(out, 0) }\n    decode_Report(out, 0)\n")
+    assert r.source.contains("    if reply.status == 1 { fail decode_Rejected(out, 0) }\n    decode_Report(out, 0)\n")
 }
 
 test "renders_message_error" {
-    let r = render(demo_lists(MESSAGE, demo_fn("", "run", "", "\"result\": $UNIT, \"error\": ${demo_named("Fault")}, \"borrows\": null"), ["u8"]))?
+    let r = render(demo_view(MESSAGE, demo_fn("", "run", "", "\"result\": $UNIT, \"error\": ${demo_named("Fault")}, \"borrows\": null")))?
     assert r.skipped.is_empty()
     assert r.source.contains("""
 /// The error `Fault` of `demo`, of which Rust gives the text.
@@ -481,16 +457,17 @@ pub struct Fault {
     pub message: str
 }
 
-priv fn decode_Fault(words: [u64], at: u64) -> Fault needs { Rust } {
-    Fault { message: take_text(words, at) }
+priv fn decode_Fault(words: [u64], at: u64) -> Fault {
+    Fault { message: std.rust.text(words[at], words[at + 1], words[at + 2]) }
 }
 """)
     assert r.source.contains("""
 pub fn run() needs { Rust } fails { Fault } {
     let out: [u64; 3] = [0; 3]
-    let status = Rust.run(mut out)
-    assert status < 2
-    if status == 1 { fail decode_Fault(out, 0) }
+    let reply = Rust.run(mut out)
+    assert reply.status < 2
+    out[0] = reply.word
+    if reply.status == 1 { fail decode_Fault(out, 0) }
 }
 """)
 }
@@ -504,33 +481,72 @@ test "owned_text_stays_out_of_parameters" {
         demo_fn("", "all", demo_param("rs", "{\"kind\": \"slice\", \"mut\": false, \"of\": ${demo_named("Report")}}"), demo_returns(UNIT)),
         demo_fn("", "fallible", "", "\"result\": $UNIT, \"error\": {\"kind\": \"option\", \"of\": $STRING}, \"borrows\": null"),
     ]
-    let r = render(demo_lists(REPORT, std.text.join(functions, ", "), ["u32", "u8"]))?
+    let r = render(demo_view(REPORT, std.text.join(functions, ", ")))?
     assert skipped_items(r) == "text, list, Report::len, maybe, all, fallible"
     assert why_skipped(r, "text") == "takes `s`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
     assert why_skipped(r, "Report::len") == "takes `self`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
     assert why_skipped(r, "fallible") == "fails with `std.Option<str>`: a Blood failure is an exposed struct or enum"
 }
 
-test "take_functions_are_the_view's" {
-    let echo = demo_fn("", "echo", "", demo_returns(STRING))
-    assert refusal(demo_view("", echo)) == "bad view: it has no take function for `u8`"
-    assert refusal(demo_lists(REPORT, "", ["u8"])) == "bad view: it has no take function for `u32`"
-    assert refusal(demo_lists(MESSAGE, "", [])) == "bad view: it has no take function for `u8`"
-    assert refusal(demo_lists("", echo, ["u8", "u8"])) == "bad view: it has two take functions for `u8`"
-    assert refusal(demo_lists("", echo, ["u8", "str"])) == "bad view: a list of `str`, and Rust only gives lists of scalars"
-    assert refusal(demo_lists("", demo_fn("", "all", "", demo_returns(demo_vec("string"))), ["u8"])).contains("a list of `string`")
-    for symbol in ["", "0take u8", "0take_u8\\n", "x\\\" fn y"] {
-        assert refusal(demo_lists("", echo, ["u8"]).replace("0take_u8", symbol)).contains("is not one of `demo`")
+test "lists_hold_scalars" {
+    for of in ["str", "string"] {
+        assert refusal(demo_view("", demo_fn("", "all", "", demo_returns(demo_vec(of))))) == "bad view: a list of `$of`, and Rust only gives lists of scalars"
     }
-    assert refusal(demo_lists("", echo, ["u8"]).replace("__blood_demo__0take_u8", "malloc")) == "bad view: the symbol `malloc` is not one of `demo`"
-    assert refusal(demo_lists("", echo, ["u8"]).replace("0take_u8", "echo")) == "bad view: two functions have the symbol `__blood_demo__echo`"
-    // Any other name of the crate comes first.
-    let functions = "$echo, ${demo_fn("", "take_u8", "", demo_returns(demo_vec("u8")))}, ${demo_fn("", "take_text", demo_param("take_u8_", U64), demo_returns(STRING))}"
-    let r = render(demo_lists("", functions, ["u8"]))?
-    assert r.skipped.is_empty()
-    assert r.source.contains("pub fn take_u8() -> std.Vec<u8> needs") && r.source.contains("priv fn take_u8_(words: [u64], at: u64)")
-    assert r.source.contains("pub fn take_text(take_u8__: u64) -> str needs") && r.source.contains("    take_text_(out, 0)\n")
-    assert r.source.contains("    priv fn take_u8_(@ptr parts: [u64], @ptr mut list: [u8]) -> u8 = \"__blood_demo__0take_u8\"\n")
+}
+
+/// Up to four words of a plain argument are parameters of their own.
+test "plain_arguments_as_words" {
+    let types: Vec<str> = []
+    let functions: Vec<str> = []
+    for n in [0u64, 1, 4, 5] {
+        let fields = std.text.join(["{\"name\": \"f$i\", \"type\": $U64}" for i in 0..n], ", ")
+        types.push("{\"name\": \"P$n\", \"kind\": \"struct\", \"fields\": [$fields]}")
+        functions.push(demo_fn("", "use$n", "${demo_param("p", demo_named("P$n"))}, ${demo_param("x", U64)}", demo_returns(demo_named("P$n"))))
+    }
+    let source = render(demo_view(std.text.join(types, ", "), std.text.join(functions, ", ")))?.source
+    // Neither parameter nor result has a word.
+    assert source.contains("""
+pub fn use0(p: P0, x: u64) -> P0 needs { Rust } {
+    let reply = Rust.use0(x)
+    assert reply.status == 0
+    let out: [u64; 1] = [reply.word]
+    decode_P0(out, 0)
+}
+""")
+    assert source.contains("    let reply = Rust.use1(p.f0, x)\n")
+    assert source.contains("    priv fn use1(a0_0: u64, a1: u64) -> Reply = ")
+    assert source.contains("    let reply = Rust.use4(mut out, p.f0, p.f1, p.f2, p.f3, x)\n")
+    assert source.contains("    priv fn use4(@ptr mut out: [u64], a0_0: u64, a0_1: u64, a0_2: u64, a0_3: u64, a1: u64) -> Reply = ")
+    assert source.contains("    let p_words: [u64; 5] = [0; 5]\n    encode_P5(p, mut p_words, 0)\n    let reply = Rust.use5(mut out, p_words, x)\n")
+    assert source.contains("    priv fn use5(@ptr mut out: [u64], @ptr a0: [u64], a1: u64) -> Reply = ")
+}
+
+/// What has variants is put into words first, and an `Option` of three words still fits.
+test "plain_arguments_with_variants" {
+    let types = "{\"name\": \"Pair\", \"kind\": \"struct\", \"fields\": [{\"name\": \"a\", \"type\": {\"kind\": \"i8\"}}, {\"name\": \"if\", \"type\": {\"kind\": \"f32\"}}]}"
+    let params = "${demo_param("p", demo_named("Pair"))}, ${demo_param("q", "{\"kind\": \"option\", \"of\": ${demo_named("Pair")}}")}"
+    let source = render(demo_view(types, demo_fn("", "both", params, demo_returns(UNIT))))?.source
+    assert source.contains("""
+pub fn both(p: Pair, q: std.Option<Pair>) needs { Rust } {
+    let q_words: [u64; 3] = [0; 3]
+    if q is .Some(some) {
+        q_words[0] = 1
+        encode_Pair(some, mut q_words, 1)
+    }
+    let reply = Rust.both(p.a.to_u64(), p.r#if.to_bits().to_u64(), q_words[0], q_words[1], q_words[2])
+    assert reply.status == 0
+}
+""")
+    assert source.contains("    priv fn both(a0_0: u64, a0_1: u64, a1_0: u64, a1_1: u64, a1_2: u64) -> Reply = ")
+}
+
+/// Any name of the crate comes first.
+test "reply_makes_way" {
+    let replied = demo_fn("", "ask", demo_param("reply", demo_named("Reply")), demo_returns(U64))
+    let source = render(demo_view("{\"name\": \"Reply\", \"kind\": \"struct\", \"fields\": []}", replied))?.source
+    assert source.contains("\n@repr(C) @derive(std.Copy)\npriv struct Reply_ { priv status: u64, priv word: u64 }\n")
+    assert source.contains("pub fn ask(reply: Reply) -> u64 needs { Rust } {\n    let reply_ = Rust.ask()\n    assert reply_.status == 0\n")
+    assert source.contains("    priv fn ask() -> Reply_ = ")
 }
 
 test "refuses_opaque_errors" {
@@ -544,7 +560,7 @@ test "refuses_opaque_errors" {
 test "rejects_bad_schema" {
     let view = demo_view("", "")
     assert refusal(view) == "rendered"
-    assert refusal(view.replace("\"schema_version\": 1", "\"schema_version\": 7")) == "bad view: schema_version 7, and this Blood reads 1"
+    assert refusal(view.replace("\"schema_version\": 2", "\"schema_version\": 7")) == "bad view: schema_version 7, and this Blood reads 2"
     assert refusal("{").starts_with("bad view: ")
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
@@ -596,7 +612,7 @@ test "only_names_get_into_the_source" {
 test "no_unsafe_in_output" {
     provide { std.sys.SystemFs } {
         let full = render(full_view())?
-        assert full.skipped.is_empty() && full.source.contains("take_text") && full.source.contains("lend_str") && full.source.contains("lend_u64")
+        assert full.skipped.is_empty() && full.source.contains("std.rust.text(") && full.source.contains("std.rust.vec<u32>(") && full.source.contains("lend_str") && full.source.contains("lend_u64")
         for source in [geom()?.source, full.source] {
             assert !source.contains("Unsafe") && !source.contains("Ptr") && !source.contains("from_raw")
         }
@@ -622,7 +638,7 @@ test "names_stay_apart" {
     assert r.source.contains("priv struct RopeRaw_ { priv words: [u64; 1] }")
     assert r.source.contains("priv cell: std.Box<RopeRaw_>")
     assert r.source.contains("pub struct RopeRaw {\n    pub r#if: u64\n}")
-    assert r.source.contains("pub fn Rope.r#move(this_: Rope, this: u64, out: u64, std_: u64, r#match: u64, arg5: u64) needs { Rust } {\n    let out_: [u64; 1] = [0; 1]\n    let status = Rust.Rope__move(mut out_, this_.cell.view_of(), this, out, std_, r#match, arg5)")
+    assert r.source.contains("pub fn Rope.r#move(this_: Rope, this: u64, out: u64, std_: u64, r#match: u64, arg5: u64) needs { Rust } {\n    let reply = Rust.Rope__move(this_.cell.view_of(), this, out, std_, r#match, arg5)")
     assert r.source.contains("pub fn r#loop(arg0: u64) -> u64 needs { Rust } {")
     assert r.source.split("fn Rope.release(").len() == 2
     assert skipped_items(r) == "u64, Rust, Never, Rope::release, Rope::clone, RopeRaw, get, never"

@@ -15,10 +15,7 @@ priv const TEXT_BYTE_VIEW: str = """
 {"owner": null, "name": "text_byte", "symbol": "__blood_geom__text_byte", "params": [{"name": "text", "type": {"kind": "str"}}, {"name": "at", "type": {"kind": "u64"}}], "result": {"kind": "u64"}, "error": null, "borrows": null},
 """
 priv const TEXT_BYTE_C: str = """
-WRAPPER(text_byte)(uint64_t *out, const uint8_t *text, uint64_t len, uint64_t at) {
-    out[0] = at < len ? text[at] : 256;
-    return OK;
-}
+WRAPPER(text_byte)(const uint8_t *text, uint64_t len, uint64_t at) { return ok(at < len ? text[at] : 256); }
 """
 
 /// The fixture's checkout, whose package `geomapp` holds `app` and finds a standard library.
@@ -202,8 +199,8 @@ test "stale_view_refused_by_check" {
         assert c.check()?.contains("describes a library built for aarch64-apple-darwin")
         blood.drive.b2b_put(repo, view, text.replace("__blood_geom__midpoint", "system"))
         assert c.check()?.contains("the symbol `system` is not one of `geom`")
-        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 1", "\"schema_version\": 2"))
-        assert c.check()?.contains("schema_version 2")
+        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 2", "\"schema_version\": 1"))
+        assert c.check()?.contains("schema_version 1")
         std.sys.Fs.remove("$repo/$view")?
         assert c.check()?.contains("$view: is missing: rerun `cargo blood build`")
     }

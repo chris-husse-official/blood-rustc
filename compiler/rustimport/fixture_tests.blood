@@ -84,20 +84,23 @@ priv fn rebuild_fixture(checkout: TestCheckout, view_text: str, c_source: str) n
 /// name as a word holding its bytes.
 priv const CONTRACT_APP: str = r#"namespace geomapp
 
+@repr(C) @derive(Copy)
+struct Reply { status: u64, word: u64 }
+
 extern service Geom {
-    fn midpoint(@ptr mut out: [u64], @ptr a: [u64], @ptr b: [u64]) -> u8 = "__blood_geom__midpoint"
-    fn counter_new(@ptr mut out: [u64], @ptr mut slot: [u64]) -> u8 = "__blood_geom__DropCounter__new"
-    fn counter_drops(@ptr mut out: [u64], @ptr counter: [u64]) -> u8 = "__blood_geom__DropCounter__drops"
-    fn counter_drop(@ptr mut counter: [u64]) -> u8 = "__blood_geom__DropCounter__drop"
-    fn polygon_new(@ptr mut out: [u64], @ptr mut slot: [u64], @ptr name: [u64], name_len: u64) -> u8 = "__blood_geom__Polygon__new"
-    fn count_drop(@ptr mut out: [u64], @ptr mut polygon: [u64], @ptr counter: [u64]) -> u8 = "__blood_geom__Polygon__count_drop"
-    fn push(@ptr mut out: [u64], @ptr mut polygon: [u64], @ptr p: [u64]) -> u8 = "__blood_geom__Polygon__push"
-    fn area(@ptr mut out: [u64], @ptr polygon: [u64]) -> u8 = "__blood_geom__Polygon__area"
-    fn point(@ptr mut out: [u64], @ptr polygon: [u64], i: u64) -> u8 = "__blood_geom__Polygon__point"
-    fn point_or_panic(@ptr mut out: [u64], @ptr polygon: [u64], i: u64) -> u8 = "__blood_geom__Polygon__point_or_panic"
-    fn touch(@ptr mut out: [u64], @ptr polygon: [u64]) -> u8 = "__blood_geom__Polygon__touch"
-    fn touches(@ptr mut out: [u64], @ptr polygon: [u64]) -> u8 = "__blood_geom__Polygon__touches"
-    fn polygon_drop(@ptr mut polygon: [u64]) -> u8 = "__blood_geom__Polygon__drop"
+    fn midpoint(@ptr mut out: [u64], ax: u64, ay: u64, bx: u64, by: u64) -> Reply = "__blood_geom__midpoint"
+    fn counter_new(@ptr mut slot: [u64]) -> Reply = "__blood_geom__DropCounter__new"
+    fn counter_drops(@ptr counter: [u64]) -> Reply = "__blood_geom__DropCounter__drops"
+    fn counter_drop(@ptr mut counter: [u64]) -> Reply = "__blood_geom__DropCounter__drop"
+    fn polygon_new(@ptr mut out: [u64], @ptr mut slot: [u64], @ptr name: [u64], name_len: u64) -> Reply = "__blood_geom__Polygon__new"
+    fn count_drop(@ptr mut polygon: [u64], @ptr counter: [u64]) -> Reply = "__blood_geom__Polygon__count_drop"
+    fn push(@ptr mut polygon: [u64], x: u64, y: u64) -> Reply = "__blood_geom__Polygon__push"
+    fn area(@ptr mut out: [u64], @ptr polygon: [u64]) -> Reply = "__blood_geom__Polygon__area"
+    fn point(@ptr mut out: [u64], @ptr polygon: [u64], i: u64) -> Reply = "__blood_geom__Polygon__point"
+    fn point_or_panic(@ptr mut out: [u64], @ptr polygon: [u64], i: u64) -> Reply = "__blood_geom__Polygon__point_or_panic"
+    fn touch(@ptr polygon: [u64]) -> Reply = "__blood_geom__Polygon__touch"
+    fn touches(@ptr polygon: [u64]) -> Reply = "__blood_geom__Polygon__touches"
+    fn polygon_drop(@ptr mut polygon: [u64]) -> Reply = "__blood_geom__Polygon__drop"
 }
 
 fn want(ok: bool) { let q: u64 = 1 / (if ok { 1 } else { 0 }); let _ = q }
@@ -115,8 +118,8 @@ const SIX: u64 = 0x4018000000000000
 test "plain values cross as words" {
     provide { Geom } {
         let out: [u64; 2] = [0; 2]
-        want(Geom.midpoint(mut out, [ONE, MINUS_TWO], [TWO, FOUR]) == 0)
-        want(out[0] == ONE_AND_HALF && out[1] == ONE)
+        let r = Geom.midpoint(mut out, ONE, MINUS_TWO, TWO, FOUR)
+        want(r.status == 0 && r.word == ONE_AND_HALF && out[1] == ONE)
     }
 }
 
@@ -124,17 +127,22 @@ test "status and words of a result" {
     provide { Geom } {
         let out: [u64; 4] = [9; 4]
         let cell: [u64; 8] = [0; 8]
-        want(Geom.polygon_new(mut out, mut cell, [0], 0) == 1 && out[0] == 1)
+        let r = Geom.polygon_new(mut out, mut cell, [0], 0)
+        want(r.status == 1 && r.word == 1)
         want(cell[0] == 0)
-        want(Geom.polygon_new(mut out, mut cell, [0x697274], 3) == 0)
-        for x in [ZERO, FOUR] { want(Geom.push(mut out, mut cell, [x, ZERO]) == 0) }
-        want(Geom.area(mut out, cell) == 1 && out[0] == 0 && out[1] == 2)
-        want(Geom.push(mut out, mut cell, [FOUR, THREE]) == 0)
-        want(Geom.area(mut out, cell) == 0 && out[0] == SIX)
-        want(Geom.point(mut out, cell, 2) == 0 && out[0] == 1 && out[1] == FOUR && out[2] == THREE)
-        want(Geom.point(mut out, cell, 3) == 0 && out[0] == 0)
-        want(Geom.point_or_panic(mut out, cell, 3) == 2)
-        want(Geom.polygon_drop(mut cell) == 0)
+        want(Geom.polygon_new(mut out, mut cell, [0x697274], 3).status == 0)
+        for x in [ZERO, FOUR] { want(Geom.push(mut cell, x, ZERO).status == 0) }
+        let few = Geom.area(mut out, cell)
+        want(few.status == 1 && few.word == 0 && out[1] == 2)
+        want(Geom.push(mut cell, FOUR, THREE).status == 0)
+        let area = Geom.area(mut out, cell)
+        want(area.status == 0 && area.word == SIX)
+        let third = Geom.point(mut out, cell, 2)
+        want(third.status == 0 && third.word == 1 && out[1] == FOUR && out[2] == THREE)
+        let fourth = Geom.point(mut out, cell, 3)
+        want(fourth.status == 0 && fourth.word == 0)
+        want(Geom.point_or_panic(mut out, cell, 3).status == 2)
+        want(Geom.polygon_drop(mut cell).status == 0)
     }
 }
 
@@ -142,24 +150,24 @@ test "objects live in the caller's storage and are dropped there" {
     provide { Geom } {
         let out: [u64; 2] = [0; 2]
         let drops: [u64; 1] = [0]
-        want(Geom.counter_new(mut out, mut drops) == 0)
+        want(Geom.counter_new(mut drops).status == 0)
         let counted: [u64; 8] = [0; 8]
         let other: [u64; 8] = [0; 8]
-        want(Geom.polygon_new(mut out, mut counted, [0x61], 1) == 0)
-        want(Geom.polygon_new(mut out, mut other, [0x62], 1) == 0)
-        want(Geom.count_drop(mut out, mut counted, drops) == 0)
+        want(Geom.polygon_new(mut out, mut counted, [0x61], 1).status == 0)
+        want(Geom.polygon_new(mut out, mut other, [0x62], 1).status == 0)
+        want(Geom.count_drop(mut counted, drops).status == 0)
         // A change through a shared borrow is still there after the owner moved.
-        want(Geom.touch(mut out, counted) == 0)
+        want(Geom.touch(counted).status == 0)
         let moved = move counted
-        want(Geom.touch(mut out, moved) == 0)
-        want(Geom.touches(mut out, moved) == 0 && out[0] == 2)
-        want(Geom.touches(mut out, other) == 0 && out[0] == 0)
+        want(Geom.touch(moved).status == 0)
+        want(Geom.touches(moved).word == 2)
+        want(Geom.touches(other).word == 0)
         // Only the polygon that got the counter is counted, and once.
-        want(Geom.polygon_drop(mut other) == 0)
-        want(Geom.counter_drops(mut out, drops) == 0 && out[0] == 0)
-        want(Geom.polygon_drop(mut moved) == 0)
-        want(Geom.counter_drops(mut out, drops) == 0 && out[0] == 1)
-        want(Geom.counter_drop(mut drops) == 0)
+        want(Geom.polygon_drop(mut other).status == 0)
+        want(Geom.counter_drops(drops).word == 0)
+        want(Geom.polygon_drop(mut moved).status == 0)
+        want(Geom.counter_drops(drops).word == 1)
+        want(Geom.counter_drop(mut drops).status == 0)
     }
 }
 "#
@@ -182,17 +190,21 @@ test "fixture_follows_contract" {
 /// Calls one wrapper; `DECOY_C` answers it with another status.
 priv const MIDPOINT_APP: str = r#"namespace geomapp
 
-extern service Geom { fn midpoint(@ptr mut out: [u64], @ptr a: [u64], @ptr b: [u64]) -> u8 = "__blood_geom__midpoint" }
+@repr(C) @derive(Copy)
+struct Reply { status: u64, word: u64 }
+
+extern service Geom { fn midpoint(@ptr mut out: [u64], ax: u64, ay: u64, bx: u64, by: u64) -> Reply = "__blood_geom__midpoint" }
 
 fn want(ok: bool) { let q: u64 = 1 / (if ok { 1 } else { 0 }); let _ = q }
 
 test "the checked library answers" {
     let out: [u64; 2] = [9; 2]
-    want(provide { Geom } { Geom.midpoint(mut out, [0, 0], [0, 0]) } == 0 && out[0] == 0)
+    let r = provide { Geom } { Geom.midpoint(mut out, 0, 0, 0, 0) }
+    want(r.status == 0 && r.word == 0 && out[1] == 0)
 }
 "#
 
-priv const DECOY_C: str = "unsigned char __blood_geom__midpoint(void) { return 2; }\n"
+priv const DECOY_C: str = "typedef struct { unsigned long long status, word; } Reply;\nReply __blood_geom__midpoint(void) { return (Reply){2, 0}; }\n"
 
 @derive(Copy)
 priv enum Decoy {
