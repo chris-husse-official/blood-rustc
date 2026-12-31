@@ -39,6 +39,35 @@ pub fn slot<T>() -> std.Box<T> {
     std.rt.cell_load_at<std.Box<T>>(word_address(mut word))
 }
 
+/// Where a list is, as a slice has it.
+@interior_mut
+priv struct SliceWords { priv address: u64, priv length: u64 }
+
+priv fn slice_address(mut words: SliceWords) -> u64 = @intrinsic("atomic_addr")
+priv fn load_byte(base: u64, at: u64) -> u8 = @intrinsic("rt_load_u8")
+priv fn list_address<T: std.Copy>(list: [T]) -> u64 = @intrinsic("rt_slice_ptr")
+
+/// Adds the bytes of `list` to `words`, in one piece and filled up to a whole word. `T` is a scalar or a struct with
+/// C's layout, so a word at any place has them as Rust does. What is between its fields says nothing, there or here.
+pub fn push_block<T: std.Copy>(mut words: std.Vec<u64>, list: [T]) {
+    let bytes = list.len() * std.mem.size_of<T>()
+    if bytes == 0 { return }
+    let (whole, rest) = (bytes / 8, bytes % 8)
+    let at = words.len()
+    // Twice as much each time, or many short lists would each copy all words before them.
+    if words.cap() - at < whole + 1 { words.reserve(std.num.max(whole + 1, at)) }
+    let from = list_address(list)
+    if whole > 0 {
+        let place = SliceWords { address: from, length: whole }
+        words.items.copy_from_slice(at, std.rt.cell_load_at<[u64]>(slice_address(mut place)), 0, whole)
+    }
+    if rest > 0 {
+        let last: u64 = 0
+        for i in 0..rest { last |= load_byte(from, whole * 8 + i).to_u64() << (i * 8) }
+        words.push(last)
+    }
+}
+
 /// One word on the stack.
 @derive(Copy)
 @repr(C)
