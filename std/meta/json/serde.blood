@@ -1,0 +1,385 @@
+/// Deriver for `@derive(std.Serde)`. It plans a type's fields with what `@derive(std.Json)` uses, so names, defaults,
+/// `flatten` and the refusals of attributes that make no sense are the same in both.
+///
+/// A field that may be missing has a bit in the words before the fields: one with a default, an `Option`, or one with
+/// `omit_empty`. Rust sets it when a value has the field, and Blood when it writes the field.
+///
+/// What differs from `std.Json`, because `serde` has it so: the fields of `Pair(u64, u64)` are a list and not an object
+/// with the keys "0" and "1", and one field without a name stands for itself.
+namespace std;
+
+priv const SERDE_DENY_UNKNOWN: u64 = 1
+/// Some fields come from a flattened struct. `serde` writes such a struct as a map.
+priv const SERDE_FLATTENED: u64 = 2
+/// Of a field: it has a bit.
+priv const SERDE_MAY_MISS: u64 = 1
+
+@derive(Copy, std.Eq)
+priv enum SerdeForm { Unit, Newtype, Tuple, Record }
+
+@derive(Copy)
+priv struct SerdeCx {
+    priv tr: std.meta.Def,
+    priv u64_ty: std.meta.Ty,
+}
+
+priv fn serde_cx(s: std.meta.Schema, mut b: std.meta.Builder) -> SerdeCx { SerdeCx { tr: s.trait_def, u64_ty: std.meta.u64_ty(mut b) } }
+
+/// The struct or one variant of the enum.
+priv struct SerdeRecord {
+    priv plan: JsonPlan,
+    priv form: SerdeForm,
+    /// For each slot of the plan, which of the bits is its own.
+    priv bits: std.Vec<std.Option<u64>>,
+    priv bit_count: u64,
+}
+
+priv fn serde_record(plan: JsonPlan, positional: bool, owner: str) -> SerdeRecord fails { std.meta.Refused } {
+    let bits: std.Vec<std.Option<u64>> = []
+    let count: u64 = 0
+    let parts: u64 = 0
+    for ws in plan.slots {
+        if ws.slot is .None { bits.push(.None); continue }
+        parts += 1
+        if ws.policy.raw {
+            fail std.meta.Refused { field: ws.field.name.clone(), reason: "raw is only for JSON, and `std.Serde` is for every format" }
+        }
+        if ws.field.refined is .Some(_) && !(ws.policy.presence is .Required) {
+            fail std.meta.Refused { field: ws.field.name.clone(), reason: "`std.Serde` has no default for a refined field" }
+        }
+        let has_attribute = ws.policy.omit_empty || ws.policy.presence is .DefaultTrait || ws.policy.alias.len() > 0
+        if positional && has_attribute {
+            fail std.meta.Refused { field: ws.field.name.clone(), reason: "a field of `$owner` has no name, so it is always there: `omit_empty`, `default` and `alias` mean nothing to `std.Serde`" }
+        }
+        if positional || ws.policy.presence is .Required { bits.push(.None); continue }
+        bits.push(.Some(count))
+        count += 1
+    }
+    let form: SerdeForm = if parts == 0 && owner != "" { .Unit } else if !positional { .Record } else if parts == 1 { .Newtype } else { .Tuple }
+    SerdeRecord { plan: plan.clone(), form, bits, bit_count: count }
+}
+
+/// The type whose `Serde` a field uses.
+priv fn serde_field_ty(f: std.meta.Field) -> std.meta.Ty { f.ty }
+
+/// Refuses a refined type that has no `Serde` of its own: reading its base could break its rule.
+priv fn serde_check_refined(s: std.meta.Schema, b: std.meta.Builder, plan: JsonPlan) fails { std.meta.Refused } {
+    for ws in plan.slots {
+        if ws.field.refined is .Some(r) && !json_b_has_impl(s, b, ws.field.ty, 0) {
+            fail std.meta.Refused {
+                field: ws.field.name.clone(),
+                reason: "`${r.name}` has a rule that Rust cannot check: use its base type here, or write `impl std.Serde for ${r.name}`",
+            }
+        }
+    }
+}
+
+// ---- the description
+
+priv fn serde_put(mut b: std.meta.Builder, word: u64, mut stmts: std.Vec<std.meta.Expr>) {
+    let to = std.meta.param(mut b, 0)
+    let node = std.meta.local(mut b, "node")
+    stmts.push(quote { std.serde.Shapes.put(mut $to, $node, $word) })
+}
+
+priv fn serde_put_text(mut b: std.meta.Builder, text: str, mut stmts: std.Vec<std.meta.Expr>) {
+    let to = std.meta.param(mut b, 0)
+    let node = std.meta.local(mut b, "node")
+    let lit = std.meta.str_lit(mut b, text)
+    stmts.push(quote { std.serde.Shapes.put_text(mut $to, $node, $lit) })
+}
+
+/// Name, other name, flags and description of each field.
+priv fn serde_put_fields(mut b: std.meta.Builder, cx: SerdeCx, record: SerdeRecord, mut stmts: std.Vec<std.meta.Expr>) {
+    let count: u64 = 0
+    for ws in record.plan.slots { if ws.slot is .Some(_) { count += 1 } }
+    serde_put(mut b, count, mut stmts)
+    for i in 0..record.plan.slots.len() {
+        let ws = record.plan.slots[i]
+        if ws.slot is .None { continue }
+        serde_put_text(mut b, ws.policy.name, mut stmts)
+        serde_put_text(mut b, ws.policy.alias, mut stmts)
+        serde_put(mut b, if record.bits[i] is .Some(_) { SERDE_MAY_MISS } else { 0 }, mut stmts)
+        let (to, node, tr, ty) = (std.meta.param(mut b, 0), std.meta.local(mut b, "node"), cx.tr, serde_field_ty(ws.field))
+        stmts.push(quote {
+            let of: u64 = $tr.shape::<$(ty)>(mut $to);
+            std.serde.Shapes.put(mut $to, $node, of)
+        })
+    }
+}
+
+/// `stmts` for the description of a struct or an enum, once for each type.
+priv fn serde_shape_body(mut b: std.meta.Builder, cx: SerdeCx, kind: u64, name: str, stmts: std.Vec<std.meta.Expr>) -> std.meta.Expr {
+    let (to, lit, u) = (std.meta.param(mut b, 0), std.meta.str_lit(mut b, name), cx.u64_ty)
+    let me = std.meta.push_ty(mut b, std.meta.TyNode.SelfType)
+    let steps: std.Vec<std.meta.Step> = [std.meta.Step.Let { name: "node", ty: u, value: quote { std.serde.Shapes.open::<$(me)>(mut $to, $kind, $lit) } }]
+    for stmt in stmts { steps.push(std.meta.Step.Do { expr: stmt }) }
+    let node = std.meta.local(mut b, "node")
+    let fresh = std.meta.seq(mut b, steps, node)
+    quote {
+        let known: $(u) = serde_known::<$(me)>($to);
+        if known != std.u64.MAX { known } else { $fresh }
+    }
+}
+
+// ---- writing
+
+/// Statements that write the bits and the fields. `vals` has the place of each slot.
+priv fn serde_write_fields(mut b: std.meta.Builder, s: std.meta.Schema, cx: SerdeCx, record: SerdeRecord, vals: std.Vec<std.meta.Expr>, mut stmts: std.Vec<std.meta.Expr>) fails { std.meta.Refused } {
+    let to = std.meta.param(mut b, 1)
+    let slots = record.plan.slots
+    let done: u64 = 0
+    while done < record.bit_count {
+        let always: u64 = 0
+        for i in 0..slots.len() {
+            if record.bits[i] is .Some(bit) && bit / 64 == done / 64 && !slots[i].policy.omit_empty { always |= 1u64 << (bit % 64) }
+        }
+        let word = quote { $always }
+        for i in 0..slots.len() {
+            let .Some(bit) = record.bits[i] else { continue }
+            if bit / 64 != done / 64 || !slots[i].policy.omit_empty { continue }
+            let there = json_not_empty(mut b, s, slots[i].field, vals[i])?
+            let one = 1u64 << (bit % 64)
+            word = quote { $word | (if $there { $one } else { 0u64 }) }
+        }
+        stmts.push(quote { std.serde.Sink.word(mut $to, $word) })
+        done += 64
+    }
+    for i in 0..slots.len() {
+        let ws = slots[i]
+        if ws.slot is .None { continue }
+        let (tr, ty, v) = (cx.tr, serde_field_ty(ws.field), vals[i])
+        let write = quote { $tr.write::<$(ty)>($v, mut $to) }
+        if ws.policy.omit_empty {
+            let there = json_not_empty(mut b, s, ws.field, v)?
+            stmts.push(quote { if $there { $write } else { () } })
+        } else {
+            stmts.push(write)
+        }
+    }
+}
+
+// ---- reading
+
+priv fn serde_read(mut b: std.meta.Builder, cx: SerdeCx, ty: std.meta.Ty) -> std.meta.Expr {
+    let (from, tr) = (std.meta.param(mut b, 0), cx.tr)
+    quote { $tr.read::<$(ty)>(mut $from) }
+}
+
+/// What a field without a value gets.
+priv fn serde_absent(mut b: std.meta.Builder, s: std.meta.Schema, field: std.meta.Field, presence: JsonPresence) -> std.meta.Expr fails { std.meta.Refused } {
+    match presence {
+        .Literal { value } => std.meta.push_expr(mut b, std.meta.ExprNode.Lit { lit: value.clone() })
+        _ => {
+            let default = std.meta.declared_use(s, "std.Default")?
+            let ty = field.ty
+            quote { $default.default::<$(ty)>() }
+        }
+    }
+}
+
+/// Steps that read the bits into `bits<n>` and each field into `f<slot>`, in the order of the words. A field whose
+/// default only the language knows is an `Option` there.
+priv fn serde_read_fields(mut b: std.meta.Builder, s: std.meta.Schema, cx: SerdeCx, record: SerdeRecord, mut steps: std.Vec<std.meta.Step>) fails { std.meta.Refused } {
+    let from = std.meta.param(mut b, 0)
+    for n in 0..(record.bit_count + 63) / 64 {
+        steps.push(std.meta.Step.Let { name: std.meta.numbered("bits", n), ty: cx.u64_ty, value: quote { std.serde.Source.word(mut $from) } })
+    }
+    for i in 0..record.plan.slots.len() {
+        let ws = record.plan.slots[i]
+        if ws.slot is .None { continue }
+        let name = std.meta.numbered("f", i)
+        let read = serde_read(mut b, cx, serde_field_ty(ws.field))
+        let .Some(bit) = record.bits[i] else {
+            steps.push(std.meta.Step.Let { name, ty: ws.field.ty, value: read })
+            continue
+        }
+        let bits = std.meta.local(mut b, std.meta.numbered("bits", bit / 64))
+        let one = 1u64 << (bit % 64)
+        if ws.policy.presence is .Computed {
+            let opt = std.meta.declared_use(s, "std.Option")?
+            let ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: opt, args: [ws.field.ty] })
+            steps.push(std.meta.Step.Let { name, ty, value: quote { if $bits & $one != 0 { std.Option.Some { value: $read } } else { std.Option.None } } })
+        } else {
+            let absent = serde_absent(mut b, s, ws.field, ws.policy.presence)?
+            steps.push(std.meta.Step.Let { name, ty: ws.field.ty, value: quote { if $bits & $one != 0 { $read } else { $absent } } })
+        }
+    }
+}
+
+/// The value of one node of the plan, out of what [[serde_read_fields]] has read.
+priv fn serde_node(mut b: std.meta.Builder, s: std.meta.Schema, record: SerdeRecord, node: JsonPlanNode) -> std.meta.Expr fails { std.meta.Refused } {
+    match node {
+        .Leaf { slot_idx, .. } => if record.plan.slots[slot_idx].slot is .Some(_) { std.meta.local(mut b, std.meta.numbered("f", slot_idx)) } else { quote { () } }
+        .Flat { struct_def, ty, children, .. } => serde_struct(mut b, s, record, struct_def, .Some(ty), children)?
+    }
+}
+
+priv fn serde_is_computed(record: SerdeRecord, node: JsonPlanNode) -> std.Option<u64> {
+    match node {
+        .Leaf { slot_idx, .. } if record.plan.slots[slot_idx].slot is .Some(_) && record.plan.slots[slot_idx].policy.presence is .Computed => .Some(slot_idx)
+        _ => .None
+    }
+}
+
+priv fn serde_struct(mut b: std.meta.Builder, s: std.meta.Schema, record: SerdeRecord, target: std.meta.Def, ty: std.Option<std.meta.Ty>, nodes: std.Vec<JsonPlanNode>) -> std.meta.Expr fails { std.meta.Refused } {
+    let inits: std.Vec<std.meta.FieldInit> = []
+    let computed: std.Vec<u64> = []
+    for node in nodes {
+        if serde_is_computed(record, node) is .Some(slot) { computed.push(slot); continue }
+        inits.push(std.meta.FieldInit { name: json_node_name(node), value: serde_node(mut b, s, record, node)? })
+    }
+    let built = quote { $target { ..$inits } }
+    if computed.is_empty() { return built }
+    let of = ty ?? std.meta.push_ty(mut b, std.meta.TyNode.SelfType)
+    let name = std.meta.numbered("built", target.id)
+    let place = std.meta.local(mut b, name)
+    let steps: std.Vec<std.meta.Step> = [std.meta.Step.Let { name: name.clone(), ty: of, value: built }]
+    for slot in computed {
+        let read = std.meta.local(mut b, std.meta.numbered("f", slot))
+        let field = record.plan.slots[slot].field.name
+        steps.push(std.meta.Step.Do { expr: quote { match move $read { std.Option.Some { value: there } => { $place.$(field) = there }, _ => () } } })
+    }
+    std.meta.seq(mut b, steps, place)
+}
+
+/// The value of a variant. A default that only the language knows comes out of a variant made without the field.
+priv fn serde_variant(mut b: std.meta.Builder, s: std.meta.Schema, record: SerdeRecord, v: std.meta.Variant) -> std.meta.Expr fails { std.meta.Refused } {
+    let inits: std.Vec<std.meta.FieldInit> = []
+    let computed: std.Vec<u64> = []
+    for node in record.plan.nodes {
+        if serde_is_computed(record, node) is .Some(slot) { computed.push(slot); continue }
+        inits.push(std.meta.FieldInit { name: json_node_name(node), value: serde_node(mut b, s, record, node)? })
+    }
+    if computed.is_empty() { return json_enum_init(mut b, s.target, v.name, move inits) }
+    let seeded: std.Vec<std.meta.FieldInit> = []
+    for init in inits { seeded.push(std.meta.FieldInit { name: init.name.clone(), value: std.meta.local(mut b, "seed_".concat(init.name)) }) }
+    for slot in computed {
+        let field = record.plan.slots[slot].field.name
+        let (read, seed) = (std.meta.local(mut b, std.meta.numbered("f", slot)), std.meta.local(mut b, "seed_".concat(field)))
+        seeded.push(std.meta.FieldInit { name: field.clone(), value: quote { match move $read { std.Option.Some { value: there } => there, _ => $seed } } })
+    }
+    let seed = json_enum_init(mut b, s.target, v.name, move inits)
+    let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "seed_", v.fields)
+    let built = json_enum_init(mut b, s.target, v.name, move seeded)
+    let arms: std.Vec<std.meta.MatchArm> = [std.meta.arm(mut b, pat, built)]
+    if s.variants().len() > 1 {
+        let other = std.meta.wild_pat(mut b)
+        let never = serde_never(mut b)
+        arms.push(std.meta.arm(mut b, other, never))
+    }
+    quote {
+        let seed: Self = $seed;
+        match move seed { ..$arms }
+    }
+}
+
+/// For a number that no variant has.
+priv fn serde_never(mut b: std.meta.Builder) -> std.meta.Expr { quote { serde_no_variant() } }
+
+@budget(max_steps: 20_000_000)
+pub fn std.meta.derive_serde(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let fns = std.meta.trait_fns(s)?
+    if fns.len() != 3 { fail std.meta.Refused { field: "", reason: "expected the functions `shape`, `write` and `read`" } }
+    let b = std.meta.builder(s)
+    let cx = serde_cx(s, mut b)
+    let header = json_header_policy(s, s.target)?
+    let info = std.meta.def_info(s, s.target)
+    json_check_header_shape(s, s.target, info.shape, header)?
+    let deny = if header.deny_unknown_fields { SERDE_DENY_UNKNOWN } else { 0 }
+    let (shape, write, read): (std.meta.Expr, std.meta.Expr, std.meta.Expr) = match info.shape {
+        .Struct { fields, .. } if header.transparent => {
+            let (f, policy) = json_transparent_field(s, b, fields)?
+            if policy.raw { fail std.meta.Refused { field: f.name.clone(), reason: "raw is only for JSON, and `std.Serde` is for every format" } }
+            let plan = json_plan_record(mut b, s, fields, s.target.id, .Some(s.target))?
+            serde_check_refined(s, b, plan)?
+            let (tr, ty, name, target) = (cx.tr, serde_field_ty(f), f.name, s.target)
+            let (to, x, sink) = (std.meta.param(mut b, 0), std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+            let of = serde_read(mut b, cx, ty)
+            let inits: std.Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: name.clone(), value: of }]
+            (quote { $tr.shape::<$(ty)>(mut $to) }, quote { $tr.write::<$(ty)>($x.$(name), mut $sink) }, quote { $target { ..$inits } })
+        }
+        .Struct { fields, .. } => {
+            let plan = json_plan_record(mut b, s, fields, s.target.id, .Some(s.target))?
+            json_refuse_deny_flatten(plan, json_info_name(info), header.deny_unknown_fields)?
+            serde_check_refined(s, b, plan)?
+            let record = serde_record(plan, false, "")?
+            let about: std.Vec<std.meta.Expr> = []
+            serde_put(mut b, deny | (if plan.has_flatten { SERDE_FLATTENED } else { 0 }), mut about)
+            serde_put_fields(mut b, cx, record, mut about)
+            let vals: std.Vec<std.meta.Expr> = []
+            let x = std.meta.param(mut b, 0)
+            json_collect_encode_vals(mut b, plan.nodes, .Some(x), "", mut vals)
+            let writes: std.Vec<std.meta.Expr> = []
+            serde_write_fields(mut b, s, cx, record, vals, mut writes)?
+            let steps: std.Vec<std.meta.Step> = []
+            serde_read_fields(mut b, s, cx, record, mut steps)?
+            let built = serde_struct(mut b, s, record, s.target, .None, plan.nodes)?
+            (serde_shape_body(mut b, cx, SERDE_STRUCT, info.name, about), quote { ..$writes; }, std.meta.seq(mut b, steps, built))
+        }
+        .Enum { variants, .. } => {
+            let case = json_enum_case(s, s.target, variants)?
+            let names: std.Vec<str> = [json_variant_wire_name(v, case)? for v in variants]
+            json_check_unique_variants(variants, names)?
+            let about: std.Vec<std.meta.Expr> = []
+            serde_put(mut b, deny, mut about)
+            serde_put_text(mut b, header.tag, mut about)
+            serde_put_text(mut b, "", mut about)
+            serde_put(mut b, variants.len(), mut about)
+            let arms: std.Vec<std.meta.MatchArm> = []
+            let reads: std.Vec<std.meta.Expr> = []
+            let deep = std.meta.recursive(s)
+            for i in 0..variants.len() {
+                let v = variants[i]
+                let plan = json_plan_record_with_case(mut b, s, v.fields, s.target.id, .None, header.fields_case)?
+                json_refuse_deny_flatten(plan, v.name, header.deny_unknown_fields)?
+                if header.tag.len() > 0 { json_check_tag_collision(plan.slots, header.tag)? }
+                serde_check_refined(s, b, plan)?
+                let record = serde_record(plan, v.positional, v.name)?
+                if header.tag.len() > 0 && record.form == .Tuple {
+                    fail std.meta.Refused { field: v.name.clone(), reason: "the fields of `${v.name}` have no names, so they cannot stand beside the tag: give them names" }
+                }
+                serde_put_text(mut b, names[i], mut about)
+                serde_put(mut b, match record.form { .Unit => 0, .Newtype => 1, .Tuple => 2, .Record => 3 }, mut about)
+                serde_put(mut b, deny | (if plan.has_flatten { SERDE_FLATTENED } else { 0 }), mut about)
+                serde_put_fields(mut b, cx, record, mut about)
+
+                let vals: std.Vec<std.meta.Expr> = []
+                json_collect_encode_vals(mut b, plan.nodes, .None, "l_", mut vals)
+                let to = std.meta.param(mut b, 1)
+                let writes: std.Vec<std.meta.Expr> = [quote { std.serde.Sink.word(mut $to, $i) }]
+                if deep { writes.push(quote { std.serde.Sink.enter(mut $to) }) }
+                serde_write_fields(mut b, s, cx, record, vals, mut writes)?
+                if deep { writes.push(quote { std.serde.Sink.leave(mut $to) }) }
+                let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "l_", v.fields)
+                let body = quote { ..$writes; }
+                arms.push(std.meta.arm(mut b, pat, body))
+
+                let steps: std.Vec<std.meta.Step> = []
+                serde_read_fields(mut b, s, cx, record, mut steps)?
+                let built = serde_variant(mut b, s, record, v)?
+                reads.push(std.meta.seq(mut b, steps, built))
+            }
+            let (x, from, u) = (std.meta.param(mut b, 0), std.meta.param(mut b, 0), cx.u64_ty)
+            let picked: std.Vec<std.meta.MatchArm> = []
+            for i in 0..reads.len() { picked.push(json_u64_arm(mut b, i, reads[i])) }
+            let never = serde_never(mut b)
+            let number = std.meta.local(mut b, "number")
+            let pick = json_match_u64(mut b, number, mut picked, never)
+            let taken = quote { std.serde.Source.word(mut $from) }
+            (
+                serde_shape_body(mut b, cx, SERDE_ENUM, info.name, about),
+                quote { match $x { ..$arms } },
+                std.meta.let_expr(mut b, "number", u, taken, pick),
+            )
+        }
+        _ => fail std.meta.Refused { field: "", reason: "only structs and enums derive" }
+    }
+    let made: std.Vec<std.meta.ImplFn> = []
+    let bodies: std.Vec<std.meta.Expr> = [shape, write, read]
+    for i in 0..3 {
+        made.push(std.meta.ImplFn { name: fns[i].name.clone(), overflow: .Default, body: bodies[i] })
+    }
+    std.meta.emit(b, made)
+}
