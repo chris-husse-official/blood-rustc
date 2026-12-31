@@ -49,6 +49,13 @@ pub fn Value.from_f64(n: f64) -> Value {
     }
 }
 
+/// Builds a `Value.List` from copies of `items`.
+pub fn Value.from_items(items: [Value]) -> Value {
+    let all = std.buf.new<Value>()
+    for item in items { all.push(item.clone()) }
+    .List { items: all }
+}
+
 /// The RFC 8259 value kind of `v`.
 @inline
 pub fn Value.kind(v: Value) -> Kind {
