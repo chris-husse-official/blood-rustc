@@ -690,6 +690,92 @@ test "layout_hash handles size-16 cyclic SCC and enum group cliques canonically"
     assert state_abi_hash(e1, 0) != state_abi_hash(e2, 0)
 }
 
+/// One cycle through `n` structs in which each also holds the next but one, with the defs shifted
+/// by `shift`. `wide` is the place in the cycle of the one that holds a `u64`.
+priv fn lh_web(n: u32, shift: u32, wide: Option<u32>) -> LayoutEnv {
+    let env = LayoutEnv { types: [BirTypeNode.Scalar { scalar: BirScalar.U32 }, BirTypeNode.Scalar { scalar: BirScalar.U64 }], structs: Map.new(), enums: Map.new() }
+    for def in 0..n {
+        let at = (def + n - shift) % n
+        let next = env.types.len().to_u32()
+        env.types.push(BirTypeNode.Struct { def: (def + 1) % n })
+        env.types.push(BirTypeNode.Buf { elem: next })
+        env.types.push(BirTypeNode.Struct { def: (def + 2) % n })
+        env.types.push(BirTypeNode.Buf { elem: next + 2 })
+        env.structs.insert(def, BirStructDef { def, fields: [
+            BirField { name: "size", ty: if wide is .Some(w) && w == at { 1 } else { 0 } }
+            BirField { name: "next", ty: next + 1 }
+            BirField { name: "after", ty: next + 3 }
+        ], field_ranges: [] })
+    }
+    env
+}
+
+test "the members of a large cycle are not encoded again for each other" {
+    let n: u32 = 300
+    let env = lh_web(n, 0, Option<u32>.Some(7))
+    let walk = new_layout_walk(LayoutIdentity.Structural, n.to_u64())
+    let first = compute_nominal_layouts_with_walk(env, mut walk)
+    assert walk.gaps == 0 && first.len() == n.to_u64()
+    // The news of the wide member goes two members further each round, then one numbering.
+    assert walk.scc_body_visits <= n.to_u64() * (n.to_u64() / 2 + 4)
+    let kinds: Set<LayoutHash> = Set.new()
+    for h in first.values_view() { let _ = kinds.insert(h) }
+    assert kinds.len() == n.to_u64()
+
+    // The numbers of the defs do not matter, the place in the cycle does.
+    let shifted = compute_nominal_layouts(lh_web(n, 113, Option<u32>.Some(7)))
+    for at in 0..n { assert shifted.get_cloned((at + 113) % n) == first.get_cloned(at) }
+
+    // Alike all round: one digest, and another for another size.
+    let alike = compute_nominal_layouts(lh_web(40, 0, Option<u32>.None))
+    for at in 0..40u32 { assert alike.get_cloned(at) == alike.get_cloned(0) }
+    assert compute_nominal_layouts(lh_web(39, 0, Option<u32>.None)).get_cloned(0) != alike.get_cloned(0)
+}
+
+/// Two members of any two cycles share a digest exactly when the numbering from the one is the
+/// numbering from the other, the plain definition that costs a pass over the cycle per member.
+test "one numbering of a cycle tells its members apart as well as one numbering each" {
+    let seed: u64 = 7
+    let known: Map<LayoutHash, blood.Hash> = Map.new()
+    let back: Map<blood.Hash, LayoutHash> = Map.new()
+    let members: u64 = 0
+    for _ in 0..600 {
+        let n = lh_next(mut seed, 6) + 1
+        let env = LayoutEnv { types: [BirTypeNode.Scalar { scalar: BirScalar.U32 }], structs: Map.new(), enums: Map.new() }
+        for d in 0..n {
+            env.types.push(BirTypeNode.Struct { def: d.to_u32() })
+            env.types.push(BirTypeNode.Buf { elem: (d * 2 + 1).to_u32() })
+        }
+        for d in 0..n {
+            let fields: Vec<BirField> = []
+            for _ in 0..lh_next(mut seed, 3) + 1 { fields.push(BirField { name: "f", ty: (lh_next(mut seed, n + 1) * 2).to_u32() }) }
+            env.structs.insert(d.to_u32(), BirStructDef { def: d.to_u32(), fields, field_ranges: [] })
+        }
+        let walk = new_layout_walk(LayoutIdentity.Structural, n)
+        let scratch: buf<u8> = std.buf.new()
+        let digests = compute_nominal_layouts_with_walk(env, mut walk)
+        assert digests.len() == n
+        for sid in 0..walk.sccs.len() {
+            for key in walk.sccs[sid].members.clone() {
+                let plain = compute_scc_member_digest(env, sid, key, mut walk, mut scratch) ?? blood.zero_hash()
+                let digest = digests.get_cloned(nominal_key_def(key)) ?? layout_hash_str("")
+                assert (known.get_cloned(digest) ?? plain) == plain
+                assert (back.get_cloned(plain) ?? digest) == digest
+                known.insert(digest, plain)
+                back.insert(plain, digest)
+                members += 1
+            }
+        }
+    }
+    assert known.len() > 200 && members > known.len()
+}
+
+@overflow(wrap)
+priv fn lh_next(mut seed: u64, below: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    (seed >> 33) % below
+}
+
 test "layout_hash rejects mismatched nominal kinds and overlapping struct/enum defs" {
     // Mismatched Enum pointing at struct 0, and Struct pointing at enum 1.
     let structs: Map<u32, BirStructDef> = Map.new()

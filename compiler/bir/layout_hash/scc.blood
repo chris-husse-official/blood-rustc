@@ -2,38 +2,45 @@
 /// for `layout_hash.blood`.
 namespace compiler
 
-/// Canonical `k`-round 1-WL color refinement for SCC members not reachable via ordered field
-/// edges alone (e.g. a pure `BirEnumDef.group` clique). Independent of `def` numbering and
-/// `group` iteration order; `k` rounds cover the SCC diameter `<= k - 1`.
+/// Canonical 1-WL color refinement of an SCC's members: every round hashes each body with the
+/// last round's colors in place of its references to members, and a round that splits no color
+/// ends it (colors only ever split, so at most `k` rounds find a new one). Independent of `def`
+/// numbering and `group` iteration order. On failure the colors are left empty.
 @overflow(wrap)
 priv fn compute_scc_colors(env: LayoutEnv, mut scc: SccEntry, mut walk: LayoutWalk, mut scratch: buf<u8>) -> bool {
     let k = scc.members.len()
     let ctx = EncodeCtx { mode: TyMode.SccWl, cur_key: 0, wl_round: 0, dfs_id: Map.new() }
-    for round in 0..k {
+    let known: u64 = 0
+    for round in 0..=k {
         ctx.wl_round = round
         let next: Vec<blood.Hash> = Vec.with_capacity(k)
+        let kinds: Set<blood.Hash> = Set.with_capacity(k)
         for i in 0..k {
             let key = scc.members[i]
             ctx.cur_key = key
             clear_frame_tys(mut walk)
             scratch.truncate(0)
             scratch.push_str(if round == 0 { "W0:" } else { "WR:" })
+            walk.scc_body_visits += 1
             if !encode_nominal_body(mut scratch, env, key, scc.edges_group[i], ctx, scc, mut walk) {
                 scc.colors.clear()
                 clear_frame_tys(mut walk)
                 return false
             }
-            next.push(layout_digest_bytes(scratch.view_of(), walk.identity))
+            let color = layout_digest_bytes(scratch.view_of(), walk.identity)
+            let _ = kinds.insert(color)
+            next.push(color)
         }
         scc.colors = move next
+        if kinds.len() == known { break }
+        known = kinds.len()
     }
     clear_frame_tys(mut walk)
     true
 }
 
-@overflow(wrap)
-priv fn compute_scc_member_digest(env: LayoutEnv, sid: u64, root_key: u64, mut walk: LayoutWalk, mut scratch: buf<u8>) -> Option<blood.Hash> {
-    let scc = std.mem.replace<SccEntry>(mut walk.sccs[sid], empty_scc())
+/// The members reached from `root_key` over ordered field edges, in DFS preorder.
+priv fn scc_dfs_order(scc: SccEntry, root_key: u64) -> (Vec<u64>, Map<u64, u64>) {
     let k = scc.members.len()
     let dfs_order: Vec<u64> = Vec.with_capacity(k)
     let dfs_id: Map<u64, u64> = Map.with_capacity(k)
@@ -53,28 +60,104 @@ priv fn compute_scc_member_digest(env: LayoutEnv, sid: u64, root_key: u64, mut w
             }
         }
     }
-    let m = dfs_order.len()
-    if m < k && scc.colors.len() == 0 {
-        if !compute_scc_colors(env, mut scc, mut walk, mut scratch) {
-            walk.sccs[sid] = move scc
-            return .None
-        }
-    }
+    (dfs_order, dfs_id)
+}
+
+/// Digest of the bodies of `order`, each reference to one of them written as its number in
+/// `dfs_id`. None when a body cannot be encoded.
+@overflow(wrap)
+priv fn scc_order_digest(env: LayoutEnv, scc: SccEntry, order: Vec<u64>, move dfs_id: Map<u64, u64>, mut walk: LayoutWalk, mut scratch: buf<u8>) -> Option<blood.Hash> {
     clear_frame_tys(mut walk)
-    let ctx = EncodeCtx { mode: TyMode.SccDfs, cur_key: root_key, wl_round: 0, dfs_id }
+    let ctx = EncodeCtx { mode: TyMode.SccDfs, cur_key: 0, wl_round: 0, dfs_id }
     scratch.truncate(0)
     scratch.push(67u8)
-    push_u64_buf(mut scratch, k)
+    push_u64_buf(mut scratch, scc.members.len())
     scratch.push(58u8)
-    let ok = for i in 0..m {
+    let ok = for i in 0..order.len() {
         if i > 0 { scratch.push(59u8) }
-        let u = dfs_order[i]
+        let u = order[i]
         ctx.cur_key = u
         let .Some(ui) = scc.member_idx.get_cloned(u) else { break false }
+        walk.scc_body_visits += 1
         if !encode_nominal_body(mut scratch, env, u, scc.edges_group[ui], ctx, scc, mut walk) { break false }
     } else { true }
-    let out: Option<blood.Hash> = if ok { .Some(layout_digest_bytes(scratch.view_of(), walk.identity)) } else { .None }
     clear_frame_tys(mut walk)
+    if ok { .Some(layout_digest_bytes(scratch.view_of(), walk.identity)) } else { .None }
+}
+
+/// The members of the rarest color, the smallest such color when several are equally rare: a
+/// choice that depends on nothing but the SCC's structure.
+priv fn scc_canonical_roots(scc: SccEntry) -> Vec<u64> {
+    let counts: Map<blood.Hash, u64> = Map.with_capacity(scc.colors.len())
+    for color in scc.colors { counts.insert(color, (counts.get_cloned(color) ?? 0) + 1) }
+    let best: Option<(u64, str)> = .None
+    let chosen = blood.zero_hash()
+    let colors = counts.keys_view()
+    let numbers = counts.values_view()
+    for i in 0..colors.len() {
+        let name = blood.Hash.hex(colors[i])
+        let better = match best {
+            .Some((n, old)) => numbers[i] < n || (numbers[i] == n && name < old)
+            .None => true
+        }
+        if better {
+            best = .Some((numbers[i], move name))
+            chosen = colors[i]
+        }
+    }
+    [scc.members[i] for i in 0..scc.members.len() if scc.colors[i] == chosen]
+}
+
+/// Digest every member of an SCC from one canonical numbering of it: the DFS from the root whose
+/// encoding hashes smallest among [[scc_canonical_roots]]. A member's digest is that hash and its
+/// number, so two are equal exactly when an isomorphism of their SCCs takes one to the other, and
+/// the bodies are not encoded again for every member. Roots with the same smallest hash are alike,
+/// and a member takes the smallest number any of them gives it.
+/// Digests nothing when fields alone do not reach every member (a `BirEnumDef.group` edge is
+/// needed): those are left to [[compute_scc_member_digest]]. False when a body cannot be encoded.
+@overflow(wrap)
+priv fn compute_scc_digests(env: LayoutEnv, sid: u64, mut walk: LayoutWalk, mut scratch: buf<u8>) -> bool {
+    let scc = std.mem.replace<SccEntry>(mut walk.sccs[sid], empty_scc())
+    let k = scc.members.len()
+    let ok = scc.colors.len() == k || compute_scc_colors(env, mut scc, mut walk, mut scratch)
+    if ok {
+        let whole: Option<blood.Hash> = .None
+        let numbers: Vec<u64> = []
+        for root in scc_canonical_roots(scc) {
+            let (order, dfs_id) = scc_dfs_order(scc, root)
+            if order.len() < k { whole = .None; break }
+            let .Some(h) = scc_order_digest(env, scc, order, move dfs_id, mut walk, mut scratch) else { ok = false; break }
+            let smaller = whole is .None || (whole is .Some(old) && blood.Hash.hex(h) < blood.Hash.hex(old))
+            if smaller {
+                whole = .Some(h)
+                numbers = Vec.filled(k, k)
+            } else if whole != .Some(h) { continue }
+            for number in 0..k {
+                let at = scc.member_idx.get_cloned(order[number]) ?? continue
+                if number < numbers[at] { numbers[at] = number }
+            }
+        }
+        if ok && whole is .Some(h) {
+            for i in 0..k {
+                scratch.truncate(0)
+                scratch.push(77u8)
+                push_u64_buf(mut scratch, numbers[i])
+                scratch.push(58u8)
+                blood.Hash.push_hex(h, mut scratch)
+                walk.acyclic.insert(scc.members[i], layout_digest_bytes(scratch.view_of(), walk.identity))
+            }
+        }
+    }
+    walk.sccs[sid] = move scc
+    ok
+}
+
+/// Digest one member of an SCC that fields alone do not connect: the DFS from it over ordered
+/// field edges, with colors standing for the members it does not reach.
+priv fn compute_scc_member_digest(env: LayoutEnv, sid: u64, root_key: u64, mut walk: LayoutWalk, mut scratch: buf<u8>) -> Option<blood.Hash> {
+    let scc = std.mem.replace<SccEntry>(mut walk.sccs[sid], empty_scc())
+    let (order, dfs_id) = scc_dfs_order(scc, root_key)
+    let out = scc_order_digest(env, scc, order, move dfs_id, mut walk, mut scratch)
     walk.sccs[sid] = move scc
     out
 }
@@ -127,6 +210,13 @@ priv fn ensure_scc_digest(env: LayoutEnv, key: u64, mut walk: LayoutWalk, mut sc
         if ext_bad {
             mark_scc_gapped(scc_id, mut walk)
             continue
+        }
+        if walk.sccs[scc_id].colors.len() == 0 {
+            if !compute_scc_digests(env, scc_id, mut walk, mut scratch) {
+                mark_scc_gapped(scc_id, mut walk)
+                continue
+            }
+            if walk.acyclic.contains(cur) { continue }
         }
         if compute_scc_member_digest(env, scc_id, cur, mut walk, mut scratch) is .Some(h) {
             walk.acyclic.insert(cur, h)
