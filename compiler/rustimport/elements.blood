@@ -17,7 +17,7 @@
 ///   [[PLACE]]: nobody can read the container meanwhile, nor change the value while a view of it lives.
 namespace blood.rustimport
 
-/// A type parameter, and what its values have to have: `clone`, `eq`, `ord` or `hash`, and `write` or `read` for `serde`.
+/// A type parameter, and what its values have to have: `clone`, `eq`, `ord`, `hash`, `show` or `default`, and `write` or `read` for `serde`.
 priv struct Element { priv name: str, priv needs: Vec<str> }
 
 /// The bounds that all type parameters have.
@@ -64,7 +64,7 @@ priv fn read_names(c: std.json.Cursor) -> Vec<str> fails { RustImportFault, std.
 }
 
 priv fn blood_trait(need: str) -> str {
-    match need { "clone" => "std.Clone", "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
+    match need { "clone" => "std.Clone", "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", "show" => "std.Show", "default" => "std.Default", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
 }
 
 priv fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own == need }) }
@@ -195,6 +195,8 @@ priv fn glue_source(g: Glue) -> str {
             "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
             "ord" => "        3 => std.rust.cmp_values<T>(a, b)\n"
             "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"
+            "show" => "        10 => std.rust.show_value<T>(a, b)\n        11 => std.rust.end_shown(a)\n"
+            "default" => "        12 => std.rust.make_value<T>(a)\n"
             "write" => "        16 => std.rust.write_value<T>(a, b)\n"
             _ => "        19 => std.rust.read_value<T>(a, b)\n"
         })
@@ -229,7 +231,7 @@ priv fn lends_element(type: TypeUse) -> bool {
 
 /// Whether Rust gets the glue of the type parameter: a value of it stands in a parameter, a closure gives one, or Rust
 /// can make one itself.
-priv fn takes_element(f: Function, e: Element) -> bool { e.has("read") || f.params.any({ p => mentions(p.type, e.name) }) }
+priv fn takes_element(f: Function, e: Element) -> bool { e.has("read") || e.has("default") || f.params.any({ p => mentions(p.type, e.name) }) }
 
 priv fn mentions(type: TypeUse, name: str) -> bool {
     match type {

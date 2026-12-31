@@ -262,6 +262,40 @@ pub fn end_hashed(room: u64) -> u64 {
 
 priv fn bytes_address(bytes: [u8]) -> u64 = @intrinsic("rt_slice_ptr")
 
+/// Puts the text of the value at `a` into the room for five words at `room`: its address, its length and the text itself.
+/// The answer is 1 if [[end_shown]] has to follow. A text is its own.
+pub fn show_value<T: std.Show + ?Discard>(a: u64, room: u64) -> u64 {
+    if std.mem.same_type<T, str>() {
+        put_text_place(lent<str, str>("", a), room)
+        return 0
+    }
+    let text = ""
+    std.Show.show<T>(lent<T, str>("", a), mut text)
+    std.rt.cell_store_at<str>(room + 16, move text)
+    // A short text is in the words themselves, so it has its address only now.
+    put_text_place(lent<str, str>("", room + 16), room)
+    1
+}
+
+priv fn put_text_place(text: str, room: u64) {
+    let bytes: [u8] = text
+    std.rt.cell_store_at<u64>(room, bytes_address(bytes))
+    std.rt.cell_store_at<u64>(room + 8, bytes.len)
+}
+
+/// Ends the text that [[show_value]] has put into `room`.
+pub fn end_shown(room: u64) -> u64 {
+    let _ = std.rt.cell_load_at<str>(room + 16)
+    0
+}
+
+/// Puts the default value of the type to `to`, which Rust owns from there on.
+@inline
+pub fn make_value<T: std.Default + ?Discard>(to: u64) -> u64 {
+    store_at<T>(to, move std.Default.default<T>())
+    0
+}
+
 @inline
 priv fn is_number<T: ?Discard>() -> bool {
     std.mem.same_type<T, u64>() || std.mem.same_type<T, i64>() || std.mem.same_type<T, u32>() || std.mem.same_type<T, i32>()

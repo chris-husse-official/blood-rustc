@@ -134,6 +134,34 @@ test "a number changes between two others" {
     assert here[0] == 7 + (6 << 32) && here[1] == 9
 }
 
+/// Where Rust reads the text of the value, and whether that is the value itself.
+priv fn shown_at<T: Show>(value: T) -> (str, bool) {
+    let (here, room) = (words_of(), words_of())
+    put_lent<T>(value, mut here.view_of_mut(), 0)
+    let place = words_address(room.view_of())
+    let is_made = show_value<T>(words_address(here.view_of()), place) == 1
+    let text = [std.rt.cell_load_at<u8>(std.rt.cell_load_at<u64>(place) + i) for i in 0..std.rt.cell_load_at<u64>(place + 8)]
+    if is_made { let _ = end_shown(place) }
+    end_lent<T>(here.view_of(), 0)
+    assert room.len() == 8 && here.len() == 8
+    (std.text.from_utf8(text) ?? "not a text", is_made)
+}
+
+test "the text of a value for Rust" {
+    let long = "a text that is too long to be kept in the handle itself"
+    assert shown_at<str>("short") == ("short", false) && shown_at<str>(long) == (long.clone(), false) && shown_at<str>("") == ("", false)
+    assert shown_at<u64>(12) == ("12", true) && shown_at<bool>(false) == ("false", true)
+    assert shown_at<Vec<str>>([long.clone(), "b"]) == ("[$long, b]", true)
+}
+
+test "a default value for Rust" {
+    let there = words_of()
+    let _ = make_value<Vec<str>>(words_address(there.view_of()))
+    assert take<Vec<str>>(there.view_of(), 0).is_empty()
+    let _ = make_value<u64>(words_address(there.view_of()))
+    assert there[0] == 0 && there.len() == 8
+}
+
 test "sizes" {
     assert size_of<()>() == 1 && size_of<u8>() == 1 && size_of<u64>() == 1
     assert size_of<str>() == 3 && size_of<Vec<u64>>() == 3

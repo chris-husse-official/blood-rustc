@@ -110,6 +110,14 @@ test "parameters_for_serde" {
 /// What is wrong with a function that has these type parameters.
 priv fn refused_elements(elements: str) -> str { refusal(demo_view("", demo_elements(elements, demo_fn("", "f", "", demo_returns(UNIT))))) }
 
+/// Rust asks for the text of a value that is there. A default has none, so its glue comes in any case.
+test "texts_and_defaults" {
+    let fill = demo_fn("", "fill", demo_param("n", "{\"kind\": \"u64\"}"), demo_returns(OF_T))
+    let source = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": [\"default\", \"show\"]}", fill)))?.source
+    assert source.contains("+ std.Default + std.Show>") && source.contains("std.rust.code_of(default_show_glue<T>)")
+    assert source.contains("10 => std.rust.show_value<T>(a, b)") && source.contains("11 => std.rust.end_shown(a)") && source.contains("12 => std.rust.make_value<T>(a)")
+}
+
 test "parameters_that_make_no_sense" {
     assert refused_elements("{\"name\": \"T\", \"needs\": [\"fly\"]}").contains("needs `fly`, which this Blood does not know")
     assert refused_elements("{\"name\": \"T; x\", \"needs\": []}").contains("is not a Rust name")
