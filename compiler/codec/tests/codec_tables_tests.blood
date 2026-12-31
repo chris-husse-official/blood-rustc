@@ -269,6 +269,25 @@ test "@sealed round-trips on struct, service, and trait in iface_stem and reject
     bad_ext.kind = blood.DefKind.Service { origin, ops: ops.clone(), shareable, sealed: true, default_layer, defaults: defaults.clone(), attrs: attrs.clone() }
     assert proof_encode_malformed(bad_ext)
 
+    // The wrappers of a Rust library: a mark of the interface that leaves another service's bytes as they were,
+    // and that a service in Blood has on neither side.
+    let blood.DefKind.Service { origin: r_origin, ops: r_ops, .. } = ext.kind else { assert false; return }
+    let wraps = ext.clone()
+    wraps.kind = blood.DefKind.Service { origin: r_origin, ops: r_ops.clone(), wraps_rust: true }
+    let wraps_b = encode(wraps)?
+    assert read_le_at(wraps_b.view_of(), 17, 4)? == SERVICE_WRAPS_RUST && wraps_b.len() == ext_b.len() + 4
+    let wraps_d = roundtrip_def(wraps)?
+    assert wraps_d.kind is blood.DefKind.Service { wraps_rust: true, shareable: false, .. }
+    assert roundtrip_def(ext)?.kind is blood.DefKind.Service { wraps_rust: false, .. }
+    let bad_wraps_b: Vec<u8> = [sv_plain_b[i] for i in 0..17]
+    put_le(mut bad_wraps_b, SERVICE_WRAPS_RUST, 4)
+    for i in 17..sv_plain_b.len() { bad_wraps_b.push(sv_plain_b[i]) }
+    assert proof_decode_malformed(bad_wraps_b)
+    let blood.DefKind.Service { origin: b_origin, ops: b_ops, .. } = sv_plain.kind else { assert false; return }
+    let bad_wraps = sv_plain.clone()
+    bad_wraps.kind = blood.DefKind.Service { origin: b_origin, ops: b_ops.clone(), wraps_rust: true }
+    assert proof_encode_malformed(bad_wraps)
+
     // Trait: plain vs @sealed (0-op marker and generic with op), plus duplicate TRAIT_SEALED.
     let tr_plain = blood.resolve.spec_resolve("namespace t; pub trait M {}", names)?.def
     let tr_seal = blood.resolve.spec_resolve("namespace t; @sealed pub trait M {}", names)?.def

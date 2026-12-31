@@ -94,6 +94,7 @@ pub struct LocalOperands {
         ObjcBlockKind,
         ParamConvention,
         ParkOp,
+        PartsElems,
         PerfCounter,
         RtCell,
         WordWidth,
@@ -704,6 +705,7 @@ impl BirIds for str {
 @derive impl BirIds for ObjcBlockKind;
 @derive impl BirIds for ParamConvention;
 @derive impl BirIds for ParkOp;
+@derive impl BirIds for PartsElems;
 @derive impl BirIds for PerfCounter;
 @derive impl BirIds for RtCell;
 @derive impl BirIds for WordWidth;

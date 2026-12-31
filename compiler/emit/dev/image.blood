@@ -111,12 +111,18 @@ priv fn dev_native_inputs(mut disk: blood.drive_core.Disk, opts: ConductBuildOpt
         let .Some(proof) = prove_native_inputs(link_spec, .Dev, .Executable, opts.target, opts.objs_dir, opts.cc_path, cc, mut disk) else {
             return DevPackage { proved: false }
         }
-        // After the proof, which `dev_native_pin_holds` repeats once the provider is linked.
-        if blood.drive_core.link_changed_lib(inputs.lib_files, mut disk) is .Some(path) {
-            fail EmitFault.BodyGap { item: path, reason: blood.drive_core.LINK_INPUT_CHANGED.clone() }
+        // The link of an x64 provider reads its own copies, with the bytes that the program was compiled for. An arm64
+        // one opens the paths, so it asks after the proof, which `dev_native_pin_holds` repeats once it is linked.
+        if compiler.target_from_triple(opts.target) is .Some(.Aarch64MacOs) {
+            if blood.drive_core.link_changed_lib(inputs.lib_files, mut disk) is .Some(path) {
+                fail EmitFault.BodyGap { item: path, reason: blood.drive_core.LINK_INPUT_CHANGED.clone() }
+            }
         }
         bind.Pack.pack(DEV_NATIVE_LINK_DOMAIN, mut pkg.dependencies.items)
         bind.Pack.pack(proof.input_digest, mut pkg.dependencies.items)
+        // Both what the program was compiled for and, in the proof, what stood at the path: a library that was swapped
+        // for the proof alone does not name the provider of the other one.
+        for lib in inputs.lib_files { bind.Pack.pack(lib.digest, mut pkg.dependencies.items) }
         for path in inputs.native_objs { pkg.args.push(path.clone()) }
         for arg in plan_args { pkg.args.push(arg.clone()) }
         pkg.native_pin = .Some(DevNativePin {

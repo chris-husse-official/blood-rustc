@@ -268,11 +268,18 @@ priv fn verify_op_types(m: compiler.BirModule, f: compiler.BirFunction, inst: co
             req_rule(compiler.same_bir_ty(m, a, b), compiler.VerifyRule.CopyType)?
             req_rule(compiler.bir_rt_bind_value_ok(m, mut abi, a), compiler.VerifyRule.CopyType)?
         }
-        compiler.BirOp.RtSliceFromParts { dst, elem_ty, data, len, .. } => {
-            // The `bool`s and structs that Rust lends are no plain bytes, but C lays them out alike.
-            let seen = Map.new<u64, u32>()
-            req_rule(compiler.bir_is_plain_bytes(m, elem_ty) || c_flat_elem_ok(m, abi, elem_ty, true, 0, concrete, mut seen), compiler.VerifyRule.LoadType)?
-            let elem = compiler.bir_lent_elem(m.types, regs[dst.to_u64()]) ?? fail compiler.InvalidBir { rule: compiler.VerifyRule.LoadType }
+        compiler.BirOp.RtSliceFromParts { dst, elem_ty, data, len, elems, .. } => {
+            let ty = regs[dst.to_u64()]
+            let elem_ok = match elems {
+                .PlainBytes => compiler.bir_is_plain_bytes(m, elem_ty) && m.types[type_idx_rule(m, ty, .LoadType)?] is .Slice
+                // C lays the `bool`s and structs of Rust out alike.
+                .FromRust => {
+                    let seen = Map.new<u64, u32>()
+                    c_flat_elem_ok(m, abi, elem_ty, true, 0, concrete, mut seen)
+                }
+            }
+            req_rule(elem_ok, .LoadType)?
+            let elem = compiler.bir_lent_elem(m.types, ty) ?? fail compiler.InvalidBir { rule: .LoadType }
             req_rule(compiler.same_bir_ty(m, elem, elem_ty), compiler.VerifyRule.LoadType)?
             req_rule(compiler.node_has_scalar(m.types[type_idx_rule(m, regs[data.to_u64()], compiler.VerifyRule.LoadType)?], compiler.BirScalar.U64), compiler.VerifyRule.LoadType)?
             req_rule(compiler.node_has_scalar(m.types[type_idx_rule(m, regs[len.to_u64()], compiler.VerifyRule.LoadType)?], compiler.BirScalar.U64), compiler.VerifyRule.LoadType)?

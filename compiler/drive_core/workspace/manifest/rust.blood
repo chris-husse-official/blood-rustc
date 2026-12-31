@@ -137,6 +137,12 @@ priv fn pkg_add_rust_crates(mut disk: Disk, root: str, found: Vec<PkgFound>, mut
         }
         program.names.insert(id, name.clone())
         program.files.push(ManifestFile { path, batch: name, is_test: false })
+        // The reach of a link, whose refusal this foretells: no fetched package needs one of the checkout's.
+        for user in 0..found.len() {
+            if user != i && pkg_ffi_reachable_order_with(found, [user], [], load_purpose_takes_tests(program.purpose)).contains(i) {
+                program.rust_dependents.push((program.pkgs[user].id, program.pkgs[i].id))
+            }
+        }
     }
 }
 
@@ -154,15 +160,14 @@ priv fn rust_in_dependency(name: str) -> str {
     "'$name' is a dependency here, and only the package that is built may link a Rust library (Ffi.rust)"
 }
 
-/// The packages of `program` that no build accepts, because they grant its FFI to a dependency that
+/// The packages of `program` that no build or test accepts, because a dependency that their grants reach
 /// links a Rust library, each with the refusal. The dependency itself can be built.
 pub fn pkg_rust_dependents(program: PkgProgram) -> Vec<(blood.PkgMeta, str)> {
     let refused: Vec<(blood.PkgMeta, str)> = []
-    for (linking, needed) in program.dependencies {
-        if !program.pkgs.any(|p| p.id == needed && p.trust is .RustImport) { continue }
+    for (dependent, linking) in program.rust_dependents {
+        let name = program.names.get_cloned(linking) ?? continue
         for user in program.pkgs {
-            if user.allow_ffi_deps.contains(linking) {
-                let name = program.names.get_cloned(linking) ?? continue
+            if user.id == dependent {
                 refused.push((user.clone(), "${pkg_manifest_name(pkg_member_dir(program, user.root))}: ${rust_in_dependency(name)}"))
             }
         }

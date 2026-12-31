@@ -1568,31 +1568,38 @@ test "sg_foreign_op: @ptr mut Option<[T]> tracks Option.None flow-sensitively ac
     assert sct_ptr_verdict("fn read_opt(v: std.Option<[i64]>) { }\nfn ok() -> i64 needs { Mem } { let o: std.Option<[i64]> = std.Option<[i64]>.None\n read_opt(o)\n Mem.clock(mut o) }", ".ok")? == "accepted"
 }
 
-test "sg_foreign_op: a slice C reads is lent for the call, so a text may lend it a part of itself" {
-    let calls = "fn view(text: str) -> [u8] from { text } { text }\nfn direct(text: str, mut out: [u8]) -> i32 needs { Mem } { Mem.cmp(text, mut out) }\nfn viewed(text: str, mut out: [u8]) -> i32 needs { Mem } { Mem.cmp(view(text), mut out) }\n"
+/// What of a C library a slice goes to: its answer, a place to write to and a callback can each carry an
+/// address inside the slice back to Blood.
+priv const SCT_SLICE_OPS: str = "extern service Lib {\n    fn read(@ptr a: [u8], @ptr mut out: [u8]) -> i32 = \"lib_read\";\n    fn tail(@ptr a: [u8]) -> Mark = \"lib_tail\";\n    fn tail_opt(@ptr a: [u8]) -> std.Option<Mark> = \"lib_tail_opt\";\n    fn tail_to(@ptr a: [u8], mut out: Mark) -> i32 = \"lib_tail_to\";\n    fn walk(@ptr a: [u8], f: |Mark| -> u64) -> u64 = \"lib_walk\";\n}\n"
+
+/// Whether `body` may hand a part of its own text to a caller of an `extern service`.
+priv fn sct_slice_verdict(body: str, from: ProbeHome) -> str fails { std.Malformed, std.NotFound, blood.Rejected, blood.Unsupported } {
+    let hdr = "${STRICT_STD}${P0_STD}namespace p;\n@derive(Copy) @repr(transparent) struct Mark { priv raw: u64 }\n$SCT_SLICE_OPS"
+    compile_probe_closed_from("$hdr$body", ".ok", from)?.verdict
+}
+
+test "sg_foreign_op: only a wrapper of a Rust library reads a slice for the call alone" {
+    let read = "fn view(text: str) -> [u8] from { text } { text }\nfn direct(text: str, mut out: [u8]) -> i32 needs { Lib } { Lib.read(text, mut out) }\nfn viewed(text: str, mut out: [u8]) -> i32 needs { Lib } { Lib.read(view(text), mut out) }\n"
     for f in ["direct", "viewed"] {
-        assert sct_ptr_verdict("${calls}fn ok(move text: str, mut out: [u8]) -> i32 needs { Mem } { let own = move text\n $f(own[0..1], mut out) }", ".ok")? == "accepted"
+        let ok = "${read}fn ok(move text: str, mut out: [u8]) -> i32 needs { Lib } { let own = move text\n $f(own[0..1], mut out) }"
+        assert sct_slice_verdict(ok, .RustLibrary)? == "accepted"
+        assert sct_slice_verdict(ok, .Anonymous)? == "view_escapes"
+    }
+    // Every way for C to hand an address back: the cell that a callback writes is no less one than a result.
+    for (call, ret) in [
+        ("fn call(text: str) -> Mark needs { Lib } { Lib.tail(text) }", "Mark")
+        ("fn call(text: str) -> std.Option<Mark> needs { Lib } { Lib.tail_opt(text) }", "std.Option<Mark>")
+        ("fn call(text: str) -> Mark needs { Lib } { let out = Mark { raw: 0 }\n let _ = Lib.tail_to(text, mut out)\n out }", "Mark")
+        ("fn call(text: str) -> Mark needs { Lib } { let out = Mark { raw: 0 }\n let _ = Lib.walk(text, { m => out = m; 0 })\n out }", "Mark")
+    ] {
+        let verdict = sct_slice_verdict("$call\nfn ok(move text: str) -> $ret needs { Lib } { let own = move text\n call(own[0..1]) }", .Anonymous)?
+        std.r#test.assert_msg(verdict == "view_escapes", "$verdict: $call")
     }
 }
 
-test "sg_foreign_op: a slice C reads is not lent when C can answer with an address inside it" {
-    let hdr = "${STRICT_STD}${P0_STD}namespace p;\n@derive(Copy) @repr(transparent) struct CStrLike { priv raw: u64 }\n@derive(Copy) @repr(C) struct Words { words: [u64; 2] }\nextern service Tail {\n    fn tail(@ptr a: [u8]) -> CStrLike = \"tail\";\n    fn tail_opt(@ptr a: [u8]) -> std.Option<CStrLike> = \"tail_opt\";\n    fn tail_to(@ptr a: [u8], mut out: CStrLike) -> i32 = \"tail_to\";\n    fn words_to(@ptr a: [u8], @ptr mut out: [Words]) -> i32 = \"words_to\";\n}\n"
-    let cases = [
-        ("fn call(text: str) -> CStrLike needs { Tail } { Tail.tail(text) }\nfn ok(move text: str) -> CStrLike needs { Tail } { let own = move text\n call(own[0..1]) }", false)
-        ("fn call(text: str) -> std.Option<CStrLike> needs { Tail } { Tail.tail_opt(text) }\nfn ok(move text: str) -> std.Option<CStrLike> needs { Tail } { let own = move text\n call(own[0..1]) }", false)
-        ("fn call(text: str, mut out: CStrLike) -> i32 needs { Tail } { Tail.tail_to(text, mut out) }\nfn ok(move text: str, mut out: CStrLike) -> i32 needs { Tail } { let own = move text\n call(own[0..1], mut out) }", false)
-        ("fn call(text: str, mut out: [Words]) -> i32 needs { Tail } { Tail.words_to(text, mut out) }\nfn ok(move text: str, mut out: [Words]) -> i32 needs { Tail } { let own = move text\n call(own[0..1], mut out) }", true)
-    ]
-    for (code, lent) in cases {
-        let verdict = compile_probe_closed("$hdr$code", ".ok")?.verdict
-        std.r#test.assert_msg(if lent { verdict == "accepted" } else { verdict == "view_escapes" }, "$verdict: $code")
-    }
-}
-
-test "sg_foreign_op: a wrapper that also keeps a text does not borrow it for the call only" {
-    let calls = "fn keep(text: str, mut kept: std.Vec<str>, mut out: [u8]) -> i32 needs { Mem } { kept.push(text.clone())\n Mem.cmp(text, mut out) }\n"
-    let ok = "${calls}fn ok(move text: str, mut kept: std.Vec<str>, mut out: [u8]) -> i32 needs { Mem } { let own = move text\n keep(own[0..1], mut kept, mut out) }"
-    let verdict = sct_ptr_verdict(ok, ".ok")?
+test "sg_foreign_op: what a caller of Rust keeps of a text itself is not lent for the call" {
+    let keep = "fn keep(text: str, mut kept: std.Vec<str>, mut out: [u8]) -> i32 needs { Lib } { kept.push(text.clone())\n Lib.read(text, mut out) }\n"
+    let verdict = sct_slice_verdict("${keep}fn ok(move text: str, mut kept: std.Vec<str>, mut out: [u8]) -> i32 needs { Lib } { let own = move text\n keep(own[0..1], mut kept, mut out) }", .RustLibrary)?
     std.r#test.assert_msg(verdict == "view_escapes", verdict)
 }
 

@@ -280,8 +280,9 @@ test "only_the_checked_library_is_linked" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_checked_library_linked("llvm")? }
 }
 
-/// On `backend`, a library replaced after it was checked and before the linker opens it fails the run.
-fn assert_swapped_library_refused(backend: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+/// On `backend`, another library in the place of the checked one while the linker runs is never linked, whether it
+/// stays there or the checked one comes back before anyone looks again.
+fn assert_swapped_library_not_linked(backend: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
     blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
 } {
@@ -292,28 +293,36 @@ fn assert_swapped_library_refused(backend: str) needs { std.os.Libc, std.sys.Fs,
     defer { std.os.remove_all(checkout.dir) ?? () }
     let (dir, library) = (checkout.dir.clone(), "${checkout.repo}/rust-out/libblood_rust.a")
     blood.drive.b2b_put(checkout.repo, "src/app.blood", MIDPOINT_APP)
+    blood.drive.b2b_put(dir, "decoy.c", DECOY_C)
     let cc = blood.drive_core.cc_program()
-    // The library it puts in place answers as well: only the check can tell.
-    fixture_tool([cc.clone(), "-O2", "-fPIC", "-c", "$dir/geom.c", "-o", "$dir/other.o"])?
-    fixture_tool(["ar", "rcs", "$dir/other.a", "$dir/other.o"])?
-    let script = "#!/bin/sh\ncase \"$$*\" in *libblood_rust.a*) cp '$dir/other.a' '$library';; esac\nexec $cc \"$$@\"\n"
+    fixture_tool([cc.clone(), "-fPIC", "-c", "$dir/decoy.c", "-o", "$dir/decoy.o"])?
+    fixture_tool(["ar", "rcs", "$dir/decoy.a", "$dir/decoy.o"])?
+    fixture_tool(["cp", library.clone(), "$dir/checked.a"])?
+    let script = "#!/bin/sh\ncase \"$$*\" in *libblood_rust.a*) ;; *) exec $cc \"$$@\";; esac\ncp '$dir/decoy.a' '$library'\n$cc \"$$@\"; r=$$?\ncp \"$$SWAP_BACK\" '$library'\nexit $$r\n"
     // The proof of what an x64 build links knows a compiler by its name.
-    blood.drive.b2b_put(dir, "tool/clang", script)
-    fixture_tool(["chmod", "700", "$dir/tool/clang"])?
-    blood.drive_core.host_setenv("BLOOD_CC", "$dir/tool/clang")
+    blood.drive.b2b_put(dir, "tool/clang", script.replace("$$SWAP_BACK", "$dir/checked.a"))
+    blood.drive.b2b_put(dir, "gone/clang", script.replace("$$SWAP_BACK", "$dir/decoy.a"))
+    fixture_tool(["chmod", "700", "$dir/tool/clang", "$dir/gone/clang"])?
     use_backend(backend)
-    let disk = blood.drive_core.system_disk()
-    let r = blood.drive.ffi_run(mut disk, "$dir/db", checkout.repo, blood.drive.TestRequest {})?
-    let said = blood.drive.k2_render(r, .Compact).text
-    std.os.eprint(said) ?? ()
-    assert !r.ok && r.passed == 0 && std.sys.Fs.read(library)? == std.sys.Fs.read("$dir/other.a")?
-    let why = if backend == "x64" { "native link inputs changed during provider link" } else { "changed during the build: run it again" }
-    assert said.contains(why)
+    for (tool, back) in [("tool", true), ("gone", false)] {
+        fixture_tool(["cp", "$dir/checked.a", library.clone()])?
+        blood.drive_core.host_setenv("BLOOD_CC", "$dir/$tool/clang")
+        let disk = blood.drive_core.system_disk()
+        let r = blood.drive.ffi_run(mut disk, "$dir/db-$tool", checkout.repo, blood.drive.TestRequest {})?
+        let said = blood.drive.k2_render(r, .Compact).text
+        std.os.eprint(said) ?? ()
+        let left = if back { "$dir/checked.a" } else { "$dir/decoy.a" }
+        assert std.sys.Fs.read(library)? == std.sys.Fs.read(left)?
+        // What an x64 build links must also still be there afterwards, as the proof of it is kept.
+        if back || backend != "x64" { assert r.ok && r.passed == 1 } else {
+            assert !r.ok && r.passed == 0 && said.contains("native link inputs changed during provider link")
+        }
+    }
 }
 
-test "library_swapped_before_the_linker_reads_it_refused" {
+test "library_swapped_while_the_linker_runs_not_linked" {
     if !std.os.linux() { return }
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_swapped_library_refused("llvm")? }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_swapped_library_not_linked("llvm")? }
 }
 
 /// The only caller of a wrapper: nothing that Blood compiles names one.

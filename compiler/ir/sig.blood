@@ -591,7 +591,8 @@ pub enum SigNode {
     Const { origin: NominalOrigin, ty: TyId, value: SigConstValue = SigConstValue.Unread }
     Test { params: Vec<SigParam> }
     /// Declaration ordinal of each default, in graph order. No body or body slot is signed.
-    Service { origin: NominalOrigin, ops: Vec<SigOp>, foreign: bool, shareable: bool = false, sealed: bool = false, defaults: Vec<u32> = [] }
+    /// `wraps_rust`: the C functions are a Rust library's wrappers, which keep and hand back no address they get.
+    Service { origin: NominalOrigin, ops: Vec<SigOp>, foreign: bool, shareable: bool = false, sealed: bool = false, wraps_rust: bool = false, defaults: Vec<u32> = [] }
     /// `state` is the layer's `let` steps and `cleanups` its `defer`/`errdefer` steps, each as
     /// the closed data or the call a provider writes for it: the steps' own bodies stay the
     /// layer's. `fails` is the header's row, what building the layer or leaving it may fail with.

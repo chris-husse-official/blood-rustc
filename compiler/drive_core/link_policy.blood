@@ -99,14 +99,32 @@ pub struct LinkLibFile { pub path: str, pub digest: str }
 /// Why a build stops when what it links is no longer what it compiled for.
 pub const LINK_INPUT_CHANGED: str = "changed during the build: run it again"
 
-/// The first of `files` whose bytes are not the ones it names. The linker opens a path that anyone may
-/// replace, so only a check after it has read the file says what it read.
+/// The first of `files` whose bytes are not the ones it names.
 pub fn link_changed_lib(files: Vec<LinkLibFile>, mut disk: Disk) -> Option<str> needs { std.os.Libc } {
     for lib in files {
         let same = try { blood.file_digest(disk_read(mut disk, lib.path)?.view_of()).hex() == lib.digest } catch { NotFound {} | IoFailed { .. } => false }
         if !same { return .Some(lib.path.clone()) }
     }
     .None
+}
+
+/// A library at `path` is not, or no longer, the one that the program was compiled for.
+pub struct LinkLibChanged { pub path: str }
+
+/// Copies of `files` in `dir`, a directory of this link alone, with the bytes that they name. The linker opens a
+/// path itself, and no check before or after it says what stood at a path that others write to while it ran.
+pub fn link_stage_libs(files: Vec<LinkLibFile>, dir: str) -> Vec<LinkLibFile> needs { std.os.Libc } fails { LinkLibChanged, std.os.Errno } {
+    let disk = system_disk()
+    let staged: Vec<LinkLibFile> = []
+    for i in 0..files.len() {
+        let lib = files[i]
+        let bytes = try { disk_read(mut disk, lib.path)? } catch { NotFound {} | IoFailed { .. } => fail LinkLibChanged { path: lib.path.clone() } }
+        if blood.file_digest(bytes.view_of()).hex() != lib.digest { fail LinkLibChanged { path: lib.path.clone() } }
+        let path = join_root_rel(dir, "lib$i.${path_basename(lib.path)}")
+        write_file_bytes(path, bytes.view_of())?
+        staged.push(LinkLibFile { path, digest: lib.digest.clone() })
+    }
+    staged
 }
 
 /// Everything a package's `Link` adds to a link beyond its objects: the native C/ObjC objects

@@ -324,6 +324,34 @@ test "check_refuses_a_grant_to_a_rust_dependency" {
     }
 }
 
+/// What a build of a package reaches decides, over any number of packages, and what its tests reach for a check,
+/// which covers them.
+test "check_refuses_a_grant_that_reaches_a_rust_dependency" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SEVEN_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let repo = c.on_disk.repo.clone()
+        blood.drive.b2b_put(repo, "workspace.blood", "Workspace { members: [${c.members}, \"mid\", \"app\", \"tool\", \"plain\"] }\n")
+        blood.drive.b2b_put(repo, "mid/package.blood", "Package { name: \"mid\", deps: [Dep { name: \"geomapp\", allow_ffi: true }] }\n")
+        blood.drive.b2b_put(repo, "mid/mid.blood", "namespace mid\npub fn eight() -> u64 { geomapp.seven() + 1 }\n")
+        blood.drive.b2b_put(repo, "app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"mid\", allow_ffi: true }] }\n")
+        blood.drive.b2b_put(repo, "app/main.blood", "namespace app\npub fn main() -> u64 { mid.eight() }\n")
+        blood.drive.b2b_put(repo, "tool/package.blood", "Package { name: \"tool\", test_deps: [Dep { name: \"geomapp\", allow_ffi: true }] }\n")
+        blood.drive.b2b_put(repo, "tool/main.blood", "namespace tool\npub fn main() -> u64 { 9 }\ntest \"seven\" { assert geomapp.seven() == 7 }\n")
+        blood.drive.b2b_put(repo, "plain/package.blood", "Package { name: \"plain\", deps: [Dep { name: \"mid\" }] }\n")
+        blood.drive.b2b_put(repo, "plain/main.blood", "namespace plain\npub fn main() -> u64 { mid.eight() }\n")
+        for user in ["app", "tool"] {
+            let said = c.check_of(["$user/"])?
+            std.r#test.assert_msg(said.contains("$user/package.blood: 'geomapp' is a dependency here, and $ONLY_THE_BUILT"), said)
+        }
+        let said = c.check_of(["src/", "plain/"])?
+        std.r#test.assert_msg(said == "ok: check\n", said)
+    }
+}
+
 test "check_names_no_grant_the_build_refuses" {
     if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {

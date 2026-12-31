@@ -4883,6 +4883,25 @@ test "parts, cell, park, utf8 and record ops refuse operands their emitters cann
     assert vt_ops_rule(m, [], [VT_STAMP, VT_U64], [vt_zero(1, compiler.BirScalar.U64), compiler.BirOp.MakeStruct { dst: 0, struct_hash: 40, fields: [1] }]) is Option.Some { value: compiler.VerifyRule.StoreType }
 }
 
+/// Std's own op makes a view of mapped bytes, which can hold any pattern. A `bool`, a struct and a text come from
+/// Rust alone, whose types vouch for what the address holds.
+test "a slice from parts holds plain bytes unless Rust lends it" {
+    let m = vt_operand_module()
+    m.types.append_move([.Slice { elem: VT_BOOL }, .Slice { elem: VT_REC2 }, .Slice { elem: VT_STR }])
+    m.structs[1].repr = .C { nopad: true }
+    let first = m.types.len().to_u32() - 3
+    let owner = vt_slot(0, VT_BYTES)
+    for (ty, elem_ty, plain, from_rust) in [
+        (VT_BYTES, VT_U8, true, true), (first, VT_BOOL, false, true), (first + 1, VT_REC2, false, true)
+        (VT_VIEW_STR, VT_U8, false, true), (first + 2, VT_STR, false, false), (VT_BYTES, VT_BOOL, false, false)
+    ] {
+        for (elems, accepted) in [(compiler.PartsElems.PlainBytes, plain), (.FromRust, from_rust)] {
+            let op = compiler.BirOp.RtSliceFromParts { dst: 0, elem_ty, place: vt_place_of(0), data: 1, len: 1, elems }
+            assert vt_ops_rule(m, [owner.clone()], [ty, VT_U64], [vt_zero(1, .U64), op]) is .None == accepted
+        }
+    }
+}
+
 test "durable atomics, links, sites, checks, unwinding and consts type their operands" {
     let m = vt_operand_module()
     // `MakeFn` names a body by ref: a concrete unit's ref is a callee symbol, never a layout hash.

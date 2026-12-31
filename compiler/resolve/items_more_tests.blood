@@ -1012,6 +1012,24 @@ test "only the package of a Rust library writes rust_lend" {
     }
 }
 
+/// Whose package a unit belongs to decides also which C functions are a Rust library's wrappers.
+test "only C functions of a Rust library's package are its wrappers" {
+    let c_fns = "extern service Rust { fn sum(@ptr xs: [u32]) -> u64 = \"geom_sum\"; }"
+    let cases: Vec<(str, str, Option<blood.PackageTrust>, bool)> = [
+        ("namespace geom; $c_fns", "rust-out/view.bview.json", .Some(.RustImport), true),
+        ("namespace geom; service Rust { fn sum(xs: [u32]) -> u64; }", "rust-out/view.bview.json", .Some(.RustImport), false),
+        ("namespace geom; $c_fns", "rust-out/view.bview.json", .Some(.User), false),
+        ("namespace geom; $c_fns", "rust-out/view.bview.json", .None, false),
+        ("namespace std.x; $c_fns", "std/x.blood", .Some(.Std), false),
+    ]
+    for (src, path, trust, want) in cases {
+        let s = blood.parse(src)?
+        let snap = DotSnapshot { names: spec_names([]), path: path.clone(), trust }
+        let def = resolve_indexed(s, 0, doc_index(s), mut snap)?.draft.def
+        assert def.kind is blood.DefKind.Service { wraps_rust, .. } && wraps_rust == want
+    }
+}
+
 /// `@export` and `@c_fn` refuse C runtime symbols owned by the LLVM unit writer at resolve time,
 /// matching `verify_unit_input`, while leaving free names and trusted internal hooks alone.
 test "items more refuses @export and @c_fn names colliding with reserved C runtime symbols" {

@@ -345,7 +345,8 @@ pub fn Polygon.name(this: Polygon) -> view str from { this } needs { Rust } {
     assert r.skipped.is_empty()
     assert r.source.contains("pub fn tail(xs: [u64]) -> std.Option<[u64]> from { xs } needs { Rust } {")
     assert r.source.contains("    if out[0] == 0 { .None } else { .Some(lend_u64_(xs, out[1], out[2])) }\n")
-    assert r.source.contains("priv fn lend_u64_<") && !r.source.contains("lend_str")
+    assert r.source.contains("priv fn lend_u64_<O: ?std.Discard>(owner: O, address: u64, length: u64) -> [u64] from { owner } = @intrinsic(\"rust_lend\")\n")
+    assert !r.source.contains("lend_str")
 }
 
 priv fn demo_slice_from_0(mutable: bool, of: str) -> str {

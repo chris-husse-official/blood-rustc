@@ -235,7 +235,24 @@ priv fn staged_module_path(dir: str, slot: u64) -> str {
     "$dir/m$slot.o"
 }
 
-priv fn staged_link_args(src: ProviderInput, plan: ProviderPlan, dir: str) -> (Vec<str>, Vec<str>) {
+/// The package's link arguments, with a copy in `dir` for each static library that they name by its path: another
+/// build may replace the library while the linker runs.
+priv fn staged_package_args(src: ProviderInput, dir: str) -> Vec<str> needs { std.os.Libc } fails { blood.dev.Fallback } {
+    let args = src.link_args.clone()
+    let .Some(native) = src.native_pin else { return args }
+    let files = native.spec.inputs.lib_files
+    let staged = blood.drive_core.link_stage_libs(files, dir) catch {
+        blood.drive_core.LinkLibChanged { path } => fail decline("$path ${blood.drive_core.LINK_INPUT_CHANGED}")
+        std.os.Errno { code } => fail decline("copy a static library of the package: errno $code")
+    }
+    for i in 0..files.len() {
+        let named = blood.drive_core.safe_arg_path(files[i].path)
+        for arg in mut args { if arg == named { arg = staged[i].path.clone() } }
+    }
+    args
+}
+
+priv fn staged_link_args(src: ProviderInput, plan: ProviderPlan, dir: str) -> (Vec<str>, Vec<str>) needs { std.os.Libc } fails { blood.dev.Fallback } {
     let objects = plan.objects.clone()
     for at in plan.missing {
         objects[at] = staged_module_path(dir, at)
@@ -243,7 +260,7 @@ priv fn staged_link_args(src: ProviderInput, plan: ProviderPlan, dir: str) -> (V
     let args = if src.layer1_link {
         layer1_link_args_raw(src.lld_flag, layer1_so_name(blood.zero_hash()), objects)
     } else {
-        provider_link_args(src.lld_flag, objects, src.link_args)
+        provider_link_args(src.lld_flag, objects, staged_package_args(src, dir)?)
     }
     (objects, args)
 }
@@ -416,7 +433,7 @@ priv fn run_provider_link(clang: str, args: Vec<str>, out_path: str) needs { std
 }
 
 priv fn link_provider(root: str, src: ProviderInput, plan: ProviderPlan, dir: str, tools: u64, pin: blood.emit.DevProviderTool) -> Provision needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.dev.Fallback } {
-    let (stage_objects, stage_args) = staged_link_args(src, plan, dir)
+    let (stage_objects, stage_args) = staged_link_args(src, plan, dir)?
     let lib = "$dir/lib.so"
     let link_steps: u64 = 1u64
     if plan.layer1_link {

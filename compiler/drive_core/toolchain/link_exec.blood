@@ -108,12 +108,16 @@ priv fn link_objects_with_raw_nonce(
     let (scratch, lease) = link_open_scratch(plan, pid, nonce, inputs)?
     let scratch_dir = lease.scratch.path.clone()
     let outcome = try {
+        let own = LinkInputs { lib_files: link_stage_libs(inputs.lib_files, scratch_dir)?, ..inputs.clone() }
         let receipt = link_objects_staged(
-            plan, inputs, raw_cc, resolved_cc, scratch, scratch_dir, started_ns,
+            plan, own, raw_cc, resolved_cc, scratch, scratch_dir, started_ns,
         )?
         LinkAttempt.Built { receipt }
     } catch {
         std.os.Errno { code } => LinkAttempt.Io { code }
+        LinkLibChanged { path } => LinkAttempt.Failed {
+            fault: .Cc { at: "link ${plan.out_path}", exit: 1, stderr: "$path $LINK_INPUT_CHANGED" }
+        }
         fault => LinkAttempt.Failed { fault }
     }
     link_scratch_lease_cleanup(move lease)
@@ -1064,10 +1068,6 @@ priv fn link_objects_staged(
             }
         }
         (outcome, active_thinlto_cache)
-    }
-    // Whether the link succeeded or not: a library that changed can be why it failed.
-    if link_changed_lib(inputs.lib_files, mut system_disk()) is .Some(path) {
-        fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1u32, stderr: "$path $LINK_INPUT_CHANGED" }
     }
     match run_outcome {
         LinkRunOutcome.Ok => ()
