@@ -69,6 +69,9 @@ Override with `BLOOD_CPU`:
 - `BLOOD_CPU=x86-64-v4` names another CPU (enables AVX-512).
 - Values starting with `-` (such as `-march=armv8-a+crypto`) pass straight to Clang.
 
+`cargo blood build` reads `BLOOD_CPU` too (a CPU's name, `generic` or `none`): a Rust library needs the same CPU as
+its program. `RUSTFLAGS=-Ctarget-cpu=..` wins there.
+
 Cross-architecture builds ignore `BLOOD_CPU`, except `generic` and WebAssembly features like `no-simd128`.
 
 Some hashing and encryption code (such as SHA-256, AES-GCM and CRC-32) checks for CPU instructions at run
