@@ -117,8 +117,10 @@ priv extern service ChanTestEnv {
 priv extern service ChanTestPosix {
     fn mkfifo(path: str, mode: u32) -> i32 fails { std.os.Errno } = "mkfifo";
     fn chmod(path: str, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn new_session() -> i32 = "setsid";
 }
 
+/// `sid` 0 gives it a session of its own, as another terminal has.
 priv fn spawn_sleeper(dir: str, stem: str, last_used_ns: u64, uid: u32, sid: i32) -> (i32, str) needs { std.os.Libc, std.sys.Fs, RunSys, std.sys.ProcSys } fails { std.os.Errno } {
     if !std.os.linux() { fail std.os.Errno { code: std.os.ENOSYS } }
     let sock = "$dir/$stem"
@@ -128,7 +130,7 @@ priv fn spawn_sleeper(dir: str, stem: str, last_used_ns: u64, uid: u32, sid: i32
     let ino = std.sys.stat_ino(st)
     let pid = RunSys.fork_child()?
     if pid == 0 {
-        let _ = RunSys.join(0, 0)
+        if sid == 0 { let _ = provide { ChanTestPosix } { ChanTestPosix.new_session() } } else { let _ = RunSys.join(0, 0) }
         let _ = blood.dev.readable(-1, 10000)
         std.sys.ProcSys._exit(0)
     }
@@ -143,7 +145,7 @@ priv fn spawn_sleeper(dir: str, stem: str, last_used_ns: u64, uid: u32, sid: i32
         let _ = blood.dev.readable(-1, 2)
     }
     let meta = WorkerMeta {
-        pid: pid.to_u32(), uid, sid, start_ticks: ticks, socket_ino: ino, cohort: blood.zero_hash(), last_used_ns
+        pid: pid.to_u32(), uid, sid: if sid == 0 { pid } else { sid }, start_ticks: ticks, socket_ino: ino, cohort: blood.zero_hash(), last_used_ns
     }
     write_worker_meta(sock, meta)
     (pid, sock)
@@ -1296,6 +1298,56 @@ test "pool cap refuses spawning when live or mid-spawn workers fill every slot" 
         assert evicted_spawn == 0u64 && !cap_spawn
         let (evicted_three, cap_three) = sweep_and_evict_in(dir, "$dir/keep", 3u64)
         assert evicted_three == 0u64 && cap_three
+    }
+}
+
+@target(os: "linux")
+test "idle workers of another session give their slots to this one, after its own" {
+    provide { std.os.Libc, std.sys.SystemFs, LocalSys, RunSys, std.sys.ProcSys } {
+        let dir = std.os.temp_dir("/tmp", "blood-x64-session")?
+        defer { let _ = try std.os.remove_all(dir) }
+        let uid = std.os.current_euid() ?? 0u32
+        let (away, away_sock) = spawn_sleeper(dir, "away", 100u64, uid, 0)?
+        defer stop_and_reap(away)
+        let (used, used_sock) = spawn_sleeper(dir, "used", 200u64, uid, 0)?
+        defer stop_and_reap(used)
+        let (own, own_sock) = spawn_sleeper(dir, "own", 300u64, uid, LocalSys.session(0))?
+        defer stop_and_reap(own)
+        let hold = std.sys.Fs.open("$used_sock.busy", .ReadWriteCreateNoFollow)?
+        defer { std.sys.Fs.close(move hold) ?? () }
+        std.sys.Fs.lock(hold, .Exclusive)?
+        // This session's own worker goes first, though it is the youngest.
+        assert sweep_and_evict_in(dir, "$dir/keep", 3u64) == (1u64, true)
+        assert !(std.sys.Fs.exists("$own_sock.meta") ?? true) && (std.sys.Fs.exists("$away_sock.meta") ?? false)
+        assert sweep_and_evict_in(dir, "$dir/keep", 2u64) == (1u64, true)
+        assert !(std.sys.Fs.exists("$away_sock.meta") ?? true)
+        // One that runs tests is never stopped, whoever started it.
+        assert sweep_and_evict_in(dir, "$dir/keep", 1u64) == (0u64, false)
+        assert std.sys.Fs.exists("$used_sock.meta") ?? false
+        assert proc_stat_info(used.to_u32()) is .Some(_)
+    }
+}
+
+@target(os: "linux")
+test "a client waits for a slot while every worker runs tests" {
+    provide { std.os.Libc, std.sys.SystemFs, LocalSys, RunSys, std.sys.ProcSys } {
+        let dir = std.os.temp_dir("/tmp", "blood-x64-wait")?
+        defer { let _ = try std.os.remove_all(dir) }
+        let (pid, sock) = spawn_sleeper(dir, "w0", 100u64, std.os.current_euid() ?? 0u32, LocalSys.session(0))?
+        defer stop_and_reap(pid)
+        let hold = std.sys.Fs.open("$sock.busy", .ReadWriteCreateNoFollow)?
+        defer { std.sys.Fs.close(move hold) ?? () }
+        std.sys.Fs.lock(hold, .Exclusive)?
+        let tries: u64 = 0
+        let got = in_free_slot<blood.dev.Fallback>({ =>
+            tries += 1
+            // The tests of the other client are done.
+            if tries == 3 { std.sys.Fs.lock(hold, .Unlock) ?? () }
+            if sweep_and_evict_in(dir, "$dir/keep", 1u64).1 { .Some(7) } else { .None }
+        }, 10_000u64)
+        assert got == .Some(7) && tries == 3
+        assert !(std.sys.Fs.exists("$sock.meta") ?? true)
+        assert in_free_slot<blood.dev.Fallback>({ => .None }, 0u64) is .None
     }
 }
 

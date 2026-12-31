@@ -16,6 +16,10 @@ priv const MAX_WORKER_META_BYTES: u64 = 4096u64
 priv const PATH_LOCK_WAIT_MS: u64 = 20_000u64
 priv const POOL_LOCK_WAIT_MS: u64 = 15_000u64
 priv const BUSY_LOCK_WAIT_MS: u64 = 5_000u64
+/// How long a client waits for a slot while all supervisors run tests. They are soon idle again, and strict mode has no
+/// other way to run its tests.
+priv const POOL_SLOT_WAIT_MS: u64 = 30_000u64
+priv const POOL_SLOT_POLL_MS: i32 = 20
 /// Linux `SYS_pidfd_send_signal` (asm-generic 424, identical on x86-64 and arm64).
 priv const SYS_PIDFD_SEND_SIGNAL: i64 = 424i64
 
@@ -491,11 +495,22 @@ priv fn try_evict_with_signaler(entry: PoolEntry, uid: u32, sid: i32, term_ms: u
 /// Sweep stale worker files and evict least-recently-used idle supervisors until at most
 /// `cap - 1` other live supervisors remain (leaving room for `keep_path`); callers must hold
 /// `<dir>/pool.lock`. Live/indeterminate un-`.meta`'d sockets and non-`ENOENT` `lstat` failures pin
-/// against `cap`; replaced-inode entries count as cleared (keeping replacement sidecars); active
-/// `.busy` and other-session workers stay untouched; `cap == 0u64` sweeps without evicting.
+/// against `cap`; replaced-inode entries count as cleared (keeping replacement sidecars). Idle
+/// supervisors of this user's other sessions go only after those of this one, and active `.busy`
+/// ones stay untouched; `cap == 0u64` sweeps without evicting.
 fn evict_lru_in(dir: str, keep_path: str, cap: u64) -> u64 needs { std.os.Libc, LocalSys, std.sys.Fs } {
     let (evicted, _) = sweep_and_evict_in(dir, keep_path, cap)
     evicted
+}
+
+priv fn sort_by_last_use(mut entries: Vec<PoolEntry>) {
+    entries.sort_by(|a: PoolEntry, b: PoolEntry| -> Ordering {
+        if a.meta.last_used_ns < b.meta.last_used_ns { .Less }
+        else if a.meta.last_used_ns > b.meta.last_used_ns { .Greater }
+        else if a.meta.pid < b.meta.pid { .Less }
+        else if a.meta.pid > b.meta.pid { .Greater }
+        else { a.sock.cmp(b.sock) }
+    })
 }
 
 /// Sweep stale entries, dead sockets, and orphan `.busy` sidecars, evict idle supervisors, and
@@ -510,6 +525,7 @@ priv fn sweep_and_evict_in(dir: str, keep_path: str, cap: u64) -> (u64, bool) ne
     let active_socks = Set.new<str>()
     let _ = active_socks.insert(keep_path.clone())
     let live: Vec<PoolEntry> = []
+    let elsewhere: Vec<PoolEntry> = []
     let pinned: u64 = 0u64
     let probe_unknown = false
     provide { std.sys.ProcSys } {
@@ -534,7 +550,7 @@ priv fn sweep_and_evict_in(dir: str, keep_path: str, cap: u64) -> (u64, bool) ne
             if meta.sid != sid {
                 if meta.uid == uid {
                     match check_worker_live(sock, meta, uid, meta.sid) {
-                        .Live => { pinned += 1u64; let _ = active_socks.insert(sock.clone()) }
+                        .Live => { elsewhere.push(PoolEntry { sock: sock.clone(), meta }); let _ = active_socks.insert(sock.clone()) }
                         .Unknown => { pinned += 1u64; probe_unknown = true; let _ = active_socks.insert(sock.clone()) }
                         .Gone => retire_stale_endpoint(sock, meta.socket_ino)
                     }
@@ -592,21 +608,17 @@ priv fn sweep_and_evict_in(dir: str, keep_path: str, cap: u64) -> (u64, bool) ne
             (0u64, true)
         } else {
             let target = if pinned < cap - 1u64 { cap - 1u64 - pinned } else { 0u64 }
-            let live_count = live.len()
+            let live_count = live.len() + elsewhere.len()
             let evicted: u64 = 0u64
             if live_count > target {
-                live.sort_by(|a: PoolEntry, b: PoolEntry| -> Ordering {
-                    if a.meta.last_used_ns < b.meta.last_used_ns { .Less }
-                    else if a.meta.last_used_ns > b.meta.last_used_ns { .Greater }
-                    else if a.meta.pid < b.meta.pid { .Less }
-                    else if a.meta.pid > b.meta.pid { .Greater }
-                    else { a.sock.cmp(b.sock) }
-                })
+                sort_by_last_use(mut live)
+                sort_by_last_use(mut elsewhere)
+                live.append_move(move elsewhere)
                 let remaining = live_count
                 let skipped: Vec<PoolEntry> = []
                 for entry in live {
                     if remaining <= target { break }
-                    match (provide { LiveEvictSignals } { try_evict_with_signaler(entry, uid, sid, EVICT_TERM_MS, EVICT_KILL_MS) }) {
+                    match (provide { LiveEvictSignals } { try_evict_with_signaler(entry, uid, entry.meta.sid, EVICT_TERM_MS, EVICT_KILL_MS) }) {
                         .Evicted => { remaining -= 1u64; evicted += 1u64 }
                         .Busy => skipped.push(PoolEntry { sock: entry.sock.clone(), meta: entry.meta })
                         .Failed => ()
@@ -617,7 +629,7 @@ priv fn sweep_and_evict_in(dir: str, keep_path: str, cap: u64) -> (u64, bool) ne
                     let _ = blood.dev.readable(-1, 10)
                     for entry in skipped {
                         if remaining <= target { break }
-                        if try_evict_idle(entry, uid, sid) {
+                        if try_evict_idle(entry, uid, entry.meta.sid) {
                             remaining -= 1u64
                             evicted += 1u64
                         }
@@ -880,20 +892,36 @@ priv fn release_endpoint(move lock: Option<blood.host.Lock>) needs { std.sys.Fs 
 
 /// Dial `path`, or bind it and spawn its supervisor. Callers hold `<path>.lock`.
 priv fn dial_or_spawn(stage: blood.host.StageDir, dir: str, image: Image, exe: str, path: str, cap: u64, idle_ms: i32) -> i32 needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
+    if dial_running(path)? is .Some(fd) { return fd }
+    in_free_slot<blood.dev.Fallback>({ => spawn_in_slot(stage, dir, image, exe, path, cap, idle_ms)? }, POOL_SLOT_WAIT_MS)?
+        ?? fail decline("all workers of the pool are busy")
+}
+
+/// What `attempt` gives as soon as the pool has a slot for it, or `None` after `wait_ms`. Others need the pool's lock to use or to free a slot, so
+/// `attempt` holds it only while it runs.
+priv fn in_free_slot<E>(attempt: () -> Option<i32> fails E, wait_ms: u64) -> Option<i32> needs { std.os.Libc } fails E {
+    let deadline = blood.dev.deadline_after_ms(wait_ms)
+    loop {
+        if attempt()? is .Some(fd) { return .Some(fd) }
+        if std.rt.monotonic_ns() >= deadline { return .None }
+        let _ = blood.dev.readable(-1, POOL_SLOT_POLL_MS)
+    }
+}
+
+priv fn dial_running(path: str) -> Option<i32> needs { std.os.Libc } fails { blood.dev.Fallback } {
     match blood.dev.dial_worker_with_backoff(path) {
-        .Connected(fd) => return fd
-        .Absent => ()
+        .Connected(fd) => .Some(fd)
+        .Absent => .None
         .Busy => fail decline("worker socket busy")
         .Failed(why) => fail decline(why)
     }
+}
+
+/// Binds `path` and spawns its supervisor under the pool's lock, or answers `None` if all slots are in use.
+priv fn spawn_in_slot(stage: blood.host.StageDir, dir: str, image: Image, exe: str, path: str, cap: u64, idle_ms: i32) -> Option<i32> needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
     let pool_lock = lock_private_within(stage, "pool.lock", POOL_LOCK_WAIT_MS, "worker pool lock")?
     defer blood.host.Lock.release(move pool_lock)
-    match blood.dev.dial_worker_with_backoff(path) {
-        .Connected(fd) => return fd
-        .Absent => ()
-        .Busy => fail decline("worker socket busy")
-        .Failed(why) => fail decline(why)
-    }
+    if dial_running(path)? is .Some(fd) { return .Some(fd) }
     verify_provider_layer1(image.root, image.provider)?
     let (_, has_cap) = if cap == 0u64 {
         // A zero cap disables eviction but still sweeps stale entries and orphan `.busy` files.
@@ -901,7 +929,7 @@ priv fn dial_or_spawn(stage: blood.host.StageDir, dir: str, image: Image, exe: s
     } else {
         sweep_and_evict_in(dir, path, cap)
     }
-    if !has_cap { fail decline("worker pool busy") }
+    if !has_cap { return .None }
     remove_stale_socket_sidecars(path)?
     let listener_fd: std.os.Fd = std.os.unix_listen(path, 16) ?? fail decline("bind worker")
     let listener: i32 = std.os.into_raw(move listener_fd)
@@ -909,7 +937,7 @@ priv fn dial_or_spawn(stage: blood.host.StageDir, dir: str, image: Image, exe: s
     try { provide { std.sys.ProcSys } { spawn_worker(listener, exe, image, path, idle_ms)? } } catch {
         e => { remove_stale_socket_sidecars(path) ?? (); fail e }
     }
-    blood.dev.dial_worker(path)?
+    .Some(blood.dev.dial_worker(path)?)
 }
 
 priv fn connect(image: Image, mode: DialMode, idle_ms: i32) -> (i32, Option<blood.host.Lock>) needs { std.os.Libc, LocalSys, std.sys.Fs } fails { blood.dev.Fallback } {
