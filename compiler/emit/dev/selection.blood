@@ -589,7 +589,7 @@ priv fn selection_patch_with(
             if is_dyn && dyn_companion is .Some((cp, co)) {
                 companions.insert(cp, co)
             }
-            x64_report(image, a, changed_len, route, 0, true, false, "hot_bytes=$written", start)
+            x64_report(image, a, changed_len, route, 0, true, false, "companion=${idx.directory.shape.companions} hot_bytes=$written", start)
             let provider_cc: Option<CcIdentity> = if is_provider { .Some(idx.cc) } else { .None }
             .Some(DevPublished { image: .X64(image), primary_digest, companions, dynamic_layer1: is_dyn, dynamic_layer1_private: is_dyn && dyn_private, provider_tool: sealed_tool, provider_cc })
         }
@@ -1120,6 +1120,7 @@ priv fn selection_publish_x64_provider(
     let pin = pre_tool.clone() ?? fail blood.dev.Fallback { reason: "provider toolchain changed or could not be pinned" }
     dev_attach(mut projection.request, move package)
     if projection.layer1 is .None { dir.shape = x64_provider_shape(c, projection.objects) }
+    dir.shape.companions = projection.companions
     let (image, entries, tools, used_l1) = x64_install(move projection, dir, roots, cc, move pin)?
     let output = if c.purpose is .Test { "" } else { path.clone() }
     let (ack, primary_digest) = x64_publish_digest(image, output)?

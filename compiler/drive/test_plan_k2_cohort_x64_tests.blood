@@ -326,7 +326,8 @@ test "x64_strict_runs_native_package" {
 }
 
 /// One run of the package at `root` on strict x64, which should pass `passed` tests. The
-/// answer says how the image was made: its mode, then how many functions it compiled and kept.
+/// answer says how the image was made: its mode, how many functions it compiled and kept, and how
+/// many are left to LLVM.
 priv fn kf_x64_run(mut disk: blood.drive_core.Disk, dir: str, root: str, id: blood.emit.BinaryIdentity, passed: u64) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal, NotFound, std.sys.IoError, blood.drive_core.Corrupt,
 } {
@@ -345,7 +346,7 @@ priv fn kf_x64_run(mut disk: blood.drive_core.Disk, dir: str, root: str, id: blo
         if !line.contains(" mode=") { continue }
         let said = ""
         for f in line.split(" ") {
-            if !(f.starts_with("mode=") || f.starts_with("functions=") || f.starts_with("kept=")) { continue }
+            if !(f.starts_with("mode=") || f.starts_with("functions=") || f.starts_with("kept=") || f.starts_with("companion=")) { continue }
             if said != "" { said.push(" ") }
             said.push(f)
         }
@@ -392,8 +393,8 @@ test "x64_edit_recompiles_what_depends_on_it" {
 
         let text = EDITED.clone()
         b2b_put(root, "src/edits_tests.blood", text)
-        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=cold functions=7 kept=0"
-        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=warm functions=0 kept=7"
+        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=cold functions=7 kept=0 companion=0"
+        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=warm functions=0 kept=7 companion=0"
         let steps: Vec<(str, Vec<(str, str)>, str)> = [
             ("a callee's body, and what its test expects",
                 [("x * 2", "x * 5"), ("== 12", "== 30")], "mode=patch functions=2 kept=5"),
@@ -427,7 +428,7 @@ test "x64_edit_recompiles_what_depends_on_it" {
             b2b_put(root, "src/edits_tests.blood", text)
             let tests: u64 = if want == "mode=cold" { 4 } else { 3 }
             let got = kf_x64_run(mut disk, dir, root, id, tests)?
-            assert "$what: $got".starts_with("$what: $want")
+            assert "$what: $got".starts_with("$what: $want") && got.ends_with(" companion=0")
             assert kf_x64_run(mut disk, dir, root, id, tests)?.starts_with("mode=warm functions=0")
         }
         // Only the new test made a new provider.
@@ -435,7 +436,8 @@ test "x64_edit_recompiles_what_depends_on_it" {
     }
 }
 
-/// `getdtablesize` and `gethostid` are libc's names. The package defines its own.
+/// `getdtablesize` and `gethostid` are libc's names. The package defines its own. C calls `step`
+/// back, so LLVM compiles that one into the provider.
 priv const NATIVE_EDITED: str = """
 namespace native;
 
@@ -443,12 +445,17 @@ extern service Nat {
     fn count() -> i32 = "nat_count";
     fn size() -> i32 = "getdtablesize";
     fn host() -> i64 = "gethostid";
+    fn back(x: i32) -> i32 = "nat_back";
 }
+
+@export("nat_step")
+pub fn step(x: i32) -> i32 { x + 2 }
 
 @inline(never) fn plus(x: i32) -> i32 { x + 1 }
 
 test "count" { provide { Nat } { assert plus(Nat.count()) == 6i32 } }
 test "size" { provide { Nat } { assert plus(Nat.size()) == 78i32 } }
+test "back" { provide { Nat } { assert plus(Nat.back(3)) == 11i32 } }
 """
 
 test "x64_edit_of_a_native_package_keeps_its_c" {
@@ -466,30 +473,34 @@ test "x64_edit_of_a_native_package_keeps_its_c" {
         kf_seed_std(dir)?
         let root = "$dir/repo"
         b2b_put(root, "package.blood", "Package { name: \"native\", src: \"src\", ffi: .Some { value: Ffi { symbols: [\"nat_*\", \"getdtablesize\", \"gethostid\"], common: Link { c_sources: [\"native/c.c\"] } } } }\n")
-        let c = "int nat_count(void) { return 5; }\nint getdtablesize(void) { return 77; }\nlong gethostid(void) { return 123; }\n"
+        let c = "int nat_count(void) { return 5; }\nint getdtablesize(void) { return 77; }\nlong gethostid(void) { return 123; }\nint nat_step(int);\nint nat_back(int x) { return nat_step(x) * 2; }\n"
         b2b_put(root, "native/c.c", c)
         let text = NATIVE_EDITED.clone()
         b2b_put(root, "src/native_tests.blood", text)
         let disk = blood.drive_core.system_disk()
         let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(643), "")?
-        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=cold")
-        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=warm functions=0")
+        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=cold functions=4 kept=0 companion=1"
+        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=warm functions=0 kept=4 companion=1"
 
         // The tests moved down a line, so each is compiled again and binds its C names again.
         text = text.replace("test \"count\"", "\ntest \"count\"")
         b2b_put(root, "src/native_tests.blood", text)
-        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=patch functions=2")
+        assert kf_x64_run(mut disk, dir, root, id, 3)? == "mode=patch functions=3 kept=1 companion=1"
         // The provider has no name for `gethostid` yet, and libc's would answer something else.
         text = text.replace("plus(Nat.size()) == 78i32", "plus(Nat.size()) == 78i32 && Nat.host() == 123i64")
         b2b_put(root, "src/native_tests.blood", text)
-        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=cold")
+        assert kf_x64_run(mut disk, dir, root, id, 3)?.starts_with("mode=cold")
+        // The provider holds the only body of `step`.
+        text = text.replace("x + 2", "x + 3").replace("== 11i32", "== 13i32")
+        b2b_put(root, "src/native_tests.blood", text)
+        assert kf_x64_run(mut disk, dir, root, id, 3)?.starts_with("mode=cold")
 
         // New C is a new provider, for every function.
         b2b_put(root, "native/c.c", c.replace("return 5", "return 8"))
         text = text.replace("== 6i32", "== 9i32")
         b2b_put(root, "src/native_tests.blood", text)
-        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=cold")
-        assert kf_x64_run(mut disk, dir, root, id, 2)?.starts_with("mode=warm functions=0")
+        assert kf_x64_run(mut disk, dir, root, id, 3)?.starts_with("mode=cold")
+        assert kf_x64_run(mut disk, dir, root, id, 3)?.starts_with("mode=warm functions=0")
     }
 }
 

@@ -29,6 +29,9 @@ pub struct DevShape {
     /// Bodies the image still holds although the program no longer reaches them. One that comes
     /// back with its old stamp needs no new code.
     pub retired: Vec<blood.Hash> = []
+    /// Functions of the program that LLVM compiled into the provider. An edit of one needs a new
+    /// provider, so the count holds for every later image of this one.
+    pub companions: u64 = 0
 }
 
 /// Digests of the baked bytes of a program's constants: of each one by its linker symbol, and of
