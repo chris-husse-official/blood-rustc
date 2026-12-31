@@ -15,6 +15,7 @@ priv fn is_optional(krate: Crate, some: TypeUse) -> bool fails { RustImportFault
 
 /// `lends` says whether the result borrows from what the `Option` holds.
 pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
+    if some is .Slice { element, mutable: false } && is_value_slice(some) { return Call.add_optional_slice(mut call, element.view(), i) }
     let name = call.called[i].clone()
     let short = plain_name(name)
     let given = fresh(mut call.names, "${short}_given")
