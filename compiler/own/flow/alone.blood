@@ -1,0 +1,118 @@
+/// Which borrows are `LoanMeta.alone`: what a call lends out of an argument that it may change keeps the argument from
+/// being read, too, if a linear value is the argument or is behind it. That may be an object of another language, where
+/// a borrow made through `&mut` promises to be the only one, and where a call that only reads can free what is lent.
+namespace blood.own;
+
+/// How a value may lead to a linear one: through its fields, elements and everything it looks at.
+@derive(Copy, Eq)
+priv enum LinearReach {
+    No
+    /// Through a type parameter that no scope could drop if it were linear itself (it is not `?Discard`), but that can
+    /// stand for a slice of linear values or a struct that looks at one.
+    Open
+    Yes
+}
+
+/// Whether what `op` lends out of its `mut` or `move` argument of type `ty` is `alone`. Behind an open type parameter
+/// there may be a linear value, but only a caller's closure or an `impl` can know that it is there.
+priv fn flow_lends_alone(ctx: FlowLoanCtx, mut memo: TypeMemo, op: blood.cfg.OpId, args: [blood.cfg.Arg], ty: blood.TyId) -> bool {
+    match own_linear_reach(ctx.g, ctx.env, ctx.d, mut memo, ty) {
+        .No => false
+        .Yes => true
+        .Open => flow_uses_open(ctx, op, args)
+    }
+}
+
+/// Whether the call `op` may use a value of a type parameter as what it is: it is a callback or a trait's operation, or
+/// is given one that takes such a value to change.
+priv fn flow_uses_open(ctx: FlowLoanCtx, op: blood.cfg.OpId, args: [blood.cfg.Arg]) -> bool {
+    let blood.cfg.Op.Call { callee, .. } = ctx.g.ops.rows[blood.Ordinal.index(op)] else { return false }
+    for arg in args {
+        let ti = blood.Ordinal.index(sg_arg_ty(ctx.g, arg))
+        if ti >= ctx.d.type_own.len() || ctx.d.type_own[ti].has_closure { return true }
+    }
+    let .Slot { slot } = callee else { return true }
+    let .Some(row) = blood.row_at(ctx.env, blood.SlotPath { slots: [slot] }) else { return true }
+    if row.to_u64() >= ctx.env.sig_count() { return true }
+    let sig = ctx.env.sig_view(row.to_u64())
+    for generic in sig.generics {
+        for bound in generic.bounds {
+            let .Some(at) = blood.row_from(ctx.env, row, bound.target) else { return true }
+            if at.to_u64() >= ctx.env.sig_count() { return true }
+            let trait_ = ctx.env.sig_view(at.to_u64())
+            if !blood.structural_trait_sig(trait_) && !blood.sig_trait_reads_self_only(trait_) { return true }
+        }
+    }
+    false
+}
+
+/// What `ty` of the body `g` leads to. Whatever can't be told leads to a linear value.
+priv fn own_linear_reach(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, mut memo: TypeMemo, ty: blood.TyId) -> LinearReach {
+    let ti = blood.Ordinal.index(ty)
+    if ti >= d.type_own.len() || d.type_own[ti].linear || d.type_own[ti].kind_refused is .Some { return .Yes }
+    if !d.type_own[ti].holds_ref && !d.type_own[ti].has_param { return .No }
+    let seen: Vec<u32> = []
+    let visits: u64 = 0
+    own_linear_reach_key(g, env, mut memo, ArgKey { home: 0u32, ty }, mut seen, 0u32, mut visits)
+}
+
+priv fn own_linear_reach_all(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, home: u32, parts: [blood.TyId], mut seen: Vec<u32>, depth: u32, mut visits: u64) -> LinearReach {
+    let found = LinearReach.No
+    for ty in parts {
+        match own_linear_reach_key(g, env, mut memo, ArgKey { home, ty }, mut seen, depth, mut visits) {
+            .Yes => return .Yes
+            .Open => found = .Open
+            .No => ()
+        }
+    }
+    found
+}
+
+priv fn own_linear_reach_key(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, start: ArgKey, mut seen: Vec<u32>, depth: u32, mut visits: u64) -> LinearReach {
+    if depth >= MAX_TYPE_DEPTH || visits >= ORIGIN_VISIT_LIMIT { return .Yes }
+    visits += 1u64
+    let dh = g.header.hash
+    let raw = try { tm_arg(dh, g.types, env, 0, memo, start.home, start.ty)? } catch { blood.Unsupported { .. } => return .Yes }
+    let .Some(at) = own_unwrap_refined(dh, g.types, env, mut memo, raw) else { return .Yes }
+    let node = try { tm_node(dh, g.types, env, 0, memo, at.home, at.ty)? } catch { blood.Unsupported { .. } => return .Yes }
+    match node {
+        // A function pointer captures nothing, and no service reaches it.
+        .Unit | .Never | .Bool | .Int | .Float | .Str | .Simd | .Fn => .No
+        .Param { index } =>
+            if at.home != 0u32 || g.header.linear_params.contains(index) { .Yes }
+            else if type_param_storable(g.types, env, g.evidence, index) { .No }
+            else { .Open }
+        .Closure | .Infer => .Yes
+        .View { elem } | .Mut { elem } | .Slice { elem } | .Buf { elem } | .Array { elem, .. } =>
+            own_linear_reach_all(g, env, mut memo, at.home, [elem], mut seen, depth + 1u32, mut visits)
+        .Tuple { items } => own_linear_reach_all(g, env, mut memo, at.home, items, mut seen, depth + 1u32, mut visits)
+        .Named | .Variant => {
+            let id = try { tm_open(dh, g.types, env, 0, mut memo, at)? } catch { blood.Unsupported { .. } => return .Yes }
+            if seen.contains(id) { return .No }
+            let TypeTable.Sig { row } = memo.keys[id.to_u64()].table else { return .Yes }
+            let r = row.to_u64()
+            if r >= env.sig_count() { return .Yes }
+            // A summary stands only for types that are not linear and look at nothing.
+            if env.shell(r) is .Some(facts) {
+                return if facts.has(blood.SHELL_HOLDS_REF | blood.SHELL_LINEAR) || !shell_within_depth(depth, facts) { .Yes } else { .No }
+            }
+            let sig = env.sig_view(r)
+            if memo.keys[id.to_u64()].args.len() != sig.generics.len() { return .Yes }
+            seen.push(id)
+            let parts: Vec<blood.TyId> = []
+            match sig.node {
+                .Struct { ownership, fields, .. } => {
+                    if ownership.is_linear() { return .Yes }
+                    for f in fields { parts.push(f.ty) }
+                }
+                .Enum { ownership, variants } => {
+                    if ownership.is_linear() { return .Yes }
+                    for v in variants { for f in v.fields { parts.push(f.ty) } }
+                }
+                .Refined { base } => parts.push(base)
+                _ => return .Yes
+            }
+            own_linear_reach_all(g, env, mut memo, id, parts, mut seen, depth + 1u32, mut visits)
+        }
+    }
+}
