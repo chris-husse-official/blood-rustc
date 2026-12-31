@@ -11,8 +11,12 @@ namespace std;
 priv const SERDE_DENY_UNKNOWN: u64 = 1
 /// Some fields come from a flattened struct. `serde` writes such a struct as a map.
 priv const SERDE_FLATTENED: u64 = 2
+/// Of an enum: a variant has no name in the output.
+priv const SERDE_UNTAGGED: u64 = 4
 /// Of a field: it has a bit.
 priv const SERDE_MAY_MISS: u64 = 1
+/// Of a field: only a map can be without it. In a list of fields it has its place, as every `Option` has in Rust.
+priv const SERDE_BY_NAME_ONLY: u64 = 2
 
 @derive(Copy, std.Eq)
 priv enum SerdeForm { Unit, Newtype, Tuple, Record }
@@ -99,7 +103,8 @@ priv fn serde_put_fields(mut b: std.meta.Builder, cx: SerdeCx, record: SerdeReco
         if ws.slot is .None { continue }
         serde_put_text(mut b, ws.policy.name, mut stmts)
         serde_put_text(mut b, ws.policy.alias, mut stmts)
-        serde_put(mut b, if record.bits[i] is .Some(_) { SERDE_MAY_MISS } else { 0 }, mut stmts)
+        let by_name_only = if ws.policy.presence is .Absent && !ws.policy.omit_empty { SERDE_BY_NAME_ONLY } else { 0 }
+        serde_put(mut b, if record.bits[i] is .Some(_) { SERDE_MAY_MISS | by_name_only } else { 0 }, mut stmts)
         let (to, node, tr, ty) = (std.meta.param(mut b, 0), std.meta.local(mut b, "node"), cx.tr, serde_field_ty(ws.field))
         stmts.push(quote {
             let of: u64 = $tr.shape::<$(ty)>(mut $to);
@@ -298,7 +303,13 @@ pub fn std.meta.derive_serde(s: std.meta.Schema) -> std.meta.DerivePlan fails { 
             let (to, x, sink) = (std.meta.param(mut b, 0), std.meta.param(mut b, 0), std.meta.param(mut b, 1))
             let of = serde_read(mut b, cx, ty)
             let inits: std.Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: name.clone(), value: of }]
-            (quote { $tr.shape::<$(ty)>(mut $to) }, quote { $tr.write::<$(ty)>($x.$(name), mut $sink) }, quote { $target { ..$inits } })
+            // A number of its own, because it can hold itself.
+            let node = std.meta.local(mut b, "node")
+            let about: std.Vec<std.meta.Expr> = [quote {
+                let of: u64 = $tr.shape::<$(ty)>(mut $to);
+                std.serde.Shapes.put(mut $to, $node, of)
+            }]
+            (serde_shape_body(mut b, cx, SERDE_SAME, info.name, about), quote { $tr.write::<$(ty)>($x.$(name), mut $sink) }, quote { $target { ..$inits } })
         }
         .Struct { fields, .. } => {
             let plan = json_plan_record(mut b, s, fields, s.target.id, .Some(s.target))?
@@ -323,9 +334,10 @@ pub fn std.meta.derive_serde(s: std.meta.Schema) -> std.meta.DerivePlan fails { 
             let names: std.Vec<str> = [json_variant_wire_name(v, case)? for v in variants]
             json_check_unique_variants(variants, names)?
             let about: std.Vec<std.meta.Expr> = []
-            serde_put(mut b, deny, mut about)
+            serde_put(mut b, deny | (if header.untagged { SERDE_UNTAGGED } else { 0 }), mut about)
             serde_put_text(mut b, header.tag, mut about)
-            serde_put_text(mut b, "", mut about)
+            serde_put_text(mut b, header.content, mut about)
+            let beside = header.tag.len() > 0 && header.content.len() == 0
             serde_put(mut b, variants.len(), mut about)
             let arms: std.Vec<std.meta.MatchArm> = []
             let reads: std.Vec<std.meta.Expr> = []
@@ -334,11 +346,11 @@ pub fn std.meta.derive_serde(s: std.meta.Schema) -> std.meta.DerivePlan fails { 
                 let v = variants[i]
                 let plan = json_plan_record_with_case(mut b, s, v.fields, s.target.id, .None, header.fields_case)?
                 json_refuse_deny_flatten(plan, v.name, header.deny_unknown_fields)?
-                if header.tag.len() > 0 { json_check_tag_collision(plan.slots, header.tag)? }
+                if beside { json_check_tag_collision(plan.slots, header.tag)? }
                 serde_check_refined(s, b, plan)?
                 let record = serde_record(plan, v.positional, v.name)?
-                if header.tag.len() > 0 && record.form == .Tuple {
-                    fail std.meta.Refused { field: v.name.clone(), reason: "the fields of `${v.name}` have no names, so they cannot stand beside the tag: give them names" }
+                if beside && record.form == .Tuple {
+                    fail std.meta.Refused { field: v.name.clone(), reason: "the fields of `${v.name}` have no names, so they cannot stand beside the tag: give them names, or the enum a `content`" }
                 }
                 serde_put_text(mut b, names[i], mut about)
                 serde_put(mut b, match record.form { .Unit => 0, .Newtype => 1, .Tuple => 2, .Record => 3 }, mut about)
