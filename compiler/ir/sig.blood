@@ -899,6 +899,10 @@ pub struct Sigs { lineages: Vec<DefSubject> = [], slot: Vec<u32>, defs: Vec<Hash
     /// templates during linking; empty until a generic specialization is materialized, and preserved
     /// when an `env` is reused across passes.
     pub generic_rows: Set<u32> = Set.new()
+    /// In-memory only, and no longer than the rows it speaks of: what `blood.own.close_cycles` found
+    /// out about row `r`, a nominal without parameters that reaches a cycle. 0 (and a missing
+    /// suffix) is a row it says nothing about. Only `blood.own` writes and reads the words.
+    pub closed: Vec<u32> = []
 }
 
 /// The tag bit of a `Sigs.row_map` word naming a row of a shared pool, not of `sigs`.

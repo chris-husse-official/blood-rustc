@@ -296,6 +296,14 @@ pub fn SigsView.finish(move v: SigsView) -> blood.Sigs {
     move v.env
 }
 
+/// `finish` for a stage that asks what types are: what a cycle of nominals is, is found out here
+/// once for all of its questions.
+pub fn SigsView.finish_owned(move v: SigsView) -> blood.Sigs {
+    let env = SigsView.finish(move v)
+    blood.own.close_cycles(mut env)
+    env
+}
+
 /// Resolve a missing required edge target, propagating fatal faults and batching recoverable ones.
 @cold
 priv fn sigs_view_resolve_miss<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: R, id: blood_core.DefId, mut waiting: Option<blood_core.ReadFault>) -> Option<u32> fails { blood_core.ReadFault } {

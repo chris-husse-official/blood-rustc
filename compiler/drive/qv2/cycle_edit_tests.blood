@@ -1,0 +1,41 @@
+/// One edit to one type, deep in a cycle that is long enough for `blood.own.close_cycles`.
+namespace blood.drive;
+
+/// 60 enums in a ring: `T0` holds `T1` holds ... holds `T0`. Number 41 also holds `extra`.
+priv fn cycle_types(extra: str) -> str {
+    let text = "namespace ring\npub linear struct Token { id: u64 }\n"
+    for i in 0..60u64 {
+        let more = if i == 41u64 { extra } else { "" }
+        text = "${text}pub enum T$i { Leaf, Node { next: T${(i + 1u64) % 60u64}${more} } }\n"
+    }
+    text
+}
+
+test "an edit to one type of a long cycle is noticed by every body that names another" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "cycle-edit")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/ws"
+        std.os.mkdir_all("$root/src")?
+        std.sys.Fs.write("$root/package.blood", std.bytes.of_str(r#"Package { name: "ring", src: "src" }"#))?
+        std.sys.Fs.write("$root/src/types.blood", std.bytes.of_str(cycle_types("")))?
+        // Neither names number 41: what it is reaches them only through the ring.
+        std.sys.Fs.write("$root/src/drops.blood", std.bytes.of_str("namespace ring\npub fn forget(move t: T7) -> u64 { 1u64 }\n"))?
+        std.sys.Fs.write("$root/src/looks.blood", std.bytes.of_str("namespace ring\npub fn deep(t: T7) -> bool { match t { .Leaf => false, .Node { next: .Node { .. } } => true, .Node { .. } => false } }\n"))?
+        let lib = QueryStd {}
+        let prof = blood.drive_core.RunProfile.off()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(83), "")?
+        let check = CliInvocation { db: "$dir/db", branch: "main", format: .Compact, cmd: .Check { names: [] } }
+        let first = qv2_run(check, root, mut lib, id, mut prof)?
+        assert "${first.code} ${first.text}" == "0 ok: check\n"
+
+        std.sys.Fs.write("$root/src/types.blood", std.bytes.of_str(cycle_types(", token: Token")))?
+        let linear = qv2_run(check, root, mut lib, id, mut prof)?
+        assert linear.code != 0
+        assert linear.text.contains("drops.blood")
+        assert linear.text.contains("linear")
+
+        std.sys.Fs.write("$root/src/types.blood", std.bytes.of_str(cycle_types(", count: u64")))?
+        assert qv2_run(check, root, mut lib, id, mut prof)?.code == 0
+    }
+}

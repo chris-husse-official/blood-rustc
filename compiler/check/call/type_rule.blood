@@ -206,6 +206,15 @@ priv fn blocker_sig(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, sig
             _ => fail missing(bc.at, blood.Construct.Malformed)
         }
     }
+    // What is known of the whole component answers "nothing stops it" without entering its types.
+    if bc.frames[fi].row is .Some(row) {
+        let clear = match bc.rule {
+            .Discardable | .CopiedArgument | .LinearArgument => blood.own.closed_plain(env.sigs, row.to_u64())
+            .Cloneable | .NoInteriorMut => blood.own.closed_cloneable(env.sigs, row.to_u64())
+            .PlainBits | .Bits | .NoReferences => false
+        }
+        if clear { return .None }
+    }
     match sig.node {
         blood.SigNode.Struct { origin, fields, ownership, interior_mut, .. } => match blocker_decl(env, bc, ownership, interior_mut) {
             Option.Some(value) => Option.Some(value)

@@ -1049,6 +1049,7 @@ priv fn qt_reset_rerun_env<R: blood_core.Reads + FrontReads>(
     sigs_view_materialize(mut v)
     if v.edges.len() > old_rows {
         qt_bind_handles_from(mut v.env, old_rows)
+        blood.own.close_cycles(mut v.env)
         qt_types_bind_env_extend(mut ctx, home, mut v.env, mut names, old_rows)?
     }
     v.env.slot.truncate(base_slots)
@@ -1210,6 +1211,7 @@ priv fn qt_run_types<R: blood_core.Reads + FrontReads>(mut ctx: R, product: bloo
         return qt_types_header(mut ctx, home, w, base_slots, move draft, move env)?
     }
 
+    blood.own.close_cycles(mut v.env)
     let names = qt_types_bind_env(mut ctx, home, mut v.env)?
     let was_open = draft.open.len() != 0
     let round: u64 = 0
@@ -1277,6 +1279,7 @@ priv fn qt_run_types<R: blood_core.Reads + FrontReads>(mut ctx: R, product: bloo
                         sigs_view_materialize(mut v)
                         if v.edges.len() > old_rows {
                             qt_bind_handles_from(mut v.env, old_rows)
+                            blood.own.close_cycles(mut v.env)
                             qt_types_bind_env_extend(mut ctx, home, mut v.env, mut names, old_rows)?
                         }
                         // Append after any `ensure_tasks_slot` / `ensure_option_slot` slots.

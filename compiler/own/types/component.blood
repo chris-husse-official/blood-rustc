@@ -34,12 +34,21 @@ priv enum PartJoin {
 /// `kinds` and `facts` start as what a part is on its own and end as what it reaches.
 priv struct TypeParts {
     parts: Vec<TypePart> = []
-    at: Map<TypePart, u32> = Map.new()
+    /// Part number plus one, of a frame by its id and of a node by its frame's `nodes_at` plus its
+    /// own number: parts are looked up once for every field, too often to hash them.
+    frame_part: Vec<u32> = []
+    nodes_at: Vec<u32> = []
+    node_part: Vec<u32> = []
     kinds: Vec<u8> = []
     facts: Vec<u32> = []
     joins: Vec<PartJoin> = []
-    inside: Vec<Vec<u32>> = []
+    /// What lies directly in part `i`: `inside[ends[i - 1]..ends[i]]`. Parts are read in order.
+    inside: Vec<u32> = []
+    ends: Vec<u32> = []
 }
+
+/// The same edges from the inside out: the parts around part `i` are `parts[from[i]..from[i + 1]]`.
+priv struct PartsAround { from: Vec<u32>, parts: Vec<u32> }
 
 /// Computes and keeps the answers for `(home, t)`; `false` when they cannot be proven. The frames
 /// it reaches keep theirs too, so the next type of the same component is answered from them.
@@ -51,9 +60,10 @@ priv fn tm_keep_component(g: TypeGrants, types: blood.Types, env: blood.Sigs, no
     kept
 }
 
-priv fn keep_component_of(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, mut m: TypeMemo, root: ArgKey) fails { blood.Unsupported } {
+/// The parts that `root` reaches, each with what it is once all it reaches is joined to it.
+priv fn join_component(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, mut m: TypeMemo, root: TypePart) -> TypeParts fails { blood.Unsupported } {
     let c = TypeParts {}
-    let _ = part_index(mut c, .Node { key: root })
+    let _ = part_index(types, env, m, mut c, root)
     let next = 0u64
     while next < c.parts.len() {
         if c.parts.len() > MAX_COMPONENT_PARTS { fail own_gap(g.def_hash, node, blood.Feature.Budget) }
@@ -61,9 +71,16 @@ priv fn keep_component_of(g: TypeGrants, types: blood.Types, env: blood.Sigs, no
             .Node { key } => read_node_part(g, types, env, node, mut m, mut c, next, key)?
             .Frame { id } => read_frame_part(g, types, env, node, mut m, mut c, next, id)?
         }
+        c.ends.push(c.inside.len().to_u32())
         next = next + 1u64
     }
-    if !join_parts(mut c) || (c.facts[0] & BF_LONG_CYCLE) == 0u32 { fail own_gap(g.def_hash, node, blood.Feature.Ownership) }
+    if !join_parts(mut c) { fail own_gap(g.def_hash, node, blood.Feature.Ownership) }
+    c
+}
+
+priv fn keep_component_of(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, mut m: TypeMemo, root: ArgKey) fails { blood.Unsupported } {
+    let c = join_component(g, types, env, node, mut m, .Node { key: root })?
+    if (c.facts[0] & BF_LONG_CYCLE) == 0u32 { fail own_gap(g.def_hash, node, blood.Feature.Ownership) }
     for i in 0..c.parts.len() {
         if c.parts[i] is .Frame { id } {
             tm_keep_frame_kind(mut m, id, 0u32, 0u64, walked_at(c.kinds[i], 0u32), c.facts[i])
@@ -74,15 +91,99 @@ priv fn keep_component_of(g: TypeGrants, types: blood.Types, env: blood.Sigs, no
     tm_keep(mut m, types, env, .HasClosure, root, 0u32, 0u64, walked_at(tm_bf_bit(facts, .HasClosure), 0u32), 0u32)
 }
 
-priv fn part_index(mut c: TypeParts, part: TypePart) -> u32 {
-    if c.at.get_cloned(part) is .Some(known) { return known }
+/// Environments with fewer nominals than this are walked: a walk over so few costs less than asking.
+priv const MIN_CYCLE_ROWS: u64 = 48u64
+/// How many types may turn out not to be provable before the rest is left to the walks.
+priv const MAX_CLOSE_REFUSALS: u64 = 8u64
+
+/// Finds out once what every type of `env` without parameters is that reaches a cycle, for all the
+/// walks over this environment. The syntax tree of a language is one component of hundreds of types,
+/// and each stage of each body that names one of them asks each question with a memo of its own.
+///
+/// The words depend on nothing but the rows of `env`, all of which the body has read, and they are
+/// dropped with it: a changed type is a changed row, and a body that names it is asked again. A row
+/// that cannot be proven, or reaches no cycle, keeps 0 and is walked as before. Rows may be added
+/// afterwards; ask again then.
+pub fn close_cycles(mut env: blood.Sigs) {
+    let n = env.sig_count()
+    if env.closed.len() >= n { return }
+    let nominals = 0u64
+    for r in 0..n { if cycle_row(env, r) { nominals = nominals + 1u64 } }
+    if nominals < MIN_CYCLE_ROWS { return }
+    let words = std.mem.take(mut env.closed)
+    compiler.grow_to(mut words, n, 0u32)
+    let types = blood.Types { nodes: [] }
+    let g = TypeGrants { def_hash: blood.zero_hash(), copy_params: [], clone_params: [], linear_params: [] }
+    let m = type_memo_new()
+    let refusals = 0u64
+    for r in 0..n {
+        if refusals >= MAX_CLOSE_REFUSALS { break }
+        if words[r] != 0u32 || !cycle_row(env, r) { continue }
+        let id = tm_intern_owned(mut m, FrameKey { table: .Sig { row: r.to_u32() }, scope: .Any, args: [] })
+        if m.frame_base[id.to_u64()] != std.u32.MAX { continue }
+        let found = try { join_component(g, types, env, 0u32, mut m, .Frame { id })? } catch { blood.Unsupported { .. } => { refusals = refusals + 1u64; continue } }
+        for i in 0..found.parts.len() {
+            let .Frame { id: part } = found.parts[i] else { continue }
+            tm_keep_frame_kind(mut m, part, 0u32, 0u64, walked_at(found.kinds[i], 0u32), found.facts[i])
+            let k = part.to_u64()
+            if (found.facts[i] & BF_LONG_CYCLE) == 0u32 || m.keys[k].args.len() != 0u64 || !(m.keys[k].scope is .Any) { continue }
+            if m.keys[k].table is .Sig { row } { words[row.to_u64()] = ans_pack(found.facts[i], 0u32, found.kinds[i]) }
+        }
+    }
+    env.closed = move words
+}
+
+@inline
+priv fn cycle_row(env: blood.Sigs, r: u64) -> bool {
+    if env.shell(r) is .Some { return false }
+    let sig = env.sig_view(r)
+    sig.generics.len() == 0u64 && sig.node is .Struct | .Enum | .Refined
+}
+
+/// The word `close_cycles` left for row `r`, 0 if there is none.
+@inline
+priv fn closed_word(env: blood.Sigs, r: u64) -> u32 { if r < env.closed.len() { env.closed[r] } else { 0u32 } }
+
+/// Whether row `r` is known to reach a cycle and no reference, closure or linear type, so that a
+/// question about those needs no walk. `false` says nothing.
+pub fn closed_plain(env: blood.Sigs, r: u64) -> bool {
+    let word = closed_word(env, r)
+    word != 0u32 && (ans_span_id(word) & (BF_REF | BF_LINEAR)) == 0u32
+}
+
+/// `closed_plain`, and every part of it may be cloned: no interior mutability either.
+pub fn closed_cloneable(env: blood.Sigs, r: u64) -> bool {
+    closed_plain(env, r) && (ans_span_id(closed_word(env, r)) & BF_NOT_COPY) == 0u32
+}
+
+priv fn part_index(types: blood.Types, env: blood.Sigs, m: TypeMemo, mut c: TypeParts, part: TypePart) -> u32 {
     let i = c.parts.len().to_u32()
-    c.at.insert(part, i)
+    match part {
+        .Frame { id } => {
+            compiler.grow_to(mut c.frame_part, id.to_u64() + 1u64, 0u32)
+            if c.frame_part[id.to_u64()] != 0u32 { return c.frame_part[id.to_u64()] - 1u32 }
+            c.frame_part[id.to_u64()] = i + 1u32
+        }
+        .Node { key } => {
+            let home = key.home.to_u64()
+            compiler.grow_to(mut c.nodes_at, home + 1u64, std.u32.MAX)
+            if c.nodes_at[home] == std.u32.MAX {
+                c.nodes_at[home] = c.node_part.len().to_u32()
+                let n = match m.keys[home].table {
+                    .Body => types.nodes.len()
+                    .Sig { row } => { let sig = env.sig_view(row.to_u64()); sig.types.nodes.len() }
+                }
+                compiler.grow_to(mut c.node_part, c.node_part.len() + n, 0u32)
+            }
+            let at = c.nodes_at[home].to_u64() + blood.Ordinal.index(key.ty)
+            if c.node_part[at] != 0u32 { return c.node_part[at] - 1u32 }
+            c.node_part[at] = i + 1u32
+        }
+    }
     c.parts.push(part)
     c.kinds.push(0u8)
     c.facts.push(0u32)
     c.joins.push(.Inline)
-    c.inside.push([])
     i
 }
 
@@ -97,8 +198,16 @@ priv fn take_kept(mut c: TypeParts, at: u64, raw: u32) -> bool {
 
 priv fn read_node_part(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, mut m: TypeMemo, mut c: TypeParts, at: u64, key: ArgKey) fails { blood.Unsupported } {
     if take_kept(mut c, at, ans_raw(m, .Kind, key) ?? 0u32) { return }
-    let own = tm_node(g.def_hash, types, env, node, m, key.home, key.ty)?
-    let (kind, facts) = match own {
+    match m.keys[key.home.to_u64()].table {
+        .Body => read_node_in(g, types, env, node, mut m, mut c, at, key, types.nodes)?
+        .Sig { row } => { let sig = env.sig_view(row.to_u64()); read_node_in(g, types, env, node, mut m, mut c, at, key, sig.types.nodes)? }
+    }
+}
+
+priv fn read_node_in(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, mut m: TypeMemo, mut c: TypeParts, at: u64, key: ArgKey, nodes: Vec<blood.TyNode>) fails { blood.Unsupported } {
+    let i = blood.Ordinal.index(key.ty)
+    if i >= nodes.len() { fail own_malformed(g.def_hash, node) }
+    let (kind, facts) = match nodes[i] {
         .Unit | .Never | .Bool | .Int | .Float | .Fn => (0u8, 0u32)
         .Str => (1u8, BF_STR)
         .Mut => (2u8, BF_MUT)
@@ -110,30 +219,28 @@ priv fn read_node_part(g: TypeGrants, types: blood.Types, env: blood.Sigs, node:
     }
     c.kinds[at] = kind
     c.facts[at] = facts
-    match own {
+    match nodes[i] {
         .Named | .Variant => {
             let id = tm_open(g.def_hash, types, env, node, mut m, key)?
-            let frame = part_index(mut c, .Frame { id })
-            c.inside[at].push(frame)
+            c.inside.push(part_index(types, env, m, mut c, .Frame { id }))
         }
         .Buf { elem } => {
             c.joins[at] = .Buf
-            put_inside(g, types, env, node, m, mut c, at, key, elem)?
+            put_inside(g, types, env, node, m, mut c, key, elem)?
         }
-        .Array { elem, .. } => put_inside(g, types, env, node, m, mut c, at, key, elem)?
-        .Simd { lane, .. } => put_inside(g, types, env, node, m, mut c, at, key, lane)?
-        .Tuple { items } => for item in items { put_inside(g, types, env, node, m, mut c, at, key, item)? }
+        .Array { elem, .. } => put_inside(g, types, env, node, m, mut c, key, elem)?
+        .Simd { lane, .. } => put_inside(g, types, env, node, m, mut c, key, lane)?
+        .Tuple { items } => for item in items { put_inside(g, types, env, node, m, mut c, key, item)? }
         _ => ()
     }
 }
 
-/// Puts node `inner` of `outer`'s own table inside part `at`. A table lists parts before wholes; one
+/// Puts node `inner` of `outer`'s own table inside the part being read. A table lists parts before wholes; one
 /// that does not could hold a node inside itself with no nominal between.
-priv fn put_inside(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, m: TypeMemo, mut c: TypeParts, at: u64, outer: ArgKey, inner: blood.TyId) fails { blood.Unsupported } {
+priv fn put_inside(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, m: TypeMemo, mut c: TypeParts, outer: ArgKey, inner: blood.TyId) fails { blood.Unsupported } {
     if blood.Ordinal.index(inner) >= blood.Ordinal.index(outer.ty) { fail own_malformed(g.def_hash, node) }
     let key = tm_arg(g.def_hash, types, env, node, m, outer.home, inner)?
-    let i = part_index(mut c, .Node { key })
-    c.inside[at].push(i)
+    c.inside.push(part_index(types, env, m, mut c, .Node { key }))
 }
 
 priv fn read_frame_part(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, mut m: TypeMemo, mut c: TypeParts, at: u64, id: u32) fails { blood.Unsupported } {
@@ -147,6 +254,7 @@ priv fn read_frame_part(g: TypeGrants, types: blood.Types, env: blood.Sigs, node
         if scope is .One && (c.kinds[at] != 0u8 || c.facts[at] != 0u32) { fail own_gap(g.def_hash, node, blood.Feature.Budget) }
         return
     }
+    if scope is .Any && m.keys[id.to_u64()].args.len() == 0u64 && take_kept(mut c, at, closed_word(env, row)) { return }
     let base = m.frame_base[id.to_u64()]
     if base != std.u32.MAX && take_kept(mut c, at, m.ans[base.to_u64() + m.frame_len[id.to_u64()].to_u64() * TYPE_Q_COUNT]) { return }
     let sig = env.sig_view(row)
@@ -156,7 +264,7 @@ priv fn read_frame_part(g: TypeGrants, types: blood.Types, env: blood.Sigs, node
             c.facts[at] = tm_decl_facts(ownership.is_linear(), ownership is blood.DeclOwnership.Copy)
                 | (if is_scope_ref_origin(origin) { BF_REF } else { 0u32 })
                 | (if interior_mut { BF_INTERIOR_MUT } else { 0u32 })
-            for field in fields { put_field(g, types, env, node, m, mut c, at, id, field.ty)? }
+            for field in fields { put_field(g, types, env, node, m, mut c, id, field.ty)? }
         }
         .Enum { variants, ownership } => {
             c.kinds[at] = if ownership.is_linear() { 2u8 } else { 0u8 }
@@ -164,26 +272,46 @@ priv fn read_frame_part(g: TypeGrants, types: blood.Types, env: blood.Sigs, node
             c.joins[at] = .Variant
             for v in 0..variants.len() {
                 if scope is .One { index } && index != v { continue }
-                for field in variants[v].fields { put_field(g, types, env, node, m, mut c, at, id, field.ty)? }
+                for field in variants[v].fields { put_field(g, types, env, node, m, mut c, id, field.ty)? }
             }
         }
-        .Refined { base } => put_field(g, types, env, node, m, mut c, at, id, base)?
+        .Refined { base } => put_field(g, types, env, node, m, mut c, id, base)?
         _ => fail own_malformed(g.def_hash, node)
     }
 }
 
-/// Puts a field of the opened nominal `id` inside part `at`.
-priv fn put_field(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, m: TypeMemo, mut c: TypeParts, at: u64, id: u32, ty: blood.TyId) fails { blood.Unsupported } {
+/// Puts a field of the opened nominal `id` inside the part being read.
+priv fn put_field(g: TypeGrants, types: blood.Types, env: blood.Sigs, node: u32, m: TypeMemo, mut c: TypeParts, id: u32, ty: blood.TyId) fails { blood.Unsupported } {
     let key = tm_arg(g.def_hash, types, env, node, m, id, ty)?
-    let i = part_index(mut c, .Node { key })
-    c.inside[at].push(i)
+    c.inside.push(part_index(types, env, m, mut c, .Node { key }))
+}
+
+@inline
+priv fn TypeParts.first_inside(c: TypeParts, i: u64) -> u64 { if i == 0u64 { 0u64 } else { c.ends[i - 1u64].to_u64() } }
+
+priv fn parts_around(c: TypeParts) -> PartsAround {
+    let n = c.parts.len()
+    let from: Vec<u32> = Vec.filled(n + 1u64, 0u32)
+    for inner in c.inside { from[inner.to_u64() + 1u64] = from[inner.to_u64() + 1u64] + 1u32 }
+    for i in 0..n { from[i + 1u64] = from[i + 1u64] + from[i] }
+    let next = from.clone()
+    let parts: Vec<u32> = Vec.filled(c.inside.len(), 0u32)
+    for i in 0..n {
+        for e in c.first_inside(i)..c.ends[i].to_u64() {
+            let k = c.inside[e].to_u64()
+            parts[next[k].to_u64()] = i.to_u32()
+            next[k] = next[k] + 1u32
+        }
+    }
+    PartsAround { from, parts }
 }
 
 /// What part `i` is with what lies directly in it, as `tm_walk_node` and `tm_walk_nominal` join it.
 priv fn join_of(c: TypeParts, i: u64) -> (u8, u32) {
     let kind = c.kinds[i]
     let facts = c.facts[i]
-    for inner in c.inside[i] {
+    for e in c.first_inside(i)..c.ends[i].to_u64() {
+        let inner = c.inside[e]
         let k = c.kinds[inner.to_u64()]
         let f = c.facts[inner.to_u64()]
         if c.joins[i] is .Buf {
@@ -200,10 +328,7 @@ priv fn join_of(c: TypeParts, i: u64) -> (u8, u32) {
 /// Joins every part with all that it reaches. `false` if one contains itself with no heap cell between.
 priv fn join_parts(mut c: TypeParts) -> bool {
     let n = c.parts.len()
-    let around: Vec<Vec<u32>> = [[] for _ in 0..n]
-    for i in 0..n {
-        for inner in c.inside[i] { around[inner.to_u64()].push(i.to_u32()) }
-    }
+    let around = parts_around(c)
     if parts_inside_out(c, around, false).len() != n { return false }
     // From the leaves up, each part once: the answer is final, all that it holds has been joined.
     let order = parts_inside_out(c, around, true)
@@ -235,7 +360,8 @@ priv fn join_parts(mut c: TypeParts) -> bool {
         if kind == c.kinds[at] && facts == c.facts[at] { continue }
         c.kinds[at] = kind
         c.facts[at] = facts
-        for outer in around[at] {
+        for e in around.from[at].to_u64()..around.from[at + 1u64].to_u64() {
+            let outer = around.parts[e]
             if !is_waiting[outer.to_u64()] {
                 waiting.push(outer)
                 is_waiting[outer.to_u64()] = true
@@ -247,14 +373,16 @@ priv fn join_parts(mut c: TypeParts) -> bool {
 
 /// The parts in an order that has all that lies inside a part before it; the ones that reach a cycle
 /// are left out. Without `through_cells` a part is not held by an enum or an owned pointer around it.
-priv fn parts_inside_out(c: TypeParts, around: Vec<Vec<u32>>, through_cells: bool) -> Vec<u32> {
+priv fn parts_inside_out(c: TypeParts, around: PartsAround, through_cells: bool) -> Vec<u32> {
     let n = c.parts.len()
-    let left: Vec<u64> = [if through_cells || c.joins[i] is .Inline { c.inside[i].len() } else { 0u64 } for i in 0..n]
+    let left: Vec<u64> = [if through_cells || c.joins[i] is .Inline { c.ends[i].to_u64() - c.first_inside(i) } else { 0u64 } for i in 0..n]
     let order: Vec<u32> = Vec.with_capacity(n)
     for i in 0..n { if left[i] == 0u64 { order.push(i.to_u32()) } }
     let next = 0u64
     while next < order.len() {
-        for outer in around[order[next].to_u64()] {
+        let part = order[next].to_u64()
+        for e in around.from[part].to_u64()..around.from[part + 1u64].to_u64() {
+            let outer = around.parts[e]
             let o = outer.to_u64()
             if left[o] == 0u64 { continue }
             left[o] = left[o] - 1u64

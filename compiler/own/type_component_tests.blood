@@ -162,3 +162,49 @@ test "type component: a struct that contains itself stays refused" {
     assert own[0].kind_refused is .Some(_)
     assert own[0].holds_ref && own[0].linear && !own[0].copyable
 }
+
+test "type component: what is found once for an environment answers as the walk does" {
+    let seed = 90210u64
+    let known = 0u64
+    let silent = 0u64
+    for round in 0..12u64 {
+        let n = MIN_CYCLE_ROWS + round % 9u64
+        let env = tc_random_env(mut seed, n, round % 2u64 == 1u64)
+        let types = blood.Types { nodes: [tt_named0(i.to_u16()) for i in 0..n] }
+        let g = type_grants(blood.zero_hash(), types, env, [], [])
+        let asked = env.clone()
+        close_cycles(mut asked)
+        assert asked.closed.len() == n
+        for i in 0..n {
+            if closed_word(asked, i) == 0u32 { silent += 1u64; continue }
+            known += 1u64
+            // Walks through so many types are long: a few of them for each environment.
+            if i % 11u64 != round % 11u64 { continue }
+            let ty: blood.TyId = blood.Ordinal.of(i)
+            for q in TC_QUERIES {
+                // The walk alone may be cut on a path through so many types: then nothing is compared.
+                let walked = tc_walk(g, types, env, q, ty)
+                if walked is .Some(_) { assert walked == tc_walk(g, types, asked, q, ty) }
+            }
+            let holds = tc_walk(g, types, asked, .Reference, ty) != .Some(0u8) || tc_walk(g, types, asked, .Linear, ty) != .Some(0u8)
+            assert closed_plain(asked, i) != holds
+            if closed_cloneable(asked, i) { assert tc_walk(g, types, asked, .Copy, ty) == .Some(0u8) }
+        }
+    }
+    assert known > 100u64
+    assert silent > 20u64
+}
+
+test "type component: rows that are added are found when it is asked again" {
+    let env = tc_ring(75u64, .Bool)
+    close_cycles(mut env)
+    assert closed_plain(env, 0u64) && closed_cloneable(env, 149u64)
+    // One more type, which holds the ring and is held by nothing: its row says so only once asked.
+    let node: blood.SigNode = .Enum { origin: blood.NominalOrigin { a: 7708u64, b: 150u64 }, variants: [blood.SigVariant { name: "Some", fields: [blood.SigField { name: "f", ty: blood.Ordinal.of(0u64), has_default: false, private: false }] }], ownership: .Linear }
+    let sig = blood.Sig { hash: blood.zero_hash(), types: blood.Types { nodes: [tt_named0(0u16)] }, generics: [], node }
+    let _ = env.push_owned_row(blood.Hash { a: 7708u64, b: 150u64, c: 0u64, d: 0u64 }, .Instance { id: blood.zero_hash() }, move sig, [.Some(0u32)])
+    assert !closed_plain(env, 150u64)
+    close_cycles(mut env)
+    assert env.closed[150] != 0u32
+    assert !closed_plain(env, 150u64) && closed_plain(env, 0u64)
+}
