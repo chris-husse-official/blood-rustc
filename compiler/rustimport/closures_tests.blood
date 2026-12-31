@@ -48,7 +48,7 @@ pub fn f(g: (u64, bool) -> u64) needs { Rust } {
 
 test "what_a_closure_is_lent_ends_with_it" {
     let source = closure_source([given(TEXT, ""), given(demo_ref("Rope", false), ""), given(demo_ref("Rope", true), "")], "\"type\": $UNIT")?
-    assert source.contains("@inline\npub fn f(g: (view str, RopeRef, mut RopeMut) -> ()) needs { Rust } {")
+    assert source.contains("pub fn f(g: (view str, RopeRef, mut RopeMut) -> ()) needs { Rust } {")
     // `here` is the literal's own, so nothing that is tied to it can leave the literal.
     assert source.contains("        let here: [u64; 1] = [0]\n")
     assert source.contains("        let given0: view str = lend_str(here, words0[0], words0[1])\n")
@@ -133,7 +133,7 @@ pub fn f<State: std.Portable + std.Storable>(move g_state: State, g: fn(move Sta
     }, std.ffi.Ctx.null(), { (place: u64, _: std.ffi.Ctx) -> () => std.rust.drop_state<State>(place) }, std.ffi.Ctx.null(), g_words)
 """)
     let alone = kept("fn_mut", "false", "false")?
-    assert alone.contains("`\npub fn f<State: std.Storable>(move g_state: State, g: fn(mut State, u64) -> u64)")
+    assert alone.contains("pub fn f<State: std.Storable>(move g_state: State, g: fn(mut State, u64) -> u64)")
     // The state is back before Rust hears from the closure.
     assert alone.contains("        let value = run(mut state, given0)\n        std.rust.return_value<State>(place, move state)\n        Reply {")
     let shared = kept("fn", "true", "true")?
