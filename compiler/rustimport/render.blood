@@ -693,7 +693,10 @@ priv fn type_text(type: TypeUse) -> str {
         .Array { of, len } => "[${type_text(of.view())}; $len]"
         .Map { key, value, sorted } => "std.${if sorted { "BTreeMap" } else { "Map" }}<${type_text(key.view())}, ${type_text(value.view())}>"
         .Set { of, sorted } => "std.${if sorted { "BTreeSet" } else { "Set" }}<${type_text(of.view())}>"
-        .Value { name, .. } => name.clone()
+        .Value { name, list, .. } => {
+            let one = blood.print.escape_ident(name)
+            if list { "std.Vec<$one>" } else { one }
+        }
     }
 }
 
@@ -806,9 +809,9 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             let lend = for l in krate.lends { if l.type == text { break l.name.clone() } } else { "" }
             "$lend($rest, $word, $words[${word_at(base, offset + 1)}])"
         }
-        .Value { name, .. } => {
+        .Value { .. } => {
             let (list, text): (TypeUse, TypeUse) = (.OwnedList { element: "u64" }, .OwnedText)
-            "std.serde.taken<$name>(${decoded(krate, list, words, base, offset, rest)?}, ${decoded(krate, text, words, base, offset + 3, rest)?})"
+            "std.serde.taken<${type_text(type)}>(${decoded(krate, list, words, base, offset, rest)?}, ${decoded(krate, text, words, base, offset + 3, rest)?})"
         }
         .Ref { mutable, .. } => "${if mutable { "mut" } else { "ref" }}_${lent_object(type)}($rest, $word)"
         _ => "()"
@@ -1270,7 +1273,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             if is_optional(krate, some.view())? { call.add_optional(krate, p, some.view(), i, shared is .Own)? } else { call.add_plain(krate, p, p.type, i)? }
         }
         .Unit | .Ordering => call.add_plain(krate, p, p.type, i)?
-        .Value { name: of, .. } => call.add_value(krate, of, i)
+        .Value { .. } => call.add_value(krate, p.type, i)
         .Named(of) => {
             let known = krate.known(of)?
             match known.def.kind {
@@ -1296,9 +1299,9 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             }
         }
         .Ref { mutable, to } => {
-            if to.view() is .Value { name: of, .. } {
+            if to.view() is .Value { .. } {
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
-                return call.add_value(krate, of, i)
+                return call.add_value(krate, to.view(), i)
             }
             let .Named(of) = to.view() else {
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }

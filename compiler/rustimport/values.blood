@@ -39,9 +39,9 @@ priv fn named_types(krate: Crate, f: Function) -> Function fails { RustImportFau
 /// `type`, with the names of the type parameters in it.
 priv fn with_types(f: Function, type: TypeUse) -> TypeUse fails { RustImportFault } {
     match type {
-        .Value { of, .. } => {
+        .Value { of, list, .. } => {
             if of >= f.generics.len() { fail bad_view("`${rust_name(f)}` uses a type parameter it does not have") }
-            .Value { of, name: f.generics[of].name.clone() }
+            .Value { of, name: f.generics[of].name.clone(), list }
         }
         .Ref { mutable, to } => .Ref { mutable, to: Box.new(with_types(f, to.view())?) }
         .Option(some) => .Option { some: Box.new(with_types(f, some.view())?) }
@@ -65,11 +65,22 @@ pub fn Call.add_types(mut call: Call, krate: Crate, f: Function) fails { RustImp
     }
 }
 
-/// Adds a value of the type `of`. Rust takes a copy of it, so one that it keeps is borrowed here like all others.
-pub fn Call.add_value(mut call: Call, krate: Crate, of: str, i: u64) {
+/// The type parameters of `f` that its result has: what waits for it has to know them.
+priv fn result_params(f: Function) -> Vec<str> { value_names(f.result) }
+
+priv fn value_names(type: TypeUse) -> Vec<str> {
+    match type {
+        .Value { name, .. } => [blood.print.escape_ident(name)]
+        .Option(some) => value_names(some.view())
+        _ => []
+    }
+}
+
+/// Adds a value, or a list of them, of the type `of`. Rust takes a copy of it, so one that it keeps is borrowed here like all others.
+pub fn Call.add_value(mut call: Call, krate: Crate, of: TypeUse, i: u64) {
     let name = call.called[i].clone()
     let sent = fresh(mut call.names, "${plain_name(name)}_sent")
-    let type = blood.print.escape_ident(of)
+    let type = type_text(of)
     call.params.push("$name: $type")
     call.before.push("let $sent = std.serde.sent<$type>($name)")
     call.declared.push("@ptr a$i: [u64], a${i}_len: u64, @ptr a${i}_text: [u8], a${i}_text_len: u64")

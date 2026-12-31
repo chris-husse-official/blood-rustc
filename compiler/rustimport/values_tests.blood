@@ -40,6 +40,17 @@ test "a value of any type comes from Rust, too" {
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
 
+test "a list of values crosses as one value" {
+    let list = "{\"kind\": \"value\", \"of\": 0, \"list\": true}"
+    let write = demo_generic(demo_fn("", "write", demo_param("rows", "{\"kind\": \"ref\", \"mut\": false, \"to\": $list}"), demo_returns(list)), demo_type("T", true, true))
+    let source = render(demo_values("", write))?.source
+    for part in [
+        "\npub fn write<T: std.Serde>(rows: std.Vec<T>) -> std.Vec<T> needs { Rust } {\n"
+        "    let T_shape = shape_of<T>()\n    let rows_sent = std.serde.sent<std.Vec<T>>(rows)\n"
+        "    std.serde.taken<std.Vec<T>>(std.rust.vec<u64>("
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
 test "a type parameter makes way for the types of the crate" {
     let both = demo_generic(
         demo_fn("", "convert", demo_param("U", VALUE), demo_returns("{\"kind\": \"value\", \"of\": 1}")),
