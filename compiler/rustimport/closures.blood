@@ -236,7 +236,11 @@ fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut stream
         made.lines.append_move(move after)
         for line in Call.answered(mut call, krate, c.result, value, "", made)? { made.lines.push(line.clone()) }
     }
-    if kept is .None { call.params.push("$name: (${std.text.join(made.types, ", ")}) -> $gives_all") }
+    if kept is .None {
+        call.params.push("$name: (${std.text.join(made.types, ", ")}) -> $gives_all")
+        call.lends_closure = true
+        if made.types.any({ type => type.starts_with("mut ") }) { call.lends_mut = true }
+    }
     let context = "std.ffi.Ctx"
     let of = std.text.join([ "u64, " for _ in made.words], "")
     call.declared.push("a$i: ($of$context) -> $reply, a${i}_context: $context")
