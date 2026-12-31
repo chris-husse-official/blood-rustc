@@ -311,15 +311,15 @@ test "borrows_without_a_lender_are_left_out" {
     let borrowed = demo_lent(demo_named("Cut"), ["0"])
     let functions: Vec<str> = [
         demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), borrowed),
-        // Lent by a `&mut`, and by nothing.
+        // Lent by a `&mut`: the checker sees that in `mut this`. And by nothing.
         demo_fn("Rope", "cut_mut", demo_param("self", demo_ref("Rope", true)), borrowed),
         demo_fn("Cut", "empty", "", demo_returns(demo_named("Cut"))),
     ]
     let r = render(demo_view(OPAQUE, std.text.join(functions, ", ")))?
-    assert skipped_items(r) == "Rope::cut_mut, Cut::empty"
-    assert why_skipped(r, "Rope::cut_mut") == "borrows from `self`, which is `&mut`"
+    assert skipped_items(r) == "Cut::empty"
+    std.r#test.assert_msg(r.source.contains("cut_mut(mut this: Rope) -> Cut from { this }"), r.source)
     assert why_skipped(r, "Cut::empty") == "returns a `Cut` without saying what it borrows from"
-    assert !r.source.contains("cut_mut") && !r.source.contains("Cut__empty")
+    assert !r.source.contains("Cut__empty")
     let unknown = demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), demo_lent(demo_named("Cut"), ["0.0"]))
     assert refusal(demo_view(OPAQUE, unknown)) == "bad view: `Rope::cut` passes on a borrow that `self` does not have"
     let nowhere = demo_fn("Rope", "cut", "", borrowed)
@@ -362,6 +362,39 @@ pub struct RopeRef {
     let clash = "{\"name\": \"RopeRef\", \"kind\": \"inline\", \"size\": 8}"
     let r = render(demo_view("$OPAQUE, $clash", demo_fn("Rope", "part", rope, demo_lent(part, ["0"]))))?
     assert why_skipped(r, "Rope::part").contains("the crate has a type of that name")
+}
+
+/// A `&mut` method of what Rust lends as `&mut`, with the wrapper `lent` for that.
+priv fn demo_lent_fn(name: str, lent: str, returns: str) -> str {
+    let plain = demo_fn("Rope", name, demo_param("self", demo_ref("Rope", true)), returns)
+    "{\"lent_symbol\": \"$lent\", ${plain[1..]}"
+}
+
+/// `&mut T` is a `linear` type with all methods of `T`.
+test "renders_mutable_references_to_objects" {
+    let some = "{\"kind\": \"option\", \"of\": ${demo_ref("Rope", true)}}"
+    let functions: Vec<str> = [
+        demo_lent_fn("part", "__blood_demo__0lent__Rope__part", demo_lent(some, ["0"])),
+        demo_fn("Rope", "text", demo_param("self", demo_ref("Rope", false)), demo_lent(TEXT, ["0"])),
+        demo_fn("", "size", demo_param("rope", demo_ref("Rope", false)), demo_returns(U64)),
+    ]
+    let r = render(demo_view(OPAQUE, std.text.join(functions, ", ")))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("pub linear struct RopeMut {\n    /// Where it is.\n    priv slot: [u64; 1]\n    priv pin: std.Pinned\n    priv lender_0: view str\n}\n")
+    assert r.source.contains("pub fn RopeMut.release(move this: RopeMut) { let RopeMut { slot: _, pin: _, lender_0: _ } = move this }\n")
+    assert r.source.contains("pub fn Rope.part(mut this: Rope) -> std.Option<RopeMut> from { this } needs { Rust } {")
+    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(mut_Rope(lend_str(this, 0, 0), out[1])) }\n")
+    // It lends itself, and not what it borrows. The checker has to see that it changes.
+    assert r.source.contains("pub fn RopeMut.part(mut this: RopeMut) -> std.Option<RopeMut> from { this } needs { Rust } {")
+    assert r.source.contains("Rust.lent_Rope__part(mut out, mut this.slot)")
+    assert r.source.contains("priv fn lent_Rope__part(@ptr mut out: [u64], @ptr mut a0: [u64]) -> u8 = \"__blood_demo__0lent__Rope__part\"")
+    assert r.source.contains("pub fn RopeMut.text(this: RopeMut) -> view str from { this } needs { Rust } {")
+    assert r.source.contains("Rust.Rope__text(mut out, lend_RopeRaw(this, this.slot[0], 1))")
+    assert r.source.contains("pub fn size<T0: AnyRope + ?std.Discard>(rope: T0)") && !r.source.contains("RopeRef")
+    for lent in ["__blood_demo__Rope__other", "__blood_demo__0lent__Rope__other"] {
+        let wrong = refusal(demo_view(OPAQUE, demo_lent_fn("part", lent, demo_lent(some, ["0"]))))
+        assert wrong == "bad view: `Rope::part` has no wrapper for a `self` that Rust lends"
+    }
 }
 
 /// A function that takes an `Option`.
@@ -435,11 +468,9 @@ priv fn demo_slice_from_0(mutable: bool, of: str) -> str {
 test "borrows_blood_cannot_follow_are_left_out" {
     let (rope, text_from_0) = (demo_param("self", demo_ref("Rope", false)), "\"result\": $TEXT, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let cases: Vec<(str, str, str)> = [
-        (rope.clone(), "\"result\": ${demo_ref("Rope", true)}, \"error\": null, \"borrows\": [[{\"param\": 0}]]", "returns a `&mut`, and Blood gets nothing from Rust to change in place"),
         (rope.clone(), demo_slice_from_0(true, U64), "returns a `&mut` slice, and Blood only gets a view to read"),
         (rope.clone(), demo_slice_from_0(false, demo_named("Cut")), "returns a slice, whose elements Blood lays out differently"),
         (rope.clone(), demo_returns(TEXT), "returns a borrow without saying what it borrows from"),
-        (demo_param("self", demo_ref("Rope", true)), text_from_0.clone(), "borrows from `self`, which is `&mut`"),
         // The bytes may be in the value itself, and Rust gets a copy of that.
         (demo_param("cut", demo_ref("Cut", false)), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),
         (demo_param("cut", demo_named("Cut")), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),

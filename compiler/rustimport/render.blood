@@ -19,9 +19,15 @@
 ///   what the value borrows for that lifetime. A function that passes a borrow on reads the field of its argument,
 ///   and leaves it to the checker to work out where each part of its result comes from. So a match stays tied to
 ///   the text, and not to the iterator or the regex it was found with.
+/// - What Rust lends through a `&mut` has nobody else beside it while it lives, not even a reader: Rust counts on
+///   that, and a `&self` method can free what such a borrow points to. Blood's checker keeps to it for every
+///   `linear` argument that is passed as `mut`, so nothing is said about it here.
 /// - What Rust lends of an object `T` is a `TRef`: the storage as a slice that `rust_lend` made, and lenders like
 ///   those above, with the one of the `&` first. It has the `&self` methods of `T`; other functions take either
 ///   through a sealed trait, `AnyT`. Nothing drops it, moves out of it or gets it as `mut`.
+/// - What Rust lends as `&mut` is a `TMut`, with all methods of `T`. It is `linear`: `release` ends the borrow. A
+///   `&mut self` method gets `mut` of the slot with the address, by a wrapper of its own, so the checker sees the
+///   write and LLVM is told nothing wrong about an object that Blood only knows as an address.
 /// - Status 2, a panic in Rust, always traps, and nothing is read from its result.
 /// - The wrappers are `priv`: no other code can call one with storage of its own making.
 ///
@@ -84,8 +90,9 @@ priv struct Known {
     priv raw: str
     priv decode: str
     priv encode: str
-    /// Whether Rust lends such an object. Then the names of [[ref_name]] and what follows it are taken.
+    /// Whether Rust lends such an object as `&`, and as `&mut`. Then the names in [[lent_names]] are taken.
     priv is_lent: bool
+    priv is_lent_mut: bool
 }
 
 /// The Blood source for the view `view_text`. The same view gives the same source, byte for byte.
@@ -103,11 +110,12 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     for known in krate.types { if known.left_out is .None { put_taken(krate, .Named(known.def.name.clone()), mut taken) } }
     for f in view.functions {
         try {
-            put_function(krate, f, false, mut source, mut ops)?
-            // What Rust lends of an object has its `&self` methods, by the same wrappers.
-            if f.owner is .Some(owner) && f.params.len() > 0 && f.params[0].type is .Ref { mutable: false, .. }
-                && lent_object(f.params[0].type) == owner && krate.known(owner)?.is_lent {
-                put_function(krate, f, true, mut source, mut ops)?
+            put_function(krate, f, .Own, mut source, mut ops)?
+            // What Rust lends of an object has its methods, too: as `&` those with `&self`.
+            if f.owner is .Some(owner) && f.params.len() > 0 && f.params[0].type is .Ref { mutable, .. }
+                && lent_object(f.params[0].type) == owner {
+                if !mutable && krate.known(owner)?.is_lent { put_function(krate, f, .Ref, mut source, mut ops)? }
+                if krate.known(owner)?.is_lent_mut { put_function(krate, f, .Mut, mut source, mut ops)? }
             }
             put_taken(krate, f.result, mut taken)
         } catch {
@@ -237,12 +245,13 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
             raw: fresh(mut taken, "${def.name}Raw"),
             decode: fresh(mut taken, "decode_${def.name}"),
             encode: fresh(mut taken, "encode_${def.name}"),
-            is_lent: def.kind is .Object { .. } && view.functions.any({ f => lent_object(f.result) == def.name })
+            is_lent: def.kind is .Object { .. } && view.functions.any({ f => lent_object(f.result) == def.name && !lent_mut(f.result) }),
+            is_lent_mut: def.kind is .Object { .. } && view.functions.any({ f => lent_object(f.result) == def.name && lent_mut(f.result) })
         })
     }
     let text_bytes = fresh(mut taken, "text_bytes")
     for known in types {
-        if known.is_lent { for name in lent_names(known) { heads.insert(name.clone()) } }
+        if known.is_lent || known.is_lent_mut { for name in lent_names(known) { heads.insert(name.clone()) } }
         heads.insert(known.raw.clone())
         heads.insert(known.decode.clone())
         heads.insert(known.encode.clone())
@@ -380,16 +389,31 @@ priv fn lent_object(type: TypeUse) -> str {
     }
 }
 
-/// The type of an object `name` that Rust lends, not yet escaped.
+/// Whether the borrow in a result is a `&mut`.
+priv fn lent_mut(type: TypeUse) -> bool {
+    match type {
+        .Ref { mutable, .. } => mutable
+        .Option(some) => lent_mut(some.view())
+        _ => false
+    }
+}
+
+/// The type of an object `name` that Rust lends as `&`, not yet escaped.
 priv fn ref_name(name: str) -> str { "${name}Ref" }
+
+/// The same for `&mut`.
+priv fn mut_name(name: str) -> str { "${name}Mut" }
 
 /// The trait that the object and what Rust lends of it have in common.
 priv fn any_name(name: str) -> str { "Any$name" }
 
-/// The names that the source takes for an object that Rust lends: two types and two functions.
+/// The names that the source takes for an object that Rust lends: types, and functions that make them.
 priv fn lent_names(known: Known) -> Vec<str> {
     let name = known.def.name
-    [ref_name(name), any_name(name), "lend_${known.raw}", "ref_$name"]
+    let names = [any_name(name), "lend_${known.raw}"]
+    if known.is_lent { names.push(ref_name(name)); names.push("ref_$name") }
+    if known.is_lent_mut { names.push(mut_name(name)); names.push("mut_$name") }
+    names
 }
 
 /// The text or the slice that a result borrows, below any number of `Option`s.
@@ -448,7 +472,9 @@ pub fn $name.release(move this: $name) needs { $SERVICE } {
 
 """)
             ops.push("priv fn ${blood.print.escape_ident(op)}(@ptr mut object: [${known.raw}]) -> u8 = \"$drop\"")
+            if known.is_lent || known.is_lent_mut { put_any(known, mut source) }
             if known.is_lent { put_ref(krate, known, mut source) }
+            if known.is_lent_mut { put_mut(krate, known, mut source) }
         }
         .Inline { size } => {
             put_storage(krate, known, size, "@repr(C) @derive(std.Copy)", mut source)
@@ -457,23 +483,12 @@ pub fn $name.release(move this: $name) needs { $SERVICE } {
     }
 }
 
-/// What Rust lends of an object, and what it has in common with one of Blood's own.
-priv fn put_ref(krate: Crate, known: Known, mut source: str) {
-    let (name, raw) = (blood.print.escape_ident(known.def.name), known.raw.clone())
-    let (borrowed, any) = (blood.print.escape_ident(ref_name(known.def.name)), any_name(known.def.name))
-    let lenders = known.def.lifetimes + 1
-    let params = std.text.join([ "lender_$n: view str" for n in 0..lenders], ", ")
-    let fields = std.text.join([ "lender_$n" for n in 0..lenders], ", ")
+/// What an object has in common with what Rust lends of one.
+priv fn put_any(known: Known, mut source: str) {
+    let (name, raw, any) = (blood.print.escape_ident(known.def.name), known.raw.clone(), any_name(known.def.name))
     source.push("""
 
-/// A `${krate.name}::${known.def.name}` that stays in Rust, as a `&` of it.
-@derive(std.Copy)
-pub struct $borrowed {
-    priv cell: [$raw]
-    priv pin: std.Pinned
-${lender_declarations(lenders)}}
-
-/// Either a `$name` or a `$borrowed`.
+/// A `$name`, or one that Rust lends.
 @sealed
 pub trait $any {
     fn shared(x: Self) -> [$raw] from { x }
@@ -481,15 +496,67 @@ pub trait $any {
 impl $any for $name {
     fn shared(x: Self) -> [$raw] { x.cell.view_of() }
 }
-impl $any for $borrowed {
-    fn shared(x: Self) -> [$raw] { x.cell }
-}
 
 /// The storage of the object at `address`, which `owner` keeps where it is.
 priv fn lend_$raw<O: ?std.Discard>(owner: O, address: u64, length: u64) -> [$raw] from { owner } = @intrinsic("rust_lend")
 
+""")
+}
+
+/// What a borrow of an object has a lender for: the borrow itself, and each lifetime of the object. As parameters,
+/// and as fields.
+priv fn borrow_lenders(known: Known) -> (str, str) {
+    let all: Vec<str> = [ "lender_$n" for n in 0..known.def.lifetimes + 1]
+    (std.text.join([ "$l: view str" for l in all], ", "), std.text.join(all, ", "))
+}
+
+/// What Rust lends of an object as `&`.
+priv fn put_ref(krate: Crate, known: Known, mut source: str) {
+    let (borrowed, raw, any) = (blood.print.escape_ident(ref_name(known.def.name)), known.raw.clone(), any_name(known.def.name))
+    let (params, fields) = borrow_lenders(known)
+    source.push("""
+
+/// A `${krate.name}::${known.def.name}` that stays in Rust, as a `&` of it.
+@derive(std.Copy)
+pub struct $borrowed {
+    priv cell: [$raw]
+    priv pin: std.Pinned
+${lender_declarations(known.def.lifetimes + 1)}}
+impl $any for $borrowed {
+    fn shared(x: Self) -> [$raw] { x.cell }
+}
+
 priv fn ref_${known.def.name}($params, address: u64) -> $borrowed {
     $borrowed { cell: lend_$raw(lender_0, address, 1), pin: std.Pinned {}, $fields }
+}
+
+""")
+}
+
+/// What Rust lends of an object as `&mut`. The checker follows a `linear` value, so there is one at a time, and what
+/// is borrowed from it is gone before it changes or ends.
+priv fn put_mut(krate: Crate, known: Known, mut source: str) {
+    let (borrowed, raw, any) = (blood.print.escape_ident(mut_name(known.def.name)), known.raw.clone(), any_name(known.def.name))
+    let (params, fields) = borrow_lenders(known)
+    let rest = std.text.join([ "lender_$n: _" for n in 0..known.def.lifetimes + 1], ", ")
+    source.push("""
+
+/// A `${krate.name}::${known.def.name}` that stays in Rust, as a `&mut` of it. `release` ends the borrow, and drops
+/// nothing.
+pub linear struct $borrowed {
+    /// Where it is.
+    priv slot: [u64; 1]
+    priv pin: std.Pinned
+${lender_declarations(known.def.lifetimes + 1)}}
+impl $any for $borrowed {
+    fn shared(x: Self) -> [$raw] { lend_$raw(x, x.slot[0], 1) }
+}
+
+/// Lets go of the object.
+pub fn $borrowed.release(move this: $borrowed) { let $borrowed { slot: _, pin: _, $rest } = move this }
+
+priv fn mut_${known.def.name}($params, address: u64) -> $borrowed {
+    $borrowed { slot: [address], pin: std.Pinned {}, $fields }
 }
 
 """)
@@ -565,7 +632,10 @@ priv fn result_text(type: TypeUse) -> str {
     match type {
         .Text => "view str"
         .Option(some) => "std.Option<${result_text(some.view())}>"
-        .Ref { to, .. } => blood.print.escape_ident(ref_name(type_text(to.view())))
+        .Ref { mutable, to } => {
+            let of = type_text(to.view())
+            blood.print.escape_ident(if mutable { mut_name(of) } else { ref_name(of) })
+        }
         _ => type_text(type)
     }
 }
@@ -669,7 +739,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             let lend = for l in krate.lends { if l.type == text { break l.name.clone() } } else { "" }
             "$lend($rest, $word, $words[${word_at(base, offset + 1)}])"
         }
-        .Ref { .. } => "ref_${lent_object(type)}($rest, $word)"
+        .Ref { mutable, .. } => "${if mutable { "mut" } else { "ref" }}_${lent_object(type)}($rest, $word)"
         _ => "()"
     }
 }
@@ -744,10 +814,18 @@ priv struct Call {
     priv has_self: bool
 }
 
-/// Adds `f`, and its wrapper to `ops`. With `by_ref` it is the method of the `TRef`, for which there is a wrapper.
-priv fn put_function(krate: Crate, f: Function, by_ref: bool, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+/// Adds `f`, and its wrapper to `ops`. As the method of a `TRef` or a `TMut`, it takes `self` as `by` says, and a
+/// `&self` method already has its wrapper.
+priv fn put_function(krate: Crate, f: Function, by: Shared, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     need_function_name(krate, f)?
     let op = op_name(krate, f.symbol)?
+    let changes = f.params.len() > 0 && f.params[0].type is .Ref { mutable: true, .. }
+    let symbol = f.symbol.clone()
+    if by is .Mut && changes {
+        symbol = (f.lent_symbol ?? "").clone()
+        if symbol_rest(krate.name, symbol) != "0lent__$op" { fail bad_view("`${rust_name(f)}` has no wrapper for a `self` that Rust lends") }
+        op = "lent_$op"
+    }
     let call = Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: [], has_self: f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self" }
     // Rust's names go first: the other names in the body make way for them.
     call.name_params(f)
@@ -776,7 +854,7 @@ priv fn put_function(krate: Crate, f: Function, by_ref: bool, mut source: str, m
     let owns = result is .Some(known) && known.def.kind is .Object { .. }
     for i in 0..f.params.len() {
         let lends = f.borrows.any({ sources => sources.any({ s => s.param == i }) })
-        call.add_param(krate, f.params[i], i, if by_ref && i == 0 { .Borrowed } else if lends { .Own } else { .Either })?
+        call.add_param(krate, f.params[i], i, if !(by is .Own) && i == 0 { by } else if lends { .Own } else { .Either })?
         // For a `str`, the checker would have to fear that the object keeps the text itself, and refuse a part of one.
         if owns && lends && f.params[i].type is .Text { call.params[call.params.len() - 1] = "${call.called[i]}: view str" }
     }
@@ -810,7 +888,10 @@ priv fn put_function(krate: Crate, f: Function, by_ref: bool, mut source: str, m
     } else { "" }
 
     let name = match f.owner {
-        .Some(owner) => blood.print.escape_path("${if by_ref { ref_name(owner) } else { owner.clone() }}.${f.name}")
+        .Some(owner) => {
+            let of = match by { .Ref => ref_name(owner), .Mut => mut_name(owner), _ => owner.clone() }
+            blood.print.escape_path("$of.${f.name}")
+        }
         .None => blood.print.escape_ident(f.name)
     }
     let generics = if call.generics.is_empty() { "" } else { "<${std.text.join(call.generics, ", ")}>" }
@@ -824,8 +905,8 @@ priv fn put_function(krate: Crate, f: Function, by_ref: bool, mut source: str, m
     } else { source.push("    assert $status == 0\n") }
     if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, rest)?}\n") }
     source.push("}\n")
-    if by_ref { return }
-    ops.push("priv fn ${blood.print.escape_ident(op)}(${std.text.join(call.declared, ", ")}) -> u8 = \"${f.symbol}\"")
+    if !(by is .Own) && !changes { return }
+    ops.push("priv fn ${blood.print.escape_ident(op)}(${std.text.join(call.declared, ", ")}) -> u8 = \"$symbol\"")
 }
 
 /// Whether the function can keep its name.
@@ -864,11 +945,10 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustIm
             need_element(krate, "returns a slice", element.view())?
             .None
         }
-        .Ref { mutable: true, .. } => fail LeftOut { why: "returns a `&mut`, and Blood gets nothing from Rust to change in place" }
-        .Ref { to, .. } => {
+        .Ref { mutable, to } => {
             let name = lent_object(type)
             if name == "" || !(krate.known(name)?.def.kind is .Object { .. }) { fail bad_view("a reference to a `${type_text(to.view())}` in a result") }
-            for own in [ref_name(name), any_name(name)] {
+            for own in [if mutable { mut_name(name) } else { ref_name(name) }, any_name(name)] {
                 need_name(own)?
                 if krate.index.contains(own) { fail LeftOut { why: "returns a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
             }
@@ -926,7 +1006,6 @@ fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_field: 
         .Text => true
         // Rust gives up its right to change a `&mut` slice when it lends the slice back to be read.
         .Slice { mutable, .. } => !mutable || !as_field
-        .Ref { mutable: true, .. } => fail LeftOut { why: "borrows from `${param.name}`, which is `&mut`" }
         .Ref { .. } => known is .Some(k) && k.def.kind is .Object { .. }
         _ => false
     }
@@ -949,9 +1028,9 @@ fn Call.name_params(mut call: Call, f: Function) {
     call.called.append_move(move rest)
 }
 
-/// What the function takes for a `&T`: a `T`, a `TRef`, or either if Rust lends some.
+/// What the function takes for a `&T` or a `&mut T`: a `T`, a `TRef`, a `TMut`, or any of them if Rust lends some.
 @derive(Copy)
-priv enum Shared { Own, Borrowed, Either }
+priv enum Shared { Own, Ref, Mut, Either }
 
 /// Adds the `i`-th parameter to the function and to the call.
 fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Shared) fails { RustImportFault, LeftOut } {
@@ -1008,14 +1087,22 @@ fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Shared
             }
             let known = krate.known(of)?
             match known.def.kind {
-                .Object { .. } if shared is .Borrowed && !mutable => {
+                // The result borrows from `self`, and not from what that borrows: this is the only `&mut`, too.
+                .Object { .. } if shared is .Mut => {
+                    let borrowed = blood.print.escape_ident(mut_name(of))
+                    call.params.push(if mutable { "mut $name: $borrowed" } else { "$name: $borrowed" })
+                    call.declared.push(if mutable { "@ptr mut a$i: [u64]" } else { "@ptr a$i: [${known.raw}]" })
+                    call.passed.push(if mutable { "mut $name.slot" } else { "lend_${known.raw}($name, $name.slot[0], 1)" })
+                    for n in 0..known.def.lifetimes { call.passed_on.push((Source { param: i, lifetime: .Some(n) }, "$name.lender_${n + 1}")) }
+                }
+                .Object { .. } if shared is .Ref && !mutable => {
                     call.params.push("$name: ${result_text(p.type)}")
                     call.declared.push("@ptr a$i: [${known.raw}]")
                     call.passed.push("$name.cell")
                     call.passed_on.push((Source { param: i, lifetime: .None }, "$name.lender_0"))
                     for n in 0..known.def.lifetimes { call.passed_on.push((Source { param: i, lifetime: .Some(n) }, "$name.lender_${n + 1}")) }
                 }
-                .Object { .. } if shared is .Either && !mutable && known.is_lent && !(call.has_self && i == 0) => {
+                .Object { .. } if shared is .Either && !mutable && (known.is_lent || known.is_lent_mut) && !(call.has_self && i == 0) => {
                     let (any, own) = (any_name(of), fresh(mut call.names, "T$i"))
                     call.generics.push("$own: $any + ?std.Discard")
                     call.params.push("$name: $own")

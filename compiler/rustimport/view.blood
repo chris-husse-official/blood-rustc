@@ -75,6 +75,8 @@ priv struct Function {
     priv owner: Option<str>
     priv name: str
     priv symbol: str
+    /// For a `&mut self` method, if Rust lends such objects as `&mut`: the wrapper that takes `self` by where it is.
+    priv lent_symbol: Option<str>
     priv params: Vec<Field>
     /// The result, or `T` of a `Result<T, E>`.
     priv result: TypeUse
@@ -161,6 +163,7 @@ priv fn add_elements(type: TypeUse, mut elements: Set<str>) {
 
 priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
+    for f in view.functions { if f.lent_symbol is .Some(lent) { symbols.push(lent.clone()) } }
     for t in view.takes { symbols.push(t.symbol.clone()) }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
     let seen: Set<str> = Set.new()
@@ -301,6 +304,7 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         owner: c.opt_str("owner")?,
         name,
         symbol: c.field("symbol")?.as_str()?,
+        lent_symbol: c.opt_str("lent_symbol")?,
         params,
         result: read_type_use(c.field("result")?)?,
         error,

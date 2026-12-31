@@ -12,6 +12,7 @@ priv const LENDING_VIEW: str = """
 {"owner": null, "name": "rest", "symbol": "__blood_geom__rest", "params": [{"name": "points", "type": {"kind": "slice", "mut": false, "of": {"kind": "named", "name": "Point"}}}], "result": {"kind": "option", "of": {"kind": "slice", "mut": false, "of": {"kind": "named", "name": "Point"}}}, "error": null, "borrows": [[{"param": 0}]]},
 {"owner": null, "name": "zeroed", "symbol": "__blood_geom__zeroed", "params": [{"name": "values", "type": {"kind": "slice", "mut": true, "of": {"kind": "i32"}}}], "result": {"kind": "slice", "mut": false, "of": {"kind": "i32"}}, "error": null, "borrows": [[{"param": 0}]]},
 {"owner": null, "name": "flags", "symbol": "__blood_geom__flags", "params": [{"name": "flags", "type": {"kind": "slice", "mut": false, "of": {"kind": "bool"}}}], "result": {"kind": "slice", "mut": false, "of": {"kind": "bool"}}, "error": null, "borrows": [[{"param": 0}]]},
+{"owner": "Polygon", "name": "touched", "symbol": "__blood_geom__Polygon__touched", "params": [{"name": "self", "type": {"kind": "ref", "mut": true, "to": {"kind": "named", "name": "Polygon"}}}], "result": {"kind": "str"}, "error": null, "borrows": [[{"param": 0}]]},
 """
 /// As in Rust, a slice of nothing is at an address that is no memory, but aligned and not 0.
 priv const LENDING_C: str = """
@@ -29,6 +30,7 @@ WRAPPER(Polygon__checked_name)(uint64_t *out, const Polygon *self) {
     if (self->len == 0) { out[0] = 0; out[1] = 0; return ERR; }
     return lend(out, self->name, self->name_len, 1);
 }
+WRAPPER(Polygon__touched)(uint64_t *out, Polygon *self) { self->touches++; return lend(out, self->name, self->name_len, 1); }
 WRAPPER(Polygon__keeps_text)(uint64_t *out, const Polygon *self, const char *text, uint64_t len) {
     out[0] = text == self->name && len == self->name_len;
     return OK;
@@ -116,6 +118,9 @@ test "slices_are_views" {
         let zeroed = geom.zeroed(mut numbers)
         assert zeroed.len() == 2 && zeroed[0] == 0 && zeroed[1] == 6
         assert numbers == [0i32, 6]
+        let q = polygon("tri", 1)?
+        assert q.touched() == "tri" && q.keeps_text(q.name())
+        q.release()
         let list: std.Vec<geom.Point> = [geom.Point { x: 1.0, y: 1.0 }, geom.Point { x: 7.0, y: 1.0 }]
         assert geom.rest(list) is .Some(tail) && tail.len() == 1 && tail[0].x == 7.0
     }
@@ -197,6 +202,8 @@ namespace geomapp
 pub struct Keep { pub text: view str }
 pub fn read(text: view str) -> u64 { text.len() }
 pub fn show(mut p: geom.Polygon, text: view str) needs { geom.Rust } { p.touch(); let _ = text }
+pub fn touch(mut p: geom.Polygon) -> view str from { p } needs { geom.Rust } { p.touched() }
+pub fn call(f: () -> u64) -> u64 { f() }
 pub fn collect(p: geom.Polygon, mut into: std.Vec<view str>) needs { geom.Rust } { into.push(p.name()) }
 pub fn extra(mut p: geom.Polygon, mut q: geom.Polygon, move owned: geom.Polygon) needs { geom.Rust, std.tasks.Tasks } {
     let corner = geom.Point { x: 1.0, y: 2.0 }
@@ -288,6 +295,12 @@ test "view_blocks_write" {
             LentUse { name: "list of Blood", refused: "let list = [corner, corner]; let rest = geom.rest(list); list[1] = corner; let _ = rest is .Some$done", accepted: "let list = [corner, corner]; let rest = geom.rest(list); let _ = rest is .Some; list[1] = corner$done" },
             // Rust had the slice as `&mut`, so Blood may not even read it past the view.
             LentUse { name: "slice that was `&mut`", refused: "let list = [1i32, 2]; let same = geom.zeroed(mut list); let _ = list[1]; let _ = same[0]$done", accepted: "let list = [1i32, 2]; let same = geom.zeroed(mut list); let _ = same[0]; let _ = list[1]$done" },
+            // Rust had the object as `&mut`: a `&self` method could free what is lent.
+            LentUse { name: "lent by `&mut`", refused: "let name = p.touched(); let _ = p.len(); let _ = read(name)$done", accepted: "let name = p.touched(); let _ = read(name); let _ = p.len()$done" },
+            LentUse { name: "lent by `&mut` earlier", refused: "let name = p.name(); let other = p.touched(); let _ = read(name) + read(other)$done", accepted: "let name = p.name(); let _ = read(name); let _ = read(p.touched())$done" },
+            LentUse { name: "lent by `&mut` in a function", refused: "let name = touch(mut p); let _ = p.len(); let _ = read(name)$done", accepted: "let name = touch(mut p); let _ = read(name) + q.len(); let _ = p.len()$done" },
+            LentUse { name: "lent by `&mut`, in a closure", refused: "let name = p.touched(); let _ = call({ => p.len() }); let _ = read(name)$done", accepted: "let name = p.touched(); let _ = call({ => read(name) }); let _ = p.len()$done" },
+            LentUse { name: "lent by `&mut` of an element", refused: "let all: std.Vec<geom.Polygon> = [move owned]; let name = touch(mut all[0]); let _ = all[0].len(); let _ = read(name); for x in move all { x.release() }", accepted: "let all: std.Vec<geom.Polygon> = [move owned]; let name = touch(mut all[0]); let _ = read(name); let _ = all[0].len(); for x in move all { x.release() }" },
             LentUse { name: "through the view", refused: "let points = p.points(); points[0] = corner$done", accepted: "let points = p.points(); let _ = points[0]$done", says: "cannot_mutate_immutable_borrow" },
         ])?
     }
