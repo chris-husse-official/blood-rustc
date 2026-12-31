@@ -233,6 +233,17 @@ fn K2CohortKey.digest(key: K2CohortKey) -> blood.Hash {
     blood.digest("b2.query.test-cohort-key.v1", raw.view_of())
 }
 
+/// Where to look for an image that can take over this cohort's tests: the cohort itself first, then the one that a
+/// package has before or after its tests get as many as [[K2_COHORT_WIDEN_MIN]].
+fn K2CohortKey.neighbours(key: K2CohortKey) -> Vec<blood.Hash> {
+    let other = match key.scope {
+        "" => "sel:all"
+        "sel:all" => ""
+        _ => return [key.digest()]
+    }
+    [key.digest(), K2CohortKey { scope: other, ..key.clone() }.digest()]
+}
+
 /// Digest of a `NativeLinkSpec` configuration (declared fields, including ordered `units`, not
 /// resolved file bytes) so paths with distinct native link configurations never share a cohort key.
 fn k2_native_cfg_digest(spec: blood.emit.NativeLinkSpec) -> blood.Hash {
