@@ -1,0 +1,52 @@
+namespace std.rust
+
+@derive(std.Serde, Eq)
+priv struct Item { priv name: str, priv counts: Vec<u32>, priv next: Option<Box<Item>> }
+
+/// More than Rust keeps in place.
+@derive(std.Serde, Eq)
+priv struct Wide { priv name: str, priv numbers: [u64; 9] }
+
+/// A block that is Rust's to give away.
+priv fn block(bytes: u64) -> u64 = @intrinsic("rt_alloc")
+
+/// Rust's part: gets the words and the text, copies them into blocks of its own, and has a value made from them.
+priv fn through_words<T: std.Serde + Clone + Eq>(value: T) {
+    let (own, room, parts) = (Vec.filled(8, 0u64), Vec.filled(7, 0u64), Vec.filled(6, 0u64))
+    put<T>(move value.clone(), mut own.view_of_mut(), 0)
+    let (a, b, p) = (words_address(own.view_of()), words_address(room.view_of()), words_address(parts.view_of()))
+    let _ = write_value<T>(a, b)
+    let id = std.serde.id<T>()
+    assert word_at(b, 1) == id.low && word_at(b, 2) == id.high
+    let (words, text) = (block(8 * word_at(b, 4) + 8), block(word_at(b, 6) + 8))
+    copy_bytes(words, 0, word_at(b, 3), 0, 8 * word_at(b, 4))
+    copy_bytes(text, 0, word_at(b, 5), 0, word_at(b, 6))
+    let all = [words, word_at(b, 4), word_at(b, 4) + 1, text, word_at(b, 6), word_at(b, 6) + 8]
+    for i in 0..6u64 { std.rt.cell_store_at<u64>(p + 8 * i, all[i]) }
+    let _ = end_sent(b)
+    let _ = drop_value<T>(a)
+    let _ = read_value<T>(p, a)
+    assert own.len() + room.len() + parts.len() == 21
+    assert std.Eq.eq<T>(take<T>(own.view_of(), 0), value)
+}
+
+test "a value as serde sees it, whatever its size" {
+    through_words<u8>(7)
+    through_words<()>(())
+    through_words<str>("")
+    through_words<str>("short")
+    through_words<str>("a text that is too long to be kept in the handle itself")
+    let last = Item { name: "é", counts: [], next: .None }
+    through_words<Item>(Item { name: "a name that is too long to be kept in the handle", counts: [1, 2], next: .Some(Box.new(last)) })
+    through_words<Wide>(Wide { name: "wide", numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9] })
+}
+
+test "the description of a type" {
+    let (room, id) = (Vec.filled(7, 0u64), Vec.filled(2, 0u64))
+    let b = words_address(room.view_of())
+    let _ = describe_value<Item>(b)
+    assert std.rt.cell_load_at<u64>(b + 32) > 10 && std.rt.cell_load_at<u64>(b + 48) >= 14
+    let _ = end_sent(b)
+    let _ = identify_value<Item>(words_address(id.view_of()))
+    assert room.len() == 7 && id[0] == std.serde.id<Item>().low && id[1] == std.serde.id<Item>().high
+}

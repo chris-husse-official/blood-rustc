@@ -42,6 +42,20 @@ test "a_function_with_a_parameter" {
     assert source.contains("out[0] = reply.word\n    std.rust.take<T>(out, 0)\n")
 }
 
+priv fn demo_needs(needs: str) -> str { "{\"name\": \"T\", \"needs\": [$needs]}" }
+
+/// `serde` is one trait in Blood. Rust makes values itself where it can read them, so it gets the glue for that, too.
+test "parameters_for_serde" {
+    let source = render(demo_view("", demo_elements(demo_needs("\"read\", \"write\""), demo_fn("", "load", demo_param("text", "{\"kind\": \"str\"}"), demo_returns(OF_T)))))?.source
+    assert source.contains("std.Storable + std.Serde>(text: str) -> T needs { Rust } {")
+    assert source.contains("std.rust.code_of(read_write_glue<T>)")
+    for line in ["16 => std.rust.write_value<T>(a, b)", "17 => std.rust.describe_value<T>(b)", "18 => std.rust.end_sent(b)", "19 => std.rust.read_value<T>(a, b)", "20 => std.rust.identify_value<T>(b)"] {
+        assert source.contains("        $line\n")
+    }
+    let writes = render(demo_view("", demo_elements(demo_needs("\"write\""), demo_fn("", "save", demo_param("x", OF_T), demo_returns(UNIT)))))?.source
+    assert writes.contains("priv fn write_glue<T: std.Clone + std.Portable + std.Shareable + std.Storable + std.Serde>") && !writes.contains("read_value")
+}
+
 /// What is wrong with a function that has these type parameters.
 priv fn refused_elements(elements: str) -> str { refusal(demo_view("", demo_elements(elements, demo_fn("", "f", "", demo_returns(UNIT))))) }
 
