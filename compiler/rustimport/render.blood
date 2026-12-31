@@ -84,6 +84,8 @@ priv struct Crate {
     priv streams: Option<StreamNames>
     /// The function that ties an empty view to two others.
     priv lent_by_both: str
+    /// If any function takes or gives values of Blood's own types.
+    priv values: Option<ValueNames>
 }
 
 /// A function that makes a view of the Blood type `type`, and the name for it in the source.
@@ -116,7 +118,8 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
         else { put_type(krate, known, mut source, mut ops)? }
     }
     let streaming = Streaming {}
-    for f in view.functions {
+    for viewed in view.functions {
+        let f = named_types(krate, viewed)?
         try {
             put_function(krate, f, .Own, mut streaming, mut source, mut ops)?
             // What Rust lends of an object has its methods, too: as `&` those with `&self`.
@@ -134,6 +137,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     }
     put_helpers(krate, mut streaming, mut source, mut ops)?
     put_streams(krate, mut streaming, mut source, mut ops)
+    put_values(krate, mut source, mut ops)?
     // The functions above call these by names that nothing else has.
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
@@ -268,7 +272,11 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     let helpers: Vec<Helper> = [Helper { function: f.clone(), name: head(mut taken, mut heads, f.name) } for f in view.helpers]
     let lent_by_both = fresh(mut taken, "lent_by_both")
     heads.insert(lent_by_both.clone())
-    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, streams, lent_by_both }
+    let values: Option<ValueNames> = match view.values {
+        .Some(v) => .Some(ValueNames { shape_of: head(mut taken, mut heads, "shape_of"), symbols: v.clone() })
+        .None => .None
+    }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lender, lender_of, lends, helpers, streams, lent_by_both, values }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -325,6 +333,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
     match type {
         // Only in types that never cross as words: see [[plain_words]].
         .Stream(_) | .Char | .List { .. } | .Boxed(_) | .Outcome { .. } | .Tuple(_) | .Array { .. } | .Map { .. } | .Set { .. } | .Closure(_) => 0
+        .Value { .. } => fail bad_view("a field has the type of a type parameter")
         .Unit => 0
         .Scalar(_) | .Ordering => 1
         .OwnedText | .OwnedList { .. } => 3
@@ -668,6 +677,7 @@ priv fn type_text(type: TypeUse) -> str {
         .Map { key, value, sorted } => "std.${if sorted { "BTreeMap" } else { "Map" }}<${type_text(key.view())}, ${type_text(value.view())}>"
         .Set { of, sorted } => "std.${if sorted { "BTreeSet" } else { "Set" }}<${type_text(of.view())}>"
         .Closure(_) => "closure"
+        .Value { name, .. } => name.clone()
     }
 }
 
@@ -751,7 +761,7 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
         .Text | .Slice { .. } => 2
         .OwnedText | .OwnedList { .. } => 3
         // Where the words and the texts are.
-        .Stream(_) => 6
+        .Stream(_) | .Value { .. } => 6
         .Option(some) => 1 + words_of(krate, some.view())
         .Named(name) => match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 }
         _ => 0
@@ -779,6 +789,10 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             let text = result_text(type)
             let lend = for l in krate.lends { if l.type == text { break l.name.clone() } } else { "" }
             "$lend($rest, $word, $words[${word_at(base, offset + 1)}])"
+        }
+        .Value { name, .. } => {
+            let (list, text): (TypeUse, TypeUse) = (.OwnedList { element: "u64" }, .OwnedText)
+            "std.serde.taken<$name>(${decoded(krate, list, words, base, offset, rest)?}, ${decoded(krate, text, words, base, offset + 3, rest)?})"
         }
         .Ref { mutable, .. } => "${if mutable { "mut" } else { "ref" }}_${lent_object(type)}($rest, $word)"
         _ => "()"
@@ -895,7 +909,9 @@ priv struct Call {
 
 pub fn Call.new(krate: Crate, f: Function) -> Call {
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
-    Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: [], has_self, sent: "", writes: [], sends_deep: false }
+    let names = krate.heads.clone()
+    for g in f.generics { names.insert(g.name.clone()) }
+    Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), has_self, sent: "", writes: [], sends_deep: false }
 }
 
 /// The other types that get the method `f` as well: what Rust lends of its object, as `&` if it has `&self`, and as
@@ -924,6 +940,7 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
     // Rust's names go first: the other names in the body make way for them.
     call.name_params(f)
     let given = call.add_result(krate, f)?
+    call.add_types(krate, f)?
     let owns = given.opaque is .Some(known) && known.def.kind is .Object { .. }
     for i in 0..f.params.len() {
         let lends = f.borrows.any({ sources => sources.any({ s => s.param == i }) })
@@ -1089,7 +1106,7 @@ priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, L
 /// The opaque type in the result, if it has one. Fails if Blood can't take the result.
 priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustImportFault, LeftOut } {
     match type {
-        .Unit | .Scalar(_) | .Ordering | .OwnedText | .OwnedList { .. } => .None
+        .Unit | .Scalar(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Value { .. } => .None
         .Stream(of) => {
             need_streamed(krate, of.view())?
             .None
@@ -1239,6 +1256,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             if is_optional(krate, some.view())? { call.add_optional(krate, p, some.view(), i, shared is .Own)? } else { call.add_plain(krate, p, p.type, i)? }
         }
         .Unit | .Ordering => call.add_plain(krate, p, p.type, i)?
+        .Value { name: of, .. } => call.add_value(krate, of, i)
         .Named(of) => {
             let known = krate.known(of)?
             match known.def.kind {
@@ -1264,6 +1282,10 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             }
         }
         .Ref { mutable, to } => {
+            if to.view() is .Value { name: of, .. } {
+                if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
+                return call.add_value(krate, of, i)
+            }
             let .Named(of) = to.view() else {
                 if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
                 return call.add_plain(krate, p, to.view(), i)?

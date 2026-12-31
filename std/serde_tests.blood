@@ -1,0 +1,140 @@
+/// Tests for `std.Serde` and `@derive(std.Serde)`: what `write` puts into the words, `read` takes out again.
+namespace std.serde_tests
+
+@derive(std.Serde, std.Eq)
+priv struct Line { name: str, count: u32, price: f64 }
+
+@derive(std.Serde, std.Eq)
+priv struct Order { id: u64, note: std.Option<str>, lines: std.Vec<Line>, tags: std.Map<str, i32> }
+
+@derive(std.Serde, std.Eq)
+@std.Json(rename_all: "camelCase")
+priv struct Config {
+    user_name: str,
+    @std.Json(rename: "port", alias: "p") listen_port: u16 = 8080,
+    @std.Json(omit_empty: true) roles: std.Vec<str> = [],
+    dark: std.Option<bool>,
+}
+
+@derive(std.Serde, std.Eq)
+priv struct Place { x: i64, y: i64 }
+
+@derive(std.Serde, std.Eq)
+priv struct Pin { label: str, @std.Json(flatten: true) at: Place }
+
+@derive(std.Serde, std.Eq)
+@std.Json(transparent: true)
+priv struct Name { of: str }
+
+@derive(std.Serde, std.Eq)
+priv enum Figure { Empty, Circle(f64), Line(i32, i32), Box { w: u8, h: u8 } }
+
+@derive(std.Serde, std.Eq)
+priv enum Tree { Leaf(i64), Fork { left: std.Box<Tree>, right: std.Box<Tree> } }
+
+priv fn back<T: std.Serde>(x: T) -> T {
+    let to = std.serde.Sink.new()
+    std.Serde.write<T>(x, mut to)
+    let words: std.Vec<u64> = to.words.view_of().to_vec()
+    let from = std.serde.Source.new(move words, to.text.clone())
+    let y = std.Serde.read<T>(mut from)
+    (move from).finish()
+    y
+}
+
+priv fn words_of<T: std.Serde>(x: T) -> std.Vec<u64> {
+    let to = std.serde.Sink.new()
+    std.Serde.write<T>(x, mut to)
+    to.words.view_of().to_vec()
+}
+
+priv fn read_words<T: std.Serde>(move words: std.Vec<u64>, text: str) -> T {
+    let from = std.serde.Source.new(move words, text.clone())
+    std.Serde.read<T>(mut from)
+}
+
+test "numbers and texts come back" {
+    assert back<i8>(-128) == -128
+    assert back<i16>(-2) == -2
+    assert back<i32>(std.i32.MIN) == std.i32.MIN
+    assert back<i64>(std.i64.MIN) == std.i64.MIN
+    assert back<u8>(255) == 255
+    assert back<u64>(std.u64.MAX) == std.u64.MAX
+    assert back<f32>(1.5) == 1.5
+    assert back<f64>(-0.0).to_bits() == (-0.0f64).to_bits()
+    assert back<bool>(true)
+    assert back<str>("héé") == "héé"
+    assert back<std.Option<str>>(.None) == .None
+    let c: std.text.Char = std.text.Char(0x1F600)
+    assert back(c) == c
+    let bytes = std.bytes.Bytes.from_vec(b"elevenbytes".to_vec())
+    assert back(bytes).view_of() == bytes.view_of()
+}
+
+test "lists, sets, maps and tuples come back" {
+    let list: std.Vec<std.Option<i32>> = [.Some(1), .None, .Some(-3)]
+    assert back(list) == list
+    let map: std.Map<str, std.Vec<u8>> = std.Map.new()
+    map.insert("a", [1, 2])
+    map.insert("b", [])
+    assert back(map) == map
+    let sorted: std.BTreeMap<i32, str> = std.BTreeMap.new()
+    sorted.insert(2, "two")
+    sorted.insert(-1, "less")
+    assert back(sorted) == sorted
+    assert back((1u8, "x", true)) == (1u8, "x", true)
+}
+
+test "a struct comes back" {
+    let tags: std.Map<str, i32> = std.Map.new()
+    tags.insert("k", -1)
+    let order = Order { id: 7, note: .Some("fast"), lines: [Line { name: "nut", count: 3, price: 0.5 }], tags }
+    assert back(order) == order
+}
+
+test "a field that may be missing has a bit, and gets its default" {
+    let full = Config { user_name: "ann", listen_port: 1, roles: ["a"], dark: .Some(true) }
+    assert back(full) == full
+    let few = Config { user_name: "ann", listen_port: 1, roles: [], dark: .None }
+    assert back(few) == few
+    assert words_of(few)[0] == 0b101
+    let none: Config = read_words([0, 0, 3], "ann")
+    assert none == Config { user_name: "ann", listen_port: 8080, roles: [], dark: .None }
+}
+
+test "flattened, transparent and boxed" {
+    let pin = Pin { label: "here", at: Place { x: 1, y: -1 } }
+    assert back(pin) == pin
+    let name = Name { of: "n" }
+    assert back(name) == name
+    let tree = Tree.Fork { left: std.Box.new(.Leaf(1)), right: std.Box.new(.Leaf(2)) }
+    assert back(tree) == tree
+}
+
+test "each form of variant comes back" {
+    let all: std.Vec<Figure> = [.Empty, .Circle(1.0), .Line(1, -1), .Box { w: 1, h: 2 }]
+    assert back(all) == all
+}
+
+test "a type that holds itself is described once" {
+    let shapes = std.serde.Shapes.new()
+    let root = std.Serde.shape<Tree>(mut shapes)
+    let again = std.Serde.shape<Tree>(mut shapes)
+    assert root == again
+}
+
+test "words that are no value trap" {
+    provide { std.os.Libc, std.test.TrapChild } {
+        std.test.expect_trap(|| { let _: Figure = read_words([9], ""); })
+        std.test.expect_trap(|| { let _: str = read_words([0, 5], "abc"); })
+        std.test.expect_trap(|| { let _: str = read_words([0, 1], "é"); })
+        std.test.expect_trap(|| { let _: str = read_words([std.u64.MAX, 2], "é"); })
+        std.test.expect_trap(|| { let _: u8 = read_words([256], ""); })
+        std.test.expect_trap(|| { let _: i8 = read_words([128], ""); })
+        std.test.expect_trap(|| { let _: bool = read_words([2], ""); })
+        std.test.expect_trap(|| { let _: std.Option<u8> = read_words([2, 1], ""); })
+        std.test.expect_trap(|| { let _: std.text.Char = read_words([0xD800], ""); })
+        std.test.expect_trap(|| { let _: std.Vec<u64> = read_words([std.u64.MAX, 1], ""); })
+        std.test.expect_trap(|| { let _: std.bytes.Bytes = read_words([std.u64.MAX, 1], ""); })
+    }
+}
