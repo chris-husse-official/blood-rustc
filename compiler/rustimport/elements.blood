@@ -17,7 +17,7 @@
 ///   [[PLACE]]: nobody can read the container meanwhile, nor change the value while a view of it lives.
 namespace blood.rustimport
 
-/// A type parameter, and what its values have to have: `clone`, `eq`, `ord`, `hash`, `show` or `default`, and `write` or `read` for `serde`.
+/// A type parameter, and what its values have to have: `clone`, `copy`, `eq`, `ord`, `hash`, `show` or `default`, and `write` or `read` for `serde`.
 priv struct Element { priv name: str, priv needs: Vec<str> }
 
 /// The bounds that all type parameters have.
@@ -64,7 +64,7 @@ priv fn read_names(c: std.json.Cursor) -> Vec<str> fails { RustImportFault, std.
 }
 
 priv fn blood_trait(need: str) -> str {
-    match need { "clone" => "std.Clone", "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", "show" => "std.Show", "default" => "std.Default", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
+    match need { "clone" => "std.Clone", "copy" => "std.Copy", "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", "show" => "std.Show", "default" => "std.Default", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
 }
 
 priv fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own == need }) }
@@ -84,7 +84,7 @@ priv fn element_parameters(elements: Vec<Element>) -> Vec<str> { [element_parame
 priv fn held_parameters(elements: Vec<Element>) -> Vec<str> { [element_parameter(e, HELD) for e in elements] }
 
 /// Whether the values are ones that can be copied, as whatever serde writes or reads is.
-priv fn has_copies(e: Element) -> bool { e.has("clone") || e.has("write") || e.has("read") }
+priv fn has_copies(e: Element) -> bool { e.has("clone") || e.has("copy") || e.has("write") || e.has("read") }
 
 priv fn element_parameter(e: Element, others: str) -> str {
     let bounds = if has_copies(e) { "std.Clone + $BOUNDS" } else { others.clone() }
@@ -113,7 +113,8 @@ priv fn size_source(krate: Crate, exact: Vec<Exact>) -> str {
 priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
     let parts: Vec<str> = []
     for i in 0..elements.len() {
-        let size = "${krate.size_of}<${blood.print.escape_ident(elements[i].name)}>()"
+        let type = blood.print.escape_ident(elements[i].name)
+        let size = if elements[i].has("copy") { "std.rust.size_in_place<$type>(${krate.size_of}<$type>())" } else { "${krate.size_of}<$type>()" }
         parts.push(if i == 0 { size } else { "$size << ${8 * i}" })
     }
     std.text.join(parts, " | ")
@@ -191,7 +192,7 @@ priv fn glue_source(g: Glue) -> str {
     let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone() }, TAKEN)}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
     for need in g.needs {
         source.push(match need {
-            "clone" => ""
+            "clone" | "copy" => ""
             "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
             "ord" => "        3 => std.rust.cmp_values<T>(a, b)\n"
             "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"

@@ -32,6 +32,15 @@ pub fn size_of<T: ?Discard>() -> u64 {
     if is_boxed<T>() || std.mem.size_of<T>() <= 8 { 1 } else if std.mem.size_of<T>() <= 24 { 3 } else { MOST_WORDS }
 }
 
+/// `size`, for a value of which Rust makes copies without asking: `T: Copy` in Rust. All of it has to be in the words then,
+/// since two copies of the address of a box would be one box with two owners. So a type that is `Copy` and takes more than
+/// 64 bytes, or needs more alignment than 8, cannot go where Rust asks for `Copy`: pass its parts, or a key to it.
+@inline
+pub fn size_in_place<T: std.Copy>(size: u64) -> u64 {
+    assert std.mem.size_of<T>() <= 8 * MOST_WORDS && std.mem.align_of<T>() <= 8
+    size
+}
+
 @inline
 priv fn is_boxed<T: ?Discard>() -> bool { std.mem.size_of<T>() > 8 * MOST_WORDS || std.mem.align_of<T>() > 8 }
 

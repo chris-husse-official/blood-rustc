@@ -118,6 +118,14 @@ test "texts_and_defaults" {
     assert source.contains("10 => std.rust.show_value<T>(a, b)") && source.contains("11 => std.rust.end_shown(a)") && source.contains("12 => std.rust.make_value<T>(a)")
 }
 
+/// Rust copies the words and tells nobody, so all of the value has to be there.
+test "values_that_are_copy" {
+    let twice = demo_fn("", "twice", demo_param("x", OF_T), demo_returns("{\"kind\": \"option\", \"of\": $OF_T}"))
+    let source = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": [\"copy\"]}", twice)))?.source
+    assert source.contains("twice<T: std.Clone + std.Portable + std.Shareable + std.Storable + std.Copy>(move x: T)")
+    assert source.contains("std.rust.size_in_place<T>(std.rust.size_of<T>()), std.rust.code_of(copy_glue<T>)")
+}
+
 test "parameters_that_make_no_sense" {
     assert refused_elements("{\"name\": \"T\", \"needs\": [\"fly\"]}").contains("needs `fly`, which this Blood does not know")
     assert refused_elements("{\"name\": \"T; x\", \"needs\": []}").contains("is not a Rust name")
