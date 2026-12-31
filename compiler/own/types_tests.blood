@@ -213,6 +213,10 @@ test "own types: STD_PINNED_ORIGIN and thread-pinned origins are !Portable and !
     assert tt_derived_origin("std.perf", "Span") == STD_PERF_SPAN_ORIGIN
     assert tt_derived_origin("std.perf", "PerfSampler") == STD_PERF_SAMPLER_ORIGIN
     assert nominal_crossing(STD_PINNED_ORIGIN) is NominalCrossing.Pinned
+    assert tt_derived_origin("std", "Linear") == STD_LINEAR_ORIGIN
+    assert nominal_crossing(STD_LINEAR_ORIGIN) is NominalCrossing.AlwaysShared
+    assert tt_derived_origin("std", "Unshared") == STD_UNSHARED_ORIGIN
+    assert nominal_crossing(STD_UNSHARED_ORIGIN) is NominalCrossing.Unshared
     assert nominal_crossing(OBJC_RAW_EXCEPTION_ORIGIN) is NominalCrossing.Pinned
     assert nominal_crossing(STD_PERF_HW_COUNTERS_ORIGIN) is NominalCrossing.Pinned
     assert nominal_crossing(STD_PERF_SPAN_ORIGIN) is NominalCrossing.Pinned

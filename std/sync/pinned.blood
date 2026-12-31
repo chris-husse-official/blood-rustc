@@ -7,3 +7,25 @@ namespace std;
 
 @derive(std.Eq, std.Show, Copy)
 pub struct Pinned {}
+
+/// Empty (0-byte) marker that has to be consumed, and that every thread may read (`Portable && Shareable`).
+///
+/// A struct with a field of this type is as strict as a `linear struct`: it can't be copied, cloned or forgotten.
+/// But a `linear struct` is never `Shareable`, and this one is when all its other fields are. So embed it in a
+/// handle whose reading operations are safe to call from several threads at once.
+pub linear struct Linear {}
+
+@inline
+pub fn Linear.new() -> Linear { Linear {} }
+
+/// Ends the handle that `mark` was in, whose other parts have to be taken care of apart from it.
+@inline
+pub fn Linear.consume(move mark: Linear) { let Linear {} = move mark }
+
+/// Empty (0-byte) marker that may move to another thread and that no two threads may read at once
+/// (`Portable && !Shareable`).
+///
+/// Embed it in a handle that belongs to one thread at a time. A `linear struct` alone doesn't say that: the
+/// callback of `par_map` may read one whose fields are `Shareable`.
+@derive(std.Eq, std.Show, Copy)
+pub struct Unshared {}

@@ -131,7 +131,7 @@ test "renders_mut_as_write" {
 test "renders_ops_priv" {
     provide { std.sys.SystemFs } {
         let source = geom()?.source
-        let service = source[source.find("pub extern service Rust {\n")?..]
+        let service = source[source.find("pub shareable extern service Rust {\n")?..]
         let ops: u64 = 0
         for line in service.lines() {
             if !line.contains(" = \"__blood_") { continue }

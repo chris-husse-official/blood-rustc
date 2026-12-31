@@ -8,7 +8,10 @@
 ///   Rust has put an object there, and nothing but Rust ever looks at it.
 /// - `&mut` lends the storage as `mut`, so the checker sees a write: a live view of the object, or a second
 ///   use of it in the same call, is refused. `&` lends it read-only.
-/// - Such an object, and a `Copy` one, stays on its thread: the view does not say whether it is `Send`.
+/// - The service is `shareable`: in Rust, every thread may call every safe function, and the types of the arguments
+///   say which values may get there. So each opaque type holds a mark ([[pin_type]]) for what rustc says of it. A
+///   `Send` object can move to another thread, one that is `Sync` too can be read from several, and any other stays
+///   on its thread, as does what borrows from it.
 /// - The buffer of a text or a list that Rust gives away becomes Blood's, once, right after the status is known:
 ///   `std.rust` does that, which no other source may name. If a check traps in between, what is not taken yet
 ///   leaks; nothing is freed twice.
@@ -103,7 +106,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     for l in krate.lends { if lent.contains(l.type) { source.push(lend_source(l)) } }
     if !ops.is_empty() {
         source.push(reply_source(krate.reply))
-        source.push("\n/// The library. Rust's panics trap, and calls from parallel workers are refused.\npub extern service $SERVICE {\n")
+        source.push("\n/// The library. Rust's panics trap. Any thread may call it; its types say what may be passed there.\npub shareable extern service $SERVICE {\n")
         for op in ops { source.push("    $op\n") }
         source.push("}\n")
     }
@@ -399,26 +402,26 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
             source.push("}\n")
             put_enum_words(krate, known, variants, mut source)?
         }
-        .Object { size, drop } => {
+        .Object { size, drop, .. } => {
             put_storage(krate, known, size, "@repr(C)", mut source)
-            source.push("$doc, in storage that Blood owns. `release` drops it.\npub linear struct $name {\n    priv cell: std.Box<${known.raw}>\n    priv pin: std.Pinned\n${lender_field(known)}}\n")
+            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_field(known)}}\n")
             let rest = if known.lender is .Some(_) { ", lender: _" } else { "" }
             let op = op_name(krate, drop)?
             source.push("""
 
 /// Drops the Rust value and frees its storage.
 pub fn $name.release(move this: $name) needs { $SERVICE } {
-    let $name { cell, pin: _$rest } = move this
-    let reply = ${blood.print.escape_path("$SERVICE.$op")}(mut cell.view_of_mut())
+    let $name { cell, pin: ${if is_shared(known) { "pin" } else { "_" }}$rest } = move this
+${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(mut cell.view_of_mut())
     assert reply.status == 0
 }
 
 """)
             ops.push("priv fn ${blood.print.escape_ident(op)}(@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
         }
-        .Inline { size } => {
+        .Inline { size, .. } => {
             put_storage(krate, known, size, "@repr(C) @derive(std.Copy)", mut source)
-            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n    priv pin: std.Pinned\n${lender_field(known)}}\n")
+            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_field(known)}}\n")
         }
     }
 }
@@ -429,6 +432,26 @@ priv fn put_storage(krate: Crate, known: Known, size: u64, attrs: str, mut sourc
 }
 
 priv fn storage_words(size: u64) -> u64 { std.num.max(1, size / 8 + (if size % 8 == 0 { 0 } else { 1 })) }
+
+/// Whether several threads may use a value at once: rustc says that the type is `Send` and `Sync`.
+priv fn is_shared(known: Known) -> bool {
+    known.def.kind is .Object { threads, .. } | .Inline { threads, .. } && threads.send && threads.sync
+}
+
+/// The mark in an object that tells Blood's checker what threads may do with it.
+///
+/// - `Send` and `Sync`: `std.Linear`, in a struct that is not declared `linear`, because Blood never lets two
+///   threads see one that is.
+/// - `Send`: `std.Unshared`. Being `linear` doesn't do, because the callback of a `par_map` may read such a struct.
+/// - Any other: `std.Pinned`, also one that is `Sync` alone.
+priv fn pin_type(known: Known) -> str {
+    match known.def.kind {
+        .Object { threads, .. } if threads.send => if threads.sync { "std.Linear" } else { "std.Unshared" }
+        _ => "std.Pinned"
+    }
+}
+
+priv fn pin_value(known: Known) -> str { if is_shared(known) { "std.Linear.new()" } else { "${pin_type(known)} {}" } }
 
 priv fn lender_field(known: Known) -> str {
     match known.lender {
@@ -700,16 +723,17 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
         let name = blood.print.escape_ident(known.def.name)
         let borrow = if lender.value == "" { "" } else { ", lender: ${lender.value}" }
         if lender.param != "" { from = " from { ${lender.param} }" }
-        if known.def.kind is .Inline { size } {
+        if known.def.kind is .Inline { size, .. } {
             call.before.push("let $slot = ${known.raw} { words: [0; ${storage_words(size)}] }")
             call.declared.push("mut slot: ${known.raw}")
             call.passed.push("mut $slot")
-            rest = "$name { raw: $slot, pin: std.Pinned {}$borrow }"
+            let pin = if is_shared(known) { "" } else { ", pin: std.Pinned {}" }
+            rest = "$name { raw: $slot$pin$borrow }"
         } else {
             call.before.push("let $slot = std.rust.slot<${known.raw}>()")
             call.declared.push("@ptr mut slot: [${known.raw}]")
             call.passed.push("mut $slot.view_of_mut()")
-            rest = "$name { cell: move $slot, pin: std.Pinned {}$borrow }"
+            rest = "$name { cell: move $slot, pin: ${pin_value(known)}$borrow }"
         }
     }
     if lent_in(f.result) is .Some(_) {
@@ -892,7 +916,9 @@ fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustIm
                     let cell = fresh(mut call.names, "${plain_name(name)}_cell")
                     let rest = if known.lender is .Some(_) { ", lender: _" } else { "" }
                     call.params.push("move $name: $type")
-                    call.before.push("let $type { cell: $cell, pin: _$rest } = move $name")
+                    let pin = if is_shared(known) { fresh(mut call.names, "${plain_name(name)}_pin") } else { "_" }
+                    call.before.push("let $type { cell: $cell, pin: $pin$rest } = move $name")
+                    if pin != "_" { call.before.push("std.Linear.consume(move $pin)") }
                     call.declared.push("@ptr mut a$i: [${known.raw}]")
                     call.passed.push("mut $cell.view_of_mut()")
                 }

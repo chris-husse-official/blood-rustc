@@ -219,16 +219,19 @@ test "unsafe_uses_refused" {
         let c = import_checkout(SMALL_APP)?
         defer { std.os.remove_all(c.on_disk.dir) ?? () }
         assert c.check_with(using("p.push(geom.Point { x: 1.0, y: 2.0 }); q.touch()"))? == "ok: check\n"
+        // A worker may call Rust; what it may take there, the types say.
+        assert c.check_with("namespace geomapp\npub fn extra(xs: [f64]) needs { geom.Rust, std.tasks.Tasks } { let _ = std.tasks.par_map(xs, { x => geom.midpoint(geom.Point { x, y: x }, geom.Point { x, y: x }).x }) }\n")? == "ok: check\n"
         for (name, use_of, code) in [
             ("clone_refused", "let c = q.clone(); c.release()", "not_copyable"),
             ("raw_op_refused", "let _ = geom.Rust.Polygon__drop([])", "privacy_violation"),
             ("storage_read_refused", "let _ = q.cell", "sealed_field_read"),
-            ("worker_call_refused", "let _ = std.tasks.par_map([1.0], { x => geom.midpoint(geom.Point { x, y: x }, geom.Point { x, y: x }) })", "service_wiring"),
             ("aliased_mut_refused", "both(mut p, p)", "aliased_call_arguments"),
         ] {
             let said = c.check_with("${using(use_of)}priv fn both(mut a: geom.Polygon, b: geom.Polygon) needs { geom.Rust } { a.push(geom.Point { x: 0.0, y: 0.0 }); b.touch() }\n")?
             std.r#test.assert_msg(said.contains("rejected $code"), "$name: $said")
         }
+        let shared = c.check_with("namespace geomapp\npub fn extra(q: geom.Polygon) needs { geom.Rust, std.tasks.Tasks } { std.tasks.par_for([1.0f64], { _ => q.touch() }) }\n")?
+        std.r#test.assert_msg(shared.contains("rejected worker_violation"), "pinned_in_a_worker_refused: $shared")
     }
 }
 

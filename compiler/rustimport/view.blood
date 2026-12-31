@@ -28,10 +28,15 @@ priv enum TypeKind {
     /// Crosses as the number of the variant and its fields.
     Enum { variants: Vec<Variant> }
     /// Stays in storage of `size` bytes that Blood owns, until the wrapper `drop` ends it.
-    Object { size: u64, drop: str }
+    Object { size: u64, drop: str, threads: Threads }
     /// As an object, but `Copy`: Blood holds the bytes themselves, and nothing drops them.
-    Inline { size: u64 }
+    Inline { size: u64, threads: Threads }
 }
+
+/// What rustc says about a type for every lifetime: `send`, its values may move to another thread; `sync`, several
+/// threads may read one at once. A view that doesn't say promises neither.
+@derive(Copy)
+priv struct Threads { priv send: bool, priv sync: bool }
 
 priv struct Variant { priv name: str, priv fields: Vec<Field> }
 
@@ -125,11 +130,17 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
             }
             .Enum { variants }
         }
-        "object" => .Object { size: c.field("size")?.as_u64()?, drop: c.field("drop")?.as_str()? }
-        "inline" => .Inline { size: c.field("size")?.as_u64()? }
+        "object" => .Object { size: c.field("size")?.as_u64()?, drop: c.field("drop")?.as_str()?, threads: read_threads(c)? }
+        "inline" => .Inline { size: c.field("size")?.as_u64()?, threads: read_threads(c)? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
     TypeDef { name: read_name(c)?, kind, is_message: kind_name == "message" }
+}
+
+priv fn read_threads(c: std.json.Cursor) -> Threads fails { std.json.Bad } {
+    let send = if c.opt_field("send")? is .Some(says) { says.as_bool()? } else { false }
+    let sync = if c.opt_field("sync")? is .Some(says) { says.as_bool()? } else { false }
+    Threads { send, sync }
 }
 
 /// The name of a type, a variant or a function. They end up in the source, so text that is no name stops here.
