@@ -55,6 +55,13 @@ test "what_a_closure_is_lent_ends_with_it" {
     assert source.contains("        g(given0, given1, mut held2)\n        held2.release()\n        Reply { status: 1, word: 0 }\n")
 }
 
+test "a_closure_is_lent_the_parts_of_a_tuple" {
+    let pair = "{\"kind\": \"tuple\", \"parts\": [$TEXT, ${demo_ref("Rope", false)}, $U64]}"
+    let source = closure_source([given(pair, "")], "\"type\": $UNIT")?
+    assert source.contains("pub fn f(g: ((view str, RopeRef, u64)) -> ()) needs { Rust } {")
+    assert source.contains("= (lend_str(here, words0[0], words0[1]), ref_Rope(lend_str(here, 0, 0), words0[2]), words0[3])\n")
+}
+
 test "what_rust_gives_to_a_closure" {
     let source = closure_source([given(demo_named("Rope"), ", \"take\": \"__blood_demo__0take3\""), given(STRING, "")], "\"type\": $UNIT")?
     assert source.contains("pub fn f(g: (move Rope, move str) -> ()) needs { Rust } {")

@@ -198,8 +198,9 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
         if known.def.lifetimes > 0 { made.lends = true }
     }
     for part in lent_parts(type) {
-        let count: u64 = if part is .Ref { .. } { Crate.known(krate, lent_object(part))?.def.lifetimes + 1 } else { 1 }
-        rest.push(std.text.join([lender.clone() for _ in 0..count], ", "))
+        rest.push(if part is .Ref { .. } {
+            std.text.join([lender.clone() for _ in 0..Crate.known(krate, lent_object(part))?.def.lifetimes + 1], ", ")
+        } else { made.here.clone() })
         made.lends = true
     }
     let value = match type {
