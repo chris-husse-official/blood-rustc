@@ -1908,6 +1908,25 @@ priv fn named_ty(slot: u16) -> blood.TyTree {
     }
 }
 
+/// An `impl` can't call Rust, so a crate's type has a function where a type of Blood has an `impl`.
+test "drive render: a missing impl of a foreign type names the function of a Rust crate" {
+    let names = blood.drive_core.slot_names_of(.Some(blood.Presentation {
+        name: "app.f", docs: "", locals: [], slots: ["rx.Match"], type_params: [],
+    }))
+    for (name, call) in [
+        ("std.Eq", "`a.eq(b)`"), ("std.Ord", "`a.cmp(b)`"), ("std.Hash", "`a.hash()`"), ("std.Show", "`a.to_string()`"),
+    ] {
+        let foreign = diag_hint(unwritten_trait_diag(name, named_ty(0), .Foreign), names)
+        assert foreign.contains("local `struct`") && foreign.contains("a type of a Rust crate has the function $call")
+        assert !diag_hint(unwritten_trait_diag(name, named_ty(0), .LocalType), names).contains("Rust")
+    }
+    assert !diag_hint(unwritten_trait_diag("std.Json", named_ty(0), .Foreign), names).contains("Rust")
+    let order = blood.Diag { code: .InvalidOperator, site: .Whole, args: [.Ty(named_ty(0))] }
+    assert diag_hint(order, names).contains("`std.Ord`") && diag_hint(order, names).contains("`a.cmp(b)`")
+    let bool_ty = blood.TyTree { types: blood.Types { nodes: [.Bool] }, root: blood.Ordinal.of(0) }
+    assert diag_hint(blood.Diag { args: [.Ty(bool_ty)], ..order }, names) == ""
+}
+
 test "drive render: a missing impl names a trait that the body never writes" {
     let names = blood.drive_core.slot_names_of(.Some(blood.Presentation {
         name: "app.f", docs: "", locals: [], slots: ["app.Point"], type_params: [],
