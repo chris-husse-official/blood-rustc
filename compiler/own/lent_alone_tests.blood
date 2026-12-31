@@ -22,6 +22,16 @@ pub service Mem {
 pub fn through(mut t: Tree) -> [u8] from { t } needs { Mem } { Mem.lend(mut t) }
 pub fn use8(s: [u8]) -> u64 { let _ = s; 1 }
 pub fn asks(t: Tree) -> u64 needs { Mem } { Mem.peek(t) }
+pub struct Rows { pub xs: [Tree], pub n: u64 }
+/// `Discard`, so a plain type parameter can be one, and it looks at trees.
+pub fn first(xs: [Tree]) -> u64 needs { Mem } { Mem.peek(xs[0]) }
+pub fn in_slice(mut xs: [Tree]) -> [u8] from { xs } needs { Mem } { Mem.lend(mut xs[0]) }
+pub fn in_moved(move xs: [Tree]) -> [u8] from { xs } needs { Mem } { Mem.lend(mut xs[0]) }
+pub fn in_rows(mut r: Rows) -> [u8] from { r } needs { Mem } { Mem.lend(mut r.xs[0]) }
+pub fn in_moved_rows(move r: Rows) -> [u8] from { r } needs { Mem } { Mem.lend(mut r.xs[0]) }
+pub fn in_fields(mut xs: [Field]) -> [u8] from { xs } needs { Mem } { Mem.lend(mut xs[0].tree) }
+pub fn in_pair(mut p: ([Tree], u64)) -> [u8] from { p } needs { Mem } { Mem.lend(mut p.0[0]) }
+pub fn in_option(mut o: std.Option<[Tree]>) -> [u8] from { o } needs { Mem } { if o is std.Option.Some { value } { Mem.lend(mut value[0]) } else { "".bytes() } }
 """
 
 /// The verdict on `body`, which has the tree `t` and the shared object `s`.
@@ -54,4 +64,78 @@ test "what_a_mut_linear_argument_lends_is_alone" {
         let said = alone_verdict(body)?
         std.r#test.assert_msg(said == "accepted", "$body: $said")
     }
+}
+
+/// The verdict on the function `f` in `src`, which stands beside `ALONE`.
+priv fn alone_fn(src: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    compile_probe_closed("${STRICT_STD}${P0_STD}namespace p\n${ALONE}$src", "f")?.verdict
+}
+
+/// Holds if each of `all`, after `before`, gets the verdict `want`.
+priv fn alone_fns(before: str, all: [str], want: str) needs { std.r#test.Asserts } fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    let other = ""
+    for src in all {
+        let said = try { alone_fn("$before$src")? } catch {
+            blood.Rejected { diags } => {
+                let words = ""
+                for a in diags[0].args { if a is .Word { text } { words.push(" $text") } }
+                "rejected: ${blood.code_name(diags[0].code)}$words"
+            }
+            _ => ?
+        }
+        if said != want { other.push("\n$src: $said") }
+    }
+    std.r#test.assert_msg(other == "", "not $want:$other")
+}
+
+test "what_a_mut_handle_to_linear_values_lends_is_alone" {
+    alone_fns("", [
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let v = in_slice(mut xs); let n = first(xs); n + use8(v) }",
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let v = in_slice(mut xs); let n = Mem.peek(xs[0]); n + use8(v) }",
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let ys = xs; let v = in_slice(mut xs); let n = first(ys); n + use8(v) }",
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let v = in_moved(xs); let n = first(xs); n + use8(v) }",
+        "pub fn f(mut r: Rows) -> u64 needs { Mem } { let v = in_rows(mut r); let n = first(r.xs); n + use8(v) }",
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let r = Rows { xs, n: 1 }; let v = in_rows(mut r); let n = first(xs); n + use8(v) }",
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let v = in_moved_rows(Rows { xs, n: 1 }); let n = first(xs); n + use8(v) }",
+        "pub fn f(mut xs: [Field]) -> u64 needs { Mem } { let v = in_fields(mut xs); let n = Mem.peek(xs[0].tree); n + use8(v) }",
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let p = (xs, 1u64); let v = in_pair(mut p); let n = first(xs); n + use8(v) }",
+        // Through a closure that the caller gives, which may use any service.
+        "pub fn f(mut xs: [Tree], g: |mut [Tree]| -> [u8]) -> u64 needs { Mem } { let v = g(mut xs); let n = first(xs); n + use8(v) }",
+        "pub fn f(mut r: Rows, g: |mut Rows| -> [u8], h: |Rows| -> u64) -> u64 { let v = g(mut r); let n = h(r); n + use8(v) }",
+    ], "live_view")?
+    alone_fns("", [
+        "pub fn f(mut xs: [Tree]) -> u64 needs { Mem } { let v = in_slice(mut xs); let n = use8(v); n + first(xs) }",
+        "pub fn f(mut r: Rows, mut s: Rows) -> u64 needs { Mem } { let v = in_rows(mut r); let n = first(s.xs); n + use8(v) }",
+        // Nothing of another language is behind plain values.
+        "pub fn cut(mut xs: [Plain]) -> [Plain] from { xs } { xs[1..] }\npub fn f(mut xs: [Plain]) -> u64 { let v = cut(mut xs); let n = xs[0].n; n + v[0].n }",
+    ], "accepted")?
+}
+
+/// A linear value can stand for `T: ?Discard`. For a plain `T` it can't, but a slice or a struct that looks at linear
+/// values can: a function that may use such a value lends alone, too.
+test "what_a_type_parameter_lends_is_alone_if_it_may_be_an_object" {
+    alone_fns("", [
+        "pub fn f<T: ?Discard>(mut t: T, g: |mut T| -> [u8], h: |T| -> u64) -> u64 { let v = g(mut t); let n = h(t); n + use8(v) }",
+        "pub fn part<T: ?Discard>(mut xs: [T]) -> view T from { xs } { xs[0] }\npub fn seen<T: ?Discard>(xs: [T]) -> u64 { 1 }\npub fn both<T: ?Discard>(x: T, n: u64) -> u64 { n }\npub fn f<T: ?Discard>(mut xs: [T]) -> u64 { let v = part(mut xs); let n = seen(xs); both(v, n) }",
+        "pub fn f<T>(mut t: T, g: |mut T| -> [u8], h: |T| -> u64) -> u64 { let v = g(mut t); let n = h(t); n + use8(v) }",
+        "pub fn f<T>(mut xs: [T], g: |mut [T]| -> [u8], h: |[T]| -> u64) -> u64 { let v = g(mut xs); let n = h(xs); n + use8(v) }",
+        "pub fn with<T>(mut t: T, g: |mut T| -> [u8]) -> [u8] from { t, g } { g(mut t) }\npub fn f<T>(mut t: T, g: |mut T| -> [u8], h: |T| -> u64) -> u64 { let v = with(mut t, g); let n = h(t); n + use8(v) }",
+        "pub trait Lends { fn part(mut t: Self) -> [u8] from { t } }\npub trait Seen { fn seen(t: Self) -> u64 }\npub fn f<T: Lends + Seen>(mut t: T) -> u64 { let v = Lends.part(mut t); let n = Seen.seen(t); n + use8(v) }",
+        "pub trait Lends { fn part(mut t: Self) -> [u8] from { t } }\npub trait Seen { fn seen(t: Self) -> u64 }\npub fn with<T: Lends>(mut t: T) -> [u8] from { t } { Lends.part(mut t) }\npub fn f<T: Lends + Seen>(mut t: T) -> u64 { let v = with(mut t); let n = Seen.seen(t); n + use8(v) }",
+    ], "live_view")?
+    let pool = """
+pub struct Pool<T> { pub one: T, pub hits: u64 }
+pub fn at<T>(mut p: Pool<T>) -> view T from { p } { p.hits += 1; p.one }
+pub fn count<T>(p: Pool<T>) -> u64 { p.hits }
+pub fn both<T>(x: view T, n: u64) -> u64 { n }
+pub trait Order { fn before(a: Self, b: Self) -> bool }
+pub fn least<T: Order>(mut p: Pool<T>) -> view T from { p } { p.hits += 1; p.one }
+"""
+    alone_fns(pool, [
+        "pub fn f<T>(mut p: Pool<T>) -> u64 { let v = at(mut p); both(v, count(p)) }",
+        "pub fn f<T: std.Copy>(mut p: Pool<T>) -> u64 { let v = at(mut p); both(v, p.hits) }",
+        "pub fn f<T: Order>(mut p: Pool<T>) -> bool { let v = at(mut p); Order.before(v, p.one) }",
+        "pub fn f<T: Order>(mut p: Pool<T>) -> bool { let v = least(mut p); Order.before(v, p.one) }",
+        "pub fn f(mut p: Pool<u64>) -> u64 { let v = at(mut p); both(v, count(p)) }",
+    ], "accepted")?
 }

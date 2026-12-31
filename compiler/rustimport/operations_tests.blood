@@ -105,7 +105,7 @@ test "what Rust lends can start an operation" {
         "\n@repr(C)\npriv struct Lender { priv words: [u64; 1] }\n"
         "pub fn RopeRef.start_fetch(this: RopeRef, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
         "pub fn RopeMut.start_fetch(this: RopeMut, other: std.Option<view Rope>) -> StartedRopeFetch needs { Rust } {\n"
-        "Rust.op0start_Rope__fetch(lend_RopeRaw(this, this.slot[0], 1), other_given, other_cell)\n"
+        "Rust.op0start_Rope__fetch(lend_RopeRaw(this, this.slot[0], 12), other_given, other_cell)\n"
     ] { std.r#test.assert_msg(r.source.contains(part), "no `$part` in\n${r.source}") }
     let clash = "{\"name\": \"Lender\", \"kind\": \"inline\", \"size\": 8}"
     assert render(demo_operations("$OPAQUE, $clash", fetch))?.source.contains("    priv lender_0: [Lender_]\n")

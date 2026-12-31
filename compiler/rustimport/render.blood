@@ -26,8 +26,8 @@
 /// - What Rust lends through a `&mut` has nobody else beside it while it lives, not even a reader: Rust counts on
 ///   that, and a `&self` method can free what such a borrow points to. Blood's checker keeps to it for every
 ///   `linear` argument that is passed as `mut`, so nothing is said about it here.
-/// - What Rust lends of an object `T` is a `TRef`: the storage as a slice that `rust_lend` made, and lenders like
-///   those above, with the one of the `&` first. It has the `&self` methods of `T`; other functions take either
+/// - What Rust lends of an object `T` is a `TRef`: its bytes as a slice that `rust_lend` made, wherever they are, and
+///   lenders like those above, with the one of the `&` first. It has the `&self` methods of `T`; other functions take either
 ///   through a sealed trait, `AnyT`. Nothing drops it, moves out of it or gets it as `mut`.
 /// - What Rust lends as `&mut` is a `TMut`, with all methods of `T`. It is `linear`: `release` ends the borrow. A
 ///   `&mut self` method gets `mut` of the slot with the address, by a wrapper of its own, so the checker sees the
@@ -450,7 +450,7 @@ priv fn any_name(name: str) -> str { "Any$name" }
 /// The names that the source takes for an object that Rust lends: types, and functions that make them.
 priv fn lent_names(known: Known) -> Vec<str> {
     let name = known.def.name
-    let names = [any_name(name), "lend_${known.raw}"]
+    let names = [any_name(name), "bytes_${known.raw}", "lend_${known.raw}"]
     if known.is_lent { names.push(ref_name(name)); names.push("ref_$name") }
     if known.is_lent_mut { names.push(mut_name(name)); names.push("mut_$name") }
     names
@@ -513,6 +513,22 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
     }
 }
 
+/// Whether Rust lends such objects. A `&` of one crosses as bytes then: see [[shared_type]].
+priv fn is_ever_lent(known: Known) -> bool { known.is_lent || known.is_lent_mut }
+
+/// What a wrapper takes for a `&T`. An object that Rust has made may be anywhere, a `T` of 12 bytes in a `Vec` for
+/// example, and the storage claims an address for words. Bytes claim nothing. A `T` without any gets an address that
+/// Blood makes up, which is as good as any to Rust.
+priv fn shared_type(known: Known) -> str { if is_ever_lent(known) { "[u8]" } else { "[${known.raw}]" } }
+
+/// The same of the object that Blood owns in `cell`.
+priv fn shared_cell(known: Known, cell: str) -> str { if is_ever_lent(known) { "bytes_${known.raw}($cell.view_of())" } else { "$cell.view_of()" } }
+
+/// The same of the object that a `TMut` called `name` stands for.
+priv fn shared_slot(known: Known, name: str) -> str { "lend_${known.raw}($name, $name.slot[0], ${object_size(known)})" }
+
+priv fn object_size(known: Known) -> u64 { if known.def.kind is .Object { size, .. } { size } else { 0 } }
+
 /// What an object has in common with what Rust lends of one.
 priv fn put_any(known: Known, mut source: str) {
     let (name, raw, any) = (blood.print.escape_ident(known.def.name), known.raw.clone(), any_name(known.def.name))
@@ -521,14 +537,17 @@ priv fn put_any(known: Known, mut source: str) {
 /// A `$name`, or one that Rust lends.
 @sealed
 pub trait $any {
-    fn shared(x: Self) -> [$raw] from { x }
+    fn shared(x: Self) -> [u8] from { x }
 }
 impl $any for $name {
-    fn shared(x: Self) -> [$raw] { x.cell.view_of() }
+    fn shared(x: Self) -> [u8] { bytes_$raw(x.cell.view_of()) }
 }
 
-/// The storage of the object at `address`, which `owner` keeps where it is.
-priv fn lend_$raw<O: ?std.Discard>(owner: O, address: u64, length: u64) -> [$raw] from { owner } = @intrinsic("rust_lend")
+/// The bytes of an object in storage of Blood's own.
+priv fn bytes_$raw(cell: [$raw]) -> [u8] from { cell } { cell[0].bytes }
+
+/// The bytes of the object at `address`, which `owner` keeps where it is.
+priv fn lend_$raw<O: ?std.Discard>(owner: O, address: u64, length: u64) -> [u8] from { owner } = @intrinsic("rust_lend")
 
 """)
 }
@@ -552,14 +571,14 @@ priv fn put_ref(krate: Crate, known: Known, mut source: str) {
 /// A `${krate.name}::${known.def.name}` that stays in Rust, as a `&` of it.
 @derive(std.Copy)
 pub struct $borrowed {
-    priv cell: [$raw]
+    priv cell: [u8]
 $pin${lender_declarations(known.def.lifetimes + 1)}}
 impl $any for $borrowed {
-    fn shared(x: Self) -> [$raw] { x.cell }
+    fn shared(x: Self) -> [u8] { x.cell }
 }
 
 priv fn ref_${known.def.name}($params, address: u64) -> $borrowed {
-    $borrowed { cell: lend_$raw(lender_0, address, 1)$pinned, $fields }
+    $borrowed { cell: lend_$raw(lender_0, address, ${object_size(known)})$pinned, $fields }
 }
 
 """)
@@ -582,7 +601,7 @@ pub ${linear}struct $borrowed {
     priv pin: ${pin_type(known)}
 ${lender_declarations(known.def.lifetimes + 1)}}
 impl $any for $borrowed {
-    fn shared(x: Self) -> [$raw] { lend_$raw(x, x.slot[0], 1) }
+    fn shared(x: Self) -> [u8] { ${shared_slot(known, "x")} }
 }
 
 /// Lets go of the object.
@@ -596,9 +615,11 @@ priv fn mut_${known.def.name}($params, address: u64) -> $borrowed {
 """)
 }
 
-/// Words, so that Rust finds the alignment it needs. A value of size 0 needs an address as well.
+/// Words, or bytes as aligned as words, so that Rust finds the alignment it needs. A value of size 0 needs an address
+/// as well.
 priv fn put_storage(krate: Crate, known: Known, size: u64, attrs: str, mut source: str) {
-    source.push("\n/// Storage for a `${krate.name}::${known.def.name}`. Its padding is undefined.\n$attrs\npriv struct ${known.raw} { priv words: [u64; ${storage_words(size)}] }\n")
+    let (align, field) = if is_ever_lent(known) { ("@align(8) ", "bytes: [u8; ${8 * storage_words(size)}]") } else { ("", "words: [u64; ${storage_words(size)}]") }
+    source.push("\n/// Storage for a `${krate.name}::${known.def.name}`. Its padding is undefined.\n$align$attrs\npriv struct ${known.raw} { priv $field }\n")
 }
 
 priv fn storage_words(size: u64) -> u64 { std.num.max(1, size / 8 + (if size % 8 == 0 { 0 } else { 1 })) }
@@ -1375,13 +1396,13 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                 .Object { .. } if shared is .Mut => {
                     let borrowed = blood.print.escape_ident(mut_name(of))
                     call.params.push(if mutable { "mut $name: $borrowed" } else { "$name: $borrowed" })
-                    call.declared.push(if mutable { "@ptr mut a$i: [u64]" } else { "@ptr a$i: [${known.raw}]" })
-                    call.passed.push(if mutable { "mut $name.slot" } else { "lend_${known.raw}($name, $name.slot[0], 1)" })
+                    call.declared.push(if mutable { "@ptr mut a$i: [u64]" } else { "@ptr a$i: ${shared_type(known)}" })
+                    call.passed.push(if mutable { "mut $name.slot" } else { shared_slot(known, name) })
                     for n in 0..known.def.lifetimes { call.passed_on.push((Source { param: i, lifetime: .Some(n) }, "$name.lender_${n + 1}")) }
                 }
                 .Object { .. } if shared is .Ref && !mutable => {
                     call.params.push("$name: ${result_text(p.type)}")
-                    call.declared.push("@ptr a$i: [${known.raw}]")
+                    call.declared.push("@ptr a$i: ${shared_type(known)}")
                     call.passed.push("$name.cell")
                     call.passed_on.push((Source { param: i, lifetime: .None }, "$name.lender_0"))
                     for n in 0..known.def.lifetimes { call.passed_on.push((Source { param: i, lifetime: .Some(n) }, "$name.lender_${n + 1}")) }
@@ -1390,14 +1411,14 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                     let (any, own) = (any_name(of), fresh(mut call.names, "T$i"))
                     call.generics.push("$own: $any + ?std.Discard")
                     call.params.push("$name: $own")
-                    call.declared.push("@ptr a$i: [${known.raw}]")
+                    call.declared.push("@ptr a$i: ${shared_type(known)}")
                     call.passed.push("$any.shared($name)")
                 }
                 .Object { .. } => {
                     let mode = if mutable { "mut " } else { "" }
                     call.params.push("$mode$name: $type")
-                    call.declared.push("@ptr ${mode}a$i: [${known.raw}]")
-                    call.passed.push(if mutable { "mut $name.cell.view_of_mut()" } else { "$name.cell.view_of()" })
+                    call.declared.push(if mutable { "@ptr mut a$i: [${known.raw}]" } else { "@ptr a$i: ${shared_type(known)}" })
+                    call.passed.push(if mutable { "mut $name.cell.view_of_mut()" } else { shared_cell(known, "$name.cell") })
                 }
                 .Inline { .. } => call.add_inline(known, name, i, mutable)
                 .Struct { .. } | .Enum { .. } => {
@@ -1496,8 +1517,8 @@ fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u
             if !(known.def.kind is .Object { .. }) { fail LeftOut { why: "takes `${p.name}`, a borrow of a copy inside an `Option`" } }
             let cell = fresh(mut call.names, "${short}_cell")
             call.params.push("$name: std.Option<view ${type_text(some)}>")
-            call.before.push("let $cell: [${known.raw}] = if $name is .Some(some) { some.cell.view_of() } else { [] }")
-            call.declared.push("@ptr a$i: [${known.raw}]")
+            call.before.push("let $cell: ${shared_type(known)} = if $name is .Some(some) { ${shared_cell(known, "some.cell")} } else { [] }")
+            call.declared.push("@ptr a$i: ${shared_type(known)}")
             call.passed.push(cell.clone())
             if !lends { return }
             call.add_lender(krate, name, "some.cell.view_of()", Source { param: i, lifetime: .None })

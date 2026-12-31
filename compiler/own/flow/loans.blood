@@ -204,7 +204,7 @@ priv fn flow_seed_source(
             let verbatim = source is .Held && flow_verbatim_move_intrinsic(op_row)
             if !(transfer is .MoveWhole) && !verbatim {
                 flow_seed_moved(
-                    ctx, mut memo, mut loans, mut type_borrow_checked, op, args[input.to_u64()],
+                    ctx, mut memo, mut loans, mut type_borrow_checked, op, args, args[input.to_u64()],
                     formal, kind, targets, target_steps, seed,
                 )
             }
@@ -234,19 +234,12 @@ priv fn flow_seed_source(
                 let li = blood.Ordinal.index(lid)
                 if is_slot { loans.metas[li].slot_addr = true }
                 loans.metas[li].seed = seed
-                if binder == .Mut && source is .Storage && flow_lends_alone(ctx.d, arg_ty) { loans.metas[li].alone = true }
+                if binder == .Mut && source is .Storage && flow_lends_alone(ctx, mut memo, op, args, arg_ty) { loans.metas[li].alone = true }
                 return is_slot
             }
         }
     }
     false
-}
-/// Whether what a call lends out of a `mut` argument of type `ty` keeps the argument from being read, too. It does
-/// for a linear value: that may be an object of another language, where a borrow made through `&mut` promises to be
-/// the only one, and where a call that only reads can free what is behind it. A type parameter may be such a type.
-priv fn flow_lends_alone(d: BodyDomains, ty: blood.TyId) -> bool {
-    let ti = blood.Ordinal.index(ty)
-    ti < d.type_own.len() && (d.type_own[ti].linear || d.type_own[ti].has_param)
 }
 /// Whether `op` is an intrinsic that moves or copies its `move` operand verbatim without
 /// borrowing from behind any handle it holds (so `flow_seed_moved` does not mint a child loan
@@ -265,7 +258,7 @@ priv fn flow_verbatim_move_intrinsic(op: blood.cfg.Op) -> bool {
 /// Escape seeds keep `kind` unclamped so `flow_escape_source` matches `want_kind`.
 priv fn flow_seed_moved(
     ctx: FlowLoanCtx, mut memo: TypeMemo, mut loans: LoanTable,
-    mut type_borrow_checked: Vec<bool>, op: blood.cfg.OpId, arg: blood.cfg.Arg,
+    mut type_borrow_checked: Vec<bool>, op: blood.cfg.OpId, args: [blood.cfg.Arg], arg: blood.cfg.Arg,
     steps: Vec<blood.PathStep>, kind: blood.LoanKind, targets: Vec<blood.TyId>,
     target_steps: Vec<blood.PathStep>, seed: SeedOrigin,
 ) {
@@ -286,6 +279,7 @@ priv fn flow_seed_moved(
     let loan = flow_mint(mut loans, .None, [path], lent, op, .BeforeOp { op }, src, .Result)
     let li = blood.Ordinal.index(loan)
     loans.metas[li].handed_out = true
+    if flow_lends_alone(ctx, mut memo, op, args, src_ty) { loans.metas[li].alone = true }
     loans.has_handed_out = true
     if seed is .Escape { loans.metas[li].seed = .Escape }
 }
