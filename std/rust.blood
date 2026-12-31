@@ -1,6 +1,6 @@
 /// What the source of a Rust library, as the compiler renders it, needs to take over the buffers that Rust gives
-/// away, and to give Rust storage to fill. No other code can name this namespace: the functions believe what the
-/// library says about an address, and what [[slot]] returns is undefined until Rust has written it.
+/// away, to give Rust storage to fill, and to wait in Rust. No other code can name this namespace: the functions
+/// believe what the library says about an address, and what [[slot]] returns is undefined until Rust has written it.
 namespace std.rust
 
 priv fn from_parts<T>(data: u64, len: u64, cap: u64) -> buf<T> = @intrinsic("rt_buf_from_parts")
@@ -37,3 +37,12 @@ pub fn slot<T>() -> std.Box<T> {
     let word = BoxWord { address: std.rt.box_alloc_cell(0, std.mem.size_of<T>(), std.mem.align_of<T>(), 0) }
     std.rt.cell_load_at<std.Box<T>>(word_address(mut word))
 }
+
+/// The thread starts to wait in Rust: until [[wait_ends]], another one runs the pool's tasks in its place. Next to
+/// nothing if no pool runs.
+@inline
+pub fn wait_begins() -> std.rt.BlockToken { std.rt.enter_blocking(.Syscall) }
+
+/// The thread goes on, as one of the pool again.
+@inline
+pub fn wait_ends(token: std.rt.BlockToken) { std.rt.exit_blocking(token) }

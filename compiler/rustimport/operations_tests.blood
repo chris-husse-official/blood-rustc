@@ -1,0 +1,89 @@
+/// `async` functions: how Blood waits for one, and what it may do with one that it started.
+namespace blood.rustimport
+
+/// `f`, which is `async`, and can be started unless `lent` is `null`.
+priv fn demo_async(f: str, type: str, lent: str) -> str {
+    let named = f[f.find("__blood_demo__") ?? 0..]
+    let rest = named["__blood_demo__".len()..named.find("\"") ?? named.len()]
+    let start = if lent == "null" { "null" } else { "{\"type\": \"$type\", \"symbol\": \"__blood_demo__0start_$rest\", \"wait\": \"__blood_demo__0wait_$rest\", \"lent\": $lent}" }
+    "${f[..f.len() - 1]}, \"async\": {\"start\": $start}}"
+}
+
+priv fn demo_operations(types: str, functions: str) -> str {
+    let view = demo_view(types, functions)
+    "${view[..view.len() - 1]}, \"operations\": {\"wait_for\": \"__blood_demo__0wait_for\", \"cancel\": \"__blood_demo__0cancel\"}}"
+}
+
+/// A method that fetches a text, given a text and another object that it goes on to use.
+priv fn fetching(lent: str) -> str {
+    let params = std.text.join([
+        demo_param("self", demo_ref("Rope", false))
+        demo_param("path", TEXT)
+        demo_param("other", demo_ref("Rope", false))
+    ], ", ")
+    demo_async(demo_fn("Rope", "fetch", params, "\"result\": $STRING, \"error\": ${demo_named("Fault")}, \"borrows\": null"), "StartedRopeFetch", lent)
+}
+
+test "a call that waits gives its place in the pool away" {
+    let nap = demo_async(demo_fn("", "nap", demo_param("token", U64), demo_returns(U64)), "", "null")
+    let source = render(demo_view("", "$nap, ${demo_fn("", "direct", "", demo_returns(U64))}"))?.source
+    assert source.contains("""
+pub fn nap(token: u64) -> u64 needs { Rust } {
+    let token_ = std.rust.wait_begins()
+    let reply = Rust.nap(token)
+    std.rust.wait_ends(token_)
+    assert reply.status == 0
+
+""")
+    assert source.contains("pub fn direct() -> u64 needs { Rust } {\n    let reply = Rust.direct()\n")
+    assert !source.contains("linear struct") && !source.contains("wait_for")
+}
+
+test "an operation holds the objects that it was started with" {
+    let source = render(demo_operations("$OPAQUE, $MESSAGE", fetching("[0, 2]")))?.source
+    for part in [
+        "\npub linear struct StartedRopeFetch {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv lender0: view Rope\n    priv lender2: view Rope\n}\n"
+        "\npub fn Rope.start_fetch(this: Rope, path: str, other: Rope) -> StartedRopeFetch from { this, other } needs { Rust } {\n"
+        "    StartedRopeFetch { operation: reply.word, pin: std.Unshared {}, lender0: this, lender2: other }\n}\n"
+        "\npub fn StartedRopeFetch.wait(move this: StartedRopeFetch) -> str needs { Rust } fails { Fault } {\n    let StartedRopeFetch { operation: operation, pin: _, lender0: _, lender2: _ } = move this\n"
+        "    let reply = Rust.op0wait_Rope__fetch(mut out, operation)\n"
+        "\npub fn StartedRopeFetch.is_finished(this: StartedRopeFetch) -> bool needs { Rust } {\n"
+        "\npub fn StartedRopeFetch.wait_timeout(this: StartedRopeFetch, timeout: std.time.Duration) -> bool needs { Rust } {\n"
+        "\npub fn StartedRopeFetch.cancel(move this: StartedRopeFetch) needs { Rust } {\n"
+        "    priv fn op0start_Rope__fetch(@ptr a0: [RopeRaw], @ptr a1: [u8], a1_len: u64, @ptr a2: [RopeRaw]) -> Reply = \"__blood_demo__0start_Rope__fetch\"\n"
+        "    priv fn op0wait_for(operation: u64, nanoseconds: u64) -> Reply = \"__blood_demo__0wait_for\"\n"
+        "    priv fn op0cancel(operation: u64) -> Reply = \"__blood_demo__0cancel\"\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+test "an operation without objects holds nothing" {
+    let nap = demo_async(demo_fn("", "nap", demo_param("this", U64), demo_returns(UNIT)), "StartedNap", "[]")
+    let source = render(demo_operations("", nap))?.source
+    assert source.contains("pub linear struct StartedNap {\n    priv operation: u64\n    priv pin: std.Unshared\n}\n")
+    assert source.contains("pub fn start_nap(this: u64) -> StartedNap needs { Rust } {\n")
+    assert source.contains("pub fn StartedNap.wait(move this: StartedNap) needs { Rust } {\n")
+}
+
+test "a view that doesn't fit is refused" {
+    let fetch = fetching("[0, 2]")
+    let types = "$OPAQUE, $MESSAGE"
+    for (view, why) in [
+        (demo_view(types, fetch), "it has no `operations`")
+        (demo_operations(types, fetching("[1]")), "`Rope::fetch` lends a parameter that is no `&T`")
+        (demo_operations(types, fetching("[3]")), "`Rope::fetch` lends a parameter it does not have")
+        (demo_operations(types, fetch.replace("StartedRopeFetch", "Rope")), "two types are called `Rope`")
+        (demo_operations(types, fetch.replace("StartedRopeFetch", "a b")), "`a b` is not a Rust name")
+        (demo_operations(types, fetch.replace("0wait_Rope", "0start_Rope")), "")
+    ] {
+        let said = refusal(view)
+        std.r#test.assert_msg(said.starts_with("bad view: ") && said.contains(why), "`$why`: $said")
+    }
+}
+
+test "what Blood cannot name is neither called nor started" {
+    let nap = demo_async(demo_fn("", "copy", "", demo_returns(UNIT)), "StartedCopy", "[]")
+    let taken = demo_async(demo_fn("", "nap", "", demo_returns(UNIT)), "StartedNap", "[]")
+    let rendered = render(demo_operations(OPAQUE.replace("Cut", "start_nap"), "$nap, $taken"))?
+    assert why_skipped(rendered, "start_nap") == "has the name of an exposed type"
+    assert rendered.source.contains("pub fn nap() needs { Rust } {\n")
+}

@@ -19,6 +19,7 @@
 ///   can (`@intrinsic("rust_lend")`, which no other source may name) and tied to the argument it was borrowed
 ///   from. The checker then refuses to release, move or change that argument while the view lives. Rust promises
 ///   that a text is UTF-8, so nothing looks at the bytes, and an empty one gets an address that Blood can use.
+/// - An `async` function that was started goes on after the call: see [[put_operation]].
 /// - Status 2, a panic in Rust, always traps, and nothing is read from its result.
 /// - The wrappers are `priv`: no other code can call one with storage of its own making.
 ///
@@ -58,6 +59,7 @@ priv struct Crate {
     priv text_bytes: str
     /// The struct that every wrapper returns.
     priv reply: str
+    priv operations: Option<Operations>
     /// The functions that lend from Rust, and the Blood type of what each lends.
     priv lends: Vec<LendName>
 }
@@ -101,12 +103,19 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
             LeftOut { why } => skipped.push(Skipped { item: rust_name(f), why })
             _ => ?
         }
+        if f.start is .Some(start) {
+            try { put_operation(krate, f, start, mut source, mut ops)? } catch {
+                LeftOut { why } => skipped.push(Skipped { item: rust_name(starting(f)), why })
+                _ => ?
+            }
+        }
     }
     if takes_text { source.push(text_bytes_source(krate.text_bytes)) }
     for l in krate.lends { if lent.contains(l.type) { source.push(lend_source(l)) } }
     if !ops.is_empty() {
         source.push(reply_source(krate.reply))
         source.push("\n/// The library. Rust's panics trap. Any thread may call it; its types say what may be passed there.\npub shareable extern service $SERVICE {\n")
+        if view.functions.any({ f => f.start is .Some(_) }) && krate.operations is .Some(o) { put_operation_ops(krate, o, mut ops)? }
         for op in ops { source.push("    $op\n") }
         source.push("}\n")
     }
@@ -152,6 +161,11 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         index.insert(t.clone(), i)
         heads.insert(t.clone())
     }
+    for f in view.functions {
+        let .Some(start) = f.start else { continue }
+        if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
+        heads.insert(start.type.clone())
+    }
     // A generated name also keeps clear of the free functions.
     let taken = heads.clone()
     for f in view.functions { if f.owner is .None { taken.insert(f.name.clone()) } }
@@ -188,7 +202,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         heads.insert(own.clone())
         lends.push(LendName { type: text, name: own })
     }
-    Crate { name, types, index, heads, text_bytes, reply, lends }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), lends }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -676,7 +690,9 @@ priv fn symbol_rest(krate: str, symbol: str) -> str {
 
 /// The wrapper's name in the service: its symbol without what all symbols of the crate start with.
 priv fn op_name(krate: Crate, symbol: str) -> str fails { RustImportFault } {
-    let op = symbol_rest(krate.name, symbol)
+    let rest = symbol_rest(krate.name, symbol)
+    // Of the functions that Rust's crate doesn't have itself.
+    let op = if rest.starts_with("0") { "op$rest" } else { rest }
     if !blood.codec.nominal_ident_ok(op) { fail bad_view("the symbol `$symbol` is not one of `${krate.name}`") }
     op
 }
@@ -698,12 +714,45 @@ priv struct Call {
     priv passes_on: Option<u64>
 }
 
+pub fn Call.new(krate: Crate) -> Call {
+    Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passes_on: .None }
+}
+
 priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     need_function_name(krate, f)?
-    let op = op_name(krate, f.symbol)?
-    let call = Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passes_on: .None }
+    let call = Call.new(krate)
     // Rust's names go first: the other names in the body make way for them.
     call.name_params(f)
+    let given = call.add_result(krate, f)?
+    for i in 0..f.params.len() { call.add_param(krate, f.params[i], i)? }
+    source.push("\n/// `${krate.name}::${rust_name(f)}`\npub fn ${function_path(f)}(${std.text.join(call.params, ", ")})${given.returns} needs { $SERVICE }${given.fails_with} {\n")
+    call.put_body(krate, f, given, f.symbol, mut source, mut ops)?
+}
+
+priv fn function_path(f: Function) -> str {
+    match f.owner {
+        .Some(owner) => blood.print.escape_path("$owner.${f.name}")
+        .None => blood.print.escape_ident(f.name)
+    }
+}
+
+/// What a call gives, and what its body calls the places for it.
+priv struct Given {
+    /// The words of the result or the error, whichever has more.
+    priv words: u64
+    priv out: str
+    priv reply: str
+    priv opaque: bool
+    /// The value that is no words, or the owner of what the result borrows: see [[decoded]].
+    priv rest: str
+    priv failure: Option<Known>
+    /// The parts of the signature.
+    priv returns: str
+    priv fails_with: str
+}
+
+/// Makes room for the result and passes it to the wrapper. The parameters of `f` have their names already.
+pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails { RustImportFault, LeftOut } {
     let out = fresh(mut call.names, "out")
     let reply = fresh(mut call.names, "reply")
     let slot = fresh(mut call.names, "slot")
@@ -742,26 +791,42 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
         rest = lender.value.clone()
         from = " from { ${lender.param} }"
     }
-    for i in 0..f.params.len() { call.add_param(krate, f.params[i], i)? }
-
-    let name = match f.owner {
-        .Some(owner) => blood.print.escape_path("$owner.${f.name}")
-        .None => blood.print.escape_ident(f.name)
-    }
     let returns = if f.result is .Unit { "" } else { " -> ${result_text(f.result)}$from" }
     let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
-    source.push("\n/// `${krate.name}::${rust_name(f)}`\npub fn $name(${std.text.join(call.params, ", ")})$returns needs { $SERVICE }$fails_with {\n")
+    Given { words, out, reply, opaque: result is .Some(_), rest, failure, returns, fails_with }
+}
+
+/// The body that calls the wrapper `symbol`, which gives what `f` does, and the wrapper itself.
+pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, symbol: str, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
+    let op = op_name(krate, symbol)?
     for line in call.before { source.push("    $line\n") }
-    source.push("    let $reply = ${blood.print.escape_path("$SERVICE.$op")}(${std.text.join(call.passed, ", ")})\n")
-    source.push(if failure is .Some(_) { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
+    let (reply, out) = (given.reply.clone(), given.out.clone())
+    put_waiting_call(op, call.passed, reply, f.is_async, mut call.names, mut source)
+    source.push(if given.failure is .Some(_) { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
     // Neither `()` nor an object alone has words to look at.
-    let is_read = words > 0 || failure is .Some(_) || (result is .None && !(f.result is .Unit))
-    if words > 1 { source.push("    $out[0] = $reply.word\n") }
+    let is_read = given.words > 0 || given.failure is .Some(_) || (!given.opaque && !(f.result is .Unit))
+    if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
-    if failure is .Some(e) { source.push("    if $reply.status == 1 { fail ${e.decode}($out, 0) }\n") }
-    if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, rest)?}\n") }
+    if given.failure is .Some(e) { source.push("    if $reply.status == 1 { fail ${e.decode}($out, 0) }\n") }
+    if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, given.rest)?}\n") }
     source.push("}\n")
-    ops.push("priv fn ${blood.print.escape_ident(op)}(${std.text.join(call.declared, ", ")}) -> ${krate.reply} = \"${f.symbol}\"")
+    ops.push(wrapper_op(krate, op, call.declared, symbol))
+}
+
+/// Calls the wrapper `op`. If it waits, another thread runs Blood's other tasks meanwhile.
+priv fn put_waiting_call(op: str, passed: Vec<str>, reply: str, waits: bool, mut names: Set<str>, mut source: str) {
+    let line = "    let $reply = ${blood.print.escape_path("$SERVICE.$op")}(${std.text.join(passed, ", ")})\n"
+    if !waits {
+        source.push(line)
+        return
+    }
+    let token = fresh(mut names, "token")
+    // Rust ends a panic before it returns, so nothing gets past the last line.
+    source.push("    let $token = std.rust.wait_begins()\n$line    std.rust.wait_ends($token)\n")
+}
+
+priv fn wrapper_op(krate: Crate, op: str, declared: Vec<str>, symbol: str) -> str {
+    "priv fn ${blood.print.escape_ident(op)}(${std.text.join(declared, ", ")}) -> ${krate.reply} = \"$symbol\""
 }
 
 /// Whether the function can keep its name.
@@ -871,7 +936,7 @@ priv fn need_lending_param(krate: Crate, f: Function, called: Vec<str>) -> Lende
 }
 
 /// Names the parameters as in Rust, unless Blood can't. `self` is `this`, which makes way for the others.
-fn Call.name_params(mut call: Call, f: Function) {
+pub fn Call.name_params(mut call: Call, f: Function) {
     let rest: Vec<str> = []
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
     let first: u64 = if has_self { 1 } else { 0 }
@@ -886,7 +951,7 @@ fn Call.name_params(mut call: Call, f: Function) {
 }
 
 /// Adds the `i`-th parameter to the function and to the call.
-fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustImportFault, LeftOut } {
+pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustImportFault, LeftOut } {
     let name = call.called[i].clone()
     let type = type_text(p.type)
     match p.type {

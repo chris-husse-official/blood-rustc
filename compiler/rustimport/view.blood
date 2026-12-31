@@ -13,7 +13,12 @@ priv struct View {
     priv r#crate: str
     priv types: Vec<TypeDef>
     priv functions: Vec<Function>
+    /// The wrappers for every operation that Blood has started. Only there if a function can be started.
+    priv operations: Option<Operations>
 }
+
+/// The symbols of the wrappers that wait for an operation for some time, and that end it.
+priv struct Operations { priv wait_for: str, priv cancel: str }
 
 priv struct TypeDef {
     priv name: str
@@ -72,6 +77,19 @@ priv struct Function {
     priv error: Option<TypeUse>
     /// The parameter the result borrows from.
     priv borrows: Option<u64>
+    /// Whether it returns a future in Rust. Its wrapper waits until that is done.
+    priv is_async: bool
+    priv start: Option<Start>
+}
+
+/// The other way to call an `async` function: `symbol` starts it, `wait` waits for what it gives.
+priv struct Start {
+    /// The type of the operation.
+    priv type: str
+    priv symbol: str
+    priv wait: str
+    /// The parameters the operation goes on to use. Of all others it has copies.
+    priv lent: Vec<u64>
 }
 
 priv fn read_view(text: str) -> View fails { RustImportFault } {
@@ -102,7 +120,11 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
     let functions: Vec<Function> = []
     let list = view.field("functions")?
     while list.next_elem()? is .Some(f) { functions.push(read_function(f)?) }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions }
+    let operations: Option<Operations> = match view.opt_field("operations")? {
+        .Some(o) => .Some(Operations { wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()? })
+        .None => .None
+    }
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, operations }
     check_symbols(view)?
     view
 }
@@ -110,6 +132,8 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
 priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
+    for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
+    if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
         if seen.contains(symbol) { fail bad_view("two functions have the symbol `$symbol`") }
@@ -227,6 +251,11 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         .Some(e) => .Some(read_type_use(e)?)
         .None => .None
     }
+    let called = c.opt_field("async")?
+    let start: Option<Start> = match called {
+        .Some(a) => match a.opt_field("start")? { .Some(s) => .Some(read_start(s)?), .None => .None }
+        .None => .None
+    }
     Function {
         owner: c.opt_str("owner")?,
         name: read_name(c)?,
@@ -234,6 +263,17 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         params: read_params(c.field("params")?)?,
         result: read_type_use(c.field("result")?)?,
         error,
-        borrows: c.opt_u64("borrows")?
+        borrows: c.opt_u64("borrows")?,
+        is_async: called is .Some(_),
+        start
     }
+}
+
+priv fn read_start(c: std.json.Cursor) -> Start fails { RustImportFault, std.json.Bad } {
+    let type = c.field("type")?.as_str()?
+    if !is_rust_name(type) { fail bad_view("`$type` is not a Rust name") }
+    let lent: Vec<u64> = []
+    let list = c.field("lent")?
+    while list.next_elem()? is .Some(i) { lent.push(i.as_u64()?) }
+    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent }
 }
