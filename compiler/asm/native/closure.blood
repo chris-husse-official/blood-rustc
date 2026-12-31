@@ -94,8 +94,8 @@ priv fn native_capture(m: BirModule, mut memo: AbiMemo, p: BirParam, pa: ParamAb
         _ => (8, 8, true)
     }
 }
-fn NativeFrame.environment(mut h: NativeFrame, m: BirModule, mut memo: AbiMemo, f: BirFunction, code: u32, dst: u32, caps: Vec<BirCallArg>, packet: bool) fails { NativeGap } {
-    if h.env.contains(dst) { fail NativeGap.Call(.StackClosureExtent) }
+fn NativeFrame.environment(mut h: NativeFrame, m: BirModule, mut memo: AbiMemo, f: BirFunction, code: u32, key: u32, caps: Vec<BirCallArg>, packet: bool) fails { NativeGap } {
+    if h.env.contains(key) { fail NativeGap.Call(.StackClosureExtent) }
     let row = fn_row(memo.functions, code) ?? fail NativeGap.Call(.StackClosureCode)
     let callee = m.functions[row].function
     if callee.params.len() < caps.len() { fail NativeGap.Call(.StackClosureCaptureCount) }
@@ -134,7 +134,7 @@ fn NativeFrame.environment(mut h: NativeFrame, m: BirModule, mut memo: AbiMemo, 
     let at = base.to_i64() + prefix_i.to_i64()
     if at > 0x7fff_ffffi64 { fail NativeGap.Call(.StackClosureExtent) }
     env.at = at.to_i32()
-    h.env.insert(dst, env)
+    h.env.insert(key, env)
 }
 
 /// Adds `delta` to the thread-local heap counter whose address getter is `blood_dev_$name_address`.
@@ -232,6 +232,11 @@ fn NativeCode.stack_fn(mut c: NativeCode, b: NativeBody, dst: u32, code: u32, ca
         c.st(.Acc, -8, .Tmp)
         c.zero(.Acc, 0, env.size)
     }
+    c.fill_env(b, env, caps)?
+}
+
+/// Stores each capture's cell address (or, in a task packet, its value) into the frame's `env`.
+fn NativeCode.fill_env(mut c: NativeCode, b: NativeBody, env: NativeEnv, caps: Vec<BirCallArg>) fails { NativeGap } {
     for i in 0..caps.len() {
         let field = env.fields[i]
         let ty = native_arg_cell_ty(b.m, b.f, caps[i])
@@ -244,7 +249,7 @@ fn NativeCode.stack_fn(mut c: NativeCode, b: NativeBody, dst: u32, code: u32, ca
             } else { c.st(.Fp, field.convert, .Ptr) }
             c.addr(.Ptr, .Fp, field.convert)
         } else { let _ = c.peel(b.m, ty, thin_depth(b.m, field.ty))? }
-        c.ld(.A0, .Fp, b.reg(dst) + 8)
+        c.home(.A0, .Fp, env.at, env.align)
         if field.ptr { c.st(.A0, field.off, .Ptr) }
         else { let size = c.size(b, field.ty)?; c.copy_bytes(.A0, field.off, .Ptr, 0, size) }
     }

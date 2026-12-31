@@ -373,6 +373,14 @@ priv fn lea_sym(mut a: X64Asm, dst: Reg64, move symbol: str) {
     put_sym32(mut a, move symbol, RelocKind.Pc32, 0 - 4)
 }
 
+/// `lea dst, [rip + label]`: the address of code in this image.
+priv fn lea_label(mut a: X64Asm, dst: Reg64, l: Label) {
+    put_rex(mut a, true, dst.code(), 0)
+    a.bytes.push(0x8D)
+    a.bytes.push(((dst.code() & 7) << 3) | 5)
+    put_rel32(mut a, l)
+}
+
 /// `movzx dst, src8`.
 priv fn movzx8(mut a: X64Asm, dst: Reg64, src: Reg64) {
     begin_rr(mut a, Pfx.None, true, true, 0xB6, dst.code(), src.code())

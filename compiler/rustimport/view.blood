@@ -13,6 +13,8 @@ priv struct View {
     priv r#crate: str
     priv types: Vec<TypeDef>
     priv functions: Vec<Function>
+    /// What moves values between Rust and closures: see [[add_closure]].
+    priv helpers: Vec<Function>
     priv streams: Option<Streams>
     /// The wrappers for every operation that Blood has started. Only there if a function can be started.
     priv operations: Option<Operations>
@@ -108,6 +110,8 @@ priv enum TypeUse {
     Array { of: Box<TypeUse>, len: u64 }
     Map { key: Box<TypeUse>, value: Box<TypeUse>, sorted: bool }
     Set { of: Box<TypeUse>, sorted: bool }
+    /// Only as a parameter.
+    Closure { of: Box<Closure> }
     /// A value of the type that the caller gives for the function's type parameter `of`. `name` is what the source calls
     /// that, once [[named_types]] has chosen it. With `list` it is a list of them.
     Value { of: u64, name: str, list: bool }
@@ -175,6 +179,11 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
     let functions: Vec<Function> = []
     let list = view.field("functions")?
     while list.next_elem()? is .Some(f) { functions.push(read_function(f)?) }
+    let helpers: Vec<Function> = []
+    if view.opt_field("helpers")? is .Some(all) {
+        let list = all
+        while list.next_elem()? is .Some(f) { helpers.push(read_function(f)?) }
+    }
     let operations: Option<Operations> = match view.opt_field("operations")? {
         .Some(o) => .Some(Operations { wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()? })
         .None => .None
@@ -193,7 +202,7 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
         .Some(v) => .Some(Values { shape: v.field("shape")?.as_str()?, describe: v.field("describe")?.as_str()? })
         .None => .None
     }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, streams, operations, values }
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, helpers, streams, operations, values }
     check_symbols(view)?
     view
 }
@@ -202,6 +211,7 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
     for f in view.functions { if f.lent_symbol is .Some(lent) { symbols.push(lent.clone()) } }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
+    for f in view.helpers { symbols.push(f.symbol.clone()) }
     if view.streams is .Some(s) {
         symbols.push(s.release.clone())
         if s.stack is .Some(stack) { symbols.push(stack.symbol.clone()) }
@@ -337,6 +347,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "slice" => .Slice { mutable: c.field("mut")?.as_bool()?, element: Box.new(read_type_use(c.field("of")?)?) }
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
+        "closure" => .Closure { of: Box.new(read_closure(c)?) }
         "named" => .Named { name: c.field("name")?.as_str()?, of: read_names(c)? }
         "element" => .Element { name: read_name(c)? }
         "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
