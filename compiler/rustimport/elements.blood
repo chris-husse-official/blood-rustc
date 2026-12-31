@@ -18,7 +18,10 @@
 namespace blood.rustimport
 
 /// A type parameter, and what its values have to have: `clone`, `copy`, `eq`, `ord`, `hash`, `show` or `default`, and `write` or `read` for `serde`.
-priv struct Element { priv name: str, priv needs: Vec<str> }
+///
+/// `is_exact` says that Rust has the exact types of the view as themselves there. It is the same for all types and functions
+/// that a value can go through.
+priv struct Element { priv name: str, priv needs: Vec<str>, priv is_exact: bool }
 
 /// The bounds that all type parameters have.
 priv const BOUNDS: str = "std.Portable + std.Shareable + std.Storable"
@@ -44,7 +47,7 @@ priv fn read_elements(c: std.json.Cursor) -> Vec<Element> fails { RustImportFaul
             if blood_trait(need) == "" { fail bad_view("the type parameter `$name` needs `$need`, which this Blood does not know") }
             needs.push(need)
         }
-        elements.push(Element { name, needs })
+        elements.push(Element { name, needs, is_exact: read_mark(e, "exact")? })
     }
     elements
 }
@@ -101,7 +104,7 @@ priv fn element_parameter(e: Element, others: str) -> str {
 priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std.text.join(list, ", ")}>" } }
 
 /// How many words Rust keeps a `T` in, or which type of its own it has for that. A function can have values of several
-/// containers, so this only depends on `T`.
+/// containers, so this only depends on `T`, and the driver says for which parameters Rust has such types.
 priv fn size_source(krate: Crate, exact: Vec<Exact>) -> str {
     let source = "\n@inline\npriv fn ${krate.size_of}<T: ?std.Discard>() -> u64 {\n"
     for e in exact { source.push("    if std.mem.same_type<T, ${e.type}>() { return ${e.size} }\n") }
@@ -114,7 +117,8 @@ priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
     let parts: Vec<str> = []
     for i in 0..elements.len() {
         let type = blood.print.escape_ident(elements[i].name)
-        let size = if elements[i].has("copy") { "std.rust.size_in_place<$type>(${krate.size_of}<$type>())" } else { "${krate.size_of}<$type>()" }
+        let size = "${if elements[i].is_exact { krate.size_of } else { "std.rust.size_of" }}<$type>()"
+        if elements[i].has("copy") { size = "std.rust.size_in_place<$type>($size)" }
         parts.push(if i == 0 { size } else { "$size << ${8 * i}" })
     }
     std.text.join(parts, " | ")
@@ -189,7 +193,7 @@ priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue>
 /// The numbers are those in the driver's `erased.rs`. Each has the copy, because a value takes its glue along when it goes
 /// into a container, and what copies the container comes later: that asks for `Clone`, so no other value gets there.
 priv fn glue_source(g: Glue) -> str {
-    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone() }, TAKEN)}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
+    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone(), is_exact: false }, TAKEN)}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
     for need in g.needs {
         source.push(match need {
             "clone" | "copy" => ""

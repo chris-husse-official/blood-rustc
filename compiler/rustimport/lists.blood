@@ -50,6 +50,8 @@ priv fn values_source(krate: Crate) -> str {
 pub struct $VALUES<T: $HELD> {
     priv address: u64
     priv count: u64
+    /// How many bytes one is after the other.
+    priv step: u64
     priv lender_0: view str
 }
 
@@ -64,7 +66,7 @@ pub fn $VALUES.is_empty<T: $TAKEN>(this: $VALUES<T>) -> bool { this.count == 0 }
 /// The value number `at`, which has to be there.
 @inline
 pub fn $VALUES.get<T: $TAKEN>(this: $VALUES<T>, at: u64) -> view T from { this } {
-    std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, ${krate.size_of}<T>())
+    std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, this.step)
 }
 
 /// The first value, which is none of the others from then on.
@@ -72,9 +74,9 @@ pub fn $VALUES.get<T: $TAKEN>(this: $VALUES<T>, at: u64) -> view T from { this }
 pub fn $VALUES.next<T: $TAKEN>(mut this: $VALUES<T>) -> std.Option<view T> from { this } {
     if this.count == 0 { return .None }
     let address = this.address
-    this.address += std.rust.step_of_size<T>(${krate.size_of}<T>())
+    this.address += this.step
     this.count -= 1
-    .Some(std.rust.lent_of<T, str>($lender(this, 0, 0), address, 1, 0, ${krate.size_of}<T>()))
+    .Some(std.rust.lent_of<T, str>($lender(this, 0, 0), address, 1, 0, this.step))
 }
 
 /// Copies of all.

@@ -128,16 +128,12 @@ pub fn end_list<T: ?Discard>(from: u64) -> u64 {
     0
 }
 
-/// How far the values are apart that a library keeps in `size`: a number that it has as itself has no glue.
+/// The value number `i` of `count` that Rust keeps `step` bytes apart from `address` on, for as long as `owner` stays as it
+/// is.
 @inline
-pub fn step_of_size<T: ?Discard>(size: u64) -> u64 { if size > MOST_WORDS { std.mem.size_of<T>() } else { step_of<T>() } }
-
-/// The value number `i` of `count` that Rust keeps one behind the other from `address` on, for as long as `owner` stays as
-/// it is. `size` is what the library calls the size of a `T`: see [[step_of_size]].
-@inline
-pub fn lent_of<T: ?Discard, O: ?Discard>(owner: O, address: u64, count: u64, i: u64, size: u64) -> view T from { owner } {
+pub fn lent_of<T: ?Discard, O: ?Discard>(owner: O, address: u64, count: u64, i: u64, step: u64) -> view T from { owner } {
     assert i < count
-    lent<T, O>(owner, address + i * step_of_size<T>(size) + if size > MOST_WORDS { 0 } else { 8 })
+    lent<T, O>(owner, address + i * step)
 }
 
 /// A copy of a value that Rust lends.

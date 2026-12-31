@@ -1,5 +1,5 @@
 {
-"schema_version": 6,
+"schema_version": 7,
 "crate": "geom",
 "rustc": "rustc 1.95.0-nightly (f60a0f1bc 2026-02-02)",
 "target": "x86_64-unknown-linux-gnu",

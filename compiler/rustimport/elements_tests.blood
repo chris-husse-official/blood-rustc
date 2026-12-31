@@ -56,9 +56,11 @@ priv fn demo_exact(view: str, type: str) -> str { "${view[..view.len() - 1]}, \"
 /// Rust keeps an `u64` as itself, for which a number stands that no size can be.
 test "a_type_that_rust_has_too" {
     let view = demo_view(TABLE, demo_elements(BOTH, demo_fn("Table", "new", "", demo_returns("{\"kind\": \"named\", \"name\": \"Table\", \"of\": [\"K\", \"V\"]}"))))
+    // The driver says where: values of `V` go through nothing that asks for it.
+    let view = view.replace("\"name\": \"K\", \"needs\"", "\"name\": \"K\", \"exact\": true, \"needs\"")
     let source = render(demo_exact(view, "u64"))?.source
     assert source.contains("priv fn size_of<T: ?std.Discard>() -> u64 {\n    if std.mem.same_type<T, u64>() { return 19 }\n    std.rust.size_of<T>()\n}")
-    assert source.contains("Table__drop(size_of<K>() | size_of<V>() << 8, ") && source.contains("Table__new(size_of<K>() | size_of<V>() << 8, ")
+    assert source.contains("Table__drop(size_of<K>() | std.rust.size_of<V>() << 8, ") && source.contains("Table__new(size_of<K>() | std.rust.size_of<V>() << 8, ")
     assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, _ => "another fault" } == "the exact type `str` of size 19"
 }
 

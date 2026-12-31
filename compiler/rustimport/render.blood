@@ -708,6 +708,7 @@ priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: V
 priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     match type {
         .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
+        .Slice { .. } if is_value_slice(type) => 3
         .Text | .Slice { .. } => 2
         .OwnedText | .OwnedList { .. } | .ElementList(_) => 3
         .Element(_) => ELEMENT_WORDS
@@ -761,7 +762,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
             _ => rest[0].clone()
         }
-        .Slice { .. } if is_value_slice(type) => "$VALUES { address: $word, count: $words[${word_at(base, offset + 1)}], lender_0: ${rest[0]} }"
+        .Slice { .. } if is_value_slice(type) => "$VALUES { address: $word, count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], lender_0: ${rest[0]} }"
         .Text | .Slice { .. } => {
             let text = result_text(type)
             let lend = for l in krate.lends { if l.type == text { break l.name.clone() } } else { "" }
