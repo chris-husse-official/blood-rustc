@@ -110,6 +110,8 @@ struct NativeCode {
     origin: Option<u32> = .None
     priv site_idx: u32 = 0
     cold: Vec<NativeCold> = []
+    /// C entries the body handed out, emitted after it by [[NativeCode.callback_entries]].
+    callbacks: Vec<NativeCallback> = []
     /// Lazily built first-match index (`def -> row`) over `NativeBody.syms`, scoped to one
     /// `native_image` call so repeated symbol lookups stay O(1) without cloning every symbol name.
     sym_index: Option<Map<u32, u64>> = .None

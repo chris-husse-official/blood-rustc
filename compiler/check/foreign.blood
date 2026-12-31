@@ -77,7 +77,7 @@ pub enum ForeignRet { C { ret: compiler.CRet }, Record }
 pub struct ForeignCallback { params: Vec<ForeignParam>, ret: ForeignRet, ctx_param: Option<u8>, forwards_fails: bool }
 pub struct ForeignSig {
     symbol: str, kind: compiler.FfiKind, params: Vec<ForeignParam>, ret: ForeignRet,
-    errno: bool, variadic_from: Option<u8>, callbacks: Vec<ForeignCallback> = [], ctx_param: Option<u8> = .None,
+    errno: bool, variadic_from: Option<u8>, callbacks: Vec<ForeignCallback> = [], ctx_params: Vec<u8> = [],
     target_mask: u8 = 255,
 }
 
@@ -114,7 +114,7 @@ pub fn foreign_signature(env: blood.Sigs, row: u32, op: blood.SigOp) -> ForeignS
     if foreign_ptr_params_overflow(op) { fail whole }
     let params: Vec<ForeignParam> = Vec.with_capacity(op.params.len())
     let callbacks: Vec<ForeignCallback> = []
-    let ctx_param: Option<u8> = .None
+    let ctx_params: Vec<u8> = []
     let cb_forwards: bool = false
     let seen = foreign_walk()
     for p in op.params {
@@ -124,8 +124,8 @@ pub fn foreign_signature(env: blood.Sigs, row: u32, op: blood.SigOp) -> ForeignS
             params.push(c_abi_slice_ptr(env, row, sig.types, p, idx, mut seen)?)
         } else if foreign_ty_is_ctx(env, row, sig.types, p.ty) {
             if !(p.binder is blood.Binder.View) { fail ForeignRefused { at, need: ForeignNeed.Lent } }
-            if ctx_param is Option.Some || idx > 255 { fail ForeignRefused { at, need: ForeignNeed.Callback } }
-            ctx_param = Option.Some(idx.to_u8())
+            if idx > 255 { fail ForeignRefused { at, need: ForeignNeed.Callback } }
+            ctx_params.push(idx.to_u8())
             params.push(ForeignParam.C { param: compiler.CParam.Handle { nullable: false } })
         } else if foreign_cb_node(sig.types, p.ty) is .Some(cb_idx) {
             if !(p.binder is blood.Binder.View) { fail ForeignRefused { at, need: ForeignNeed.Lent } }
@@ -141,13 +141,14 @@ pub fn foreign_signature(env: blood.Sigs, row: u32, op: blood.SigOp) -> ForeignS
             params.push(ForeignParam.C { param: compiler.CParam.Callback { index: ci } })
         } else { params.push(c_abi_param_seen(env, row, sig.types, p, idx, CrossingDir.Extern, 0, mut seen)?) }
     }
-    if ctx_param is .Some(ci) && callbacks.len() == 0 {
-        fail ForeignRefused { at: ForeignAt.Param { index: ci.to_u32() }, need: ForeignNeed.Callback }
+    // More contexts than callbacks to take them would leave one that means nothing.
+    if ctx_params.len() > callbacks.len() {
+        fail ForeignRefused { at: ForeignAt.Param { index: ctx_params[callbacks.len()].to_u32() }, need: ForeignNeed.Callback }
     }
     if op.variadic_from is .Some(value) {
         let from = value.to_u64()
         if from == 0 || from >= params.len() { fail ForeignRefused { at: ForeignAt.Op, need: ForeignNeed.Variadic } }
-        if ctx_param is .Some(ci) && ci.to_u64() >= from { fail ForeignRefused { at: ForeignAt.Param { index: ci.to_u32() }, need: ForeignNeed.Variadic } }
+        for ci in ctx_params { if ci.to_u64() >= from { fail ForeignRefused { at: ForeignAt.Param { index: ci.to_u32() }, need: ForeignNeed.Variadic } } }
         for i in from..params.len() {
             if !foreign_promoted(params[i]) { fail ForeignRefused { at: ForeignAt.Param { index: i.to_u32() }, need: ForeignNeed.Variadic } }
         }
@@ -189,7 +190,7 @@ pub fn foreign_signature(env: blood.Sigs, row: u32, op: blood.SigOp) -> ForeignS
     if kind is compiler.FfiKind.RuntimeArg && !foreign_runtime_arg(params, ret, errno, op.variadic_from) { fail ForeignRefused { at: ForeignAt.Op, need: ForeignNeed.RuntimeArg } }
     // Match `blood.prove.c_shapes` and `c_plan_cb_ctx`: each non-block callback taking
     // `std.ffi.Ctx` consumes one outer `std.ffi.Ctx` (excess outer `Ctx` lowers to `null`).
-    let ctx_count: u64 = if ctx_param is .Some { 1u64 } else { 0u64 }
+    let ctx_count: u64 = ctx_params.len()
     let ctx_takers: u64 = 0u64
     for i in 0..params.len() {
         if params[i] is .C { param: .Callback { index } }
@@ -202,7 +203,7 @@ pub fn foreign_signature(env: blood.Sigs, row: u32, op: blood.SigOp) -> ForeignS
         }
     }
     let bare: str = blood.ffi_csig_symbol(symbol)
-    ForeignSig { symbol: bare, kind, params, ret, errno, variadic_from: op.variadic_from, callbacks, ctx_param, target_mask: op.target_mask }
+    ForeignSig { symbol: bare, kind, params, ret, errno, variadic_from: op.variadic_from, callbacks, ctx_params, target_mask: op.target_mask }
 }
 
 /// `@c_symbol("name")` is C symbol `name`'s address, which only a typed C pointer holds: a

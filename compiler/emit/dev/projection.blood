@@ -115,13 +115,16 @@ priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosu
     }
     let m = linked.wire.module
     if linked.frames.len() != units.len() || m.functions.len() != units.len() { fail EmitFault.BodyGap { item: "dev", reason: "incomplete function frames" } }
+    // LLVM writes the C entry of a callback the direct backend leaves to it, and its body with it.
+    let direct = compiler.target_from_triple(prog.target) is .Some(.X86_64Linux)
     let targets = Set.new<u32>()
     for row in m.functions {
         for block in row.function.blocks {
             for inst in block.insts {
                 match inst.op {
-                    .CCall { sig, .. } => for callback in sig.callbacks {
-                        if callback.target is .Some(code) { targets.insert(code); () }
+                    .CCall { sig, .. } => for ci in 0..sig.callbacks.len() {
+                        if direct && compiler.native_callback_gap(m, sig, ci) is .None { continue }
+                        if sig.callbacks[ci].target is .Some(code) { targets.insert(code); () }
                     }
                     _ => ()
                 }

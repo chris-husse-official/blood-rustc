@@ -649,9 +649,9 @@ fn NativeCode.build_frame_with_callee(mut c: NativeCode, m: BirModule, f: BirFun
                     let h = frame.homes.cells[r]
                     if h.extent() > stage { stage = h.extent() }
                 }
-                if inst.op is .MakeStackFn { dst, code, captures } && captures.len() > 0 {
-                    let packet = sites is .Some(p) && p.packets.contains(dst)
-                    frame.environment(m, mut c.memo, f, code, dst, captures, packet)?
+                for made in native_made_envs(f, inst.op) {
+                    let packet = sites is .Some(p) && p.packets.contains(made.key)
+                    frame.environment(m, mut c.memo, f, made.code, made.key, made.captures, packet)?
                 }
             }
         }
