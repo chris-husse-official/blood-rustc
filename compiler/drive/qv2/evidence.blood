@@ -58,7 +58,7 @@ priv fn qv2_refusal(
     errors: blood.diag.ErrorLimit = blood.diag.ErrorLimit.Default,
     cascade: ParseCascade = .Complete,
 ) -> blood.diag.Rendered {
-    let fault = name_not_imported(found.clone(), capture.not_imported)
+    let fault = name_not_imported(found.clone(), capture.rust.not_imported)
     match fault {
         .Query(qf) => return qv2_host_refused(HostRefusal { text: "import: ${qv2_query_fault_text(qf)}" }, fmt, 2u8)
         .Malformed(msg) => return qv2_host_refused(HostRefusal { text: "import: $msg" }, fmt, 2u8)

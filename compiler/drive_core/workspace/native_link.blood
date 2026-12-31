@@ -301,7 +301,7 @@ priv fn pkg_link_validate_spec(mut disk: Disk, from: LinkSpec, root: str, dir: s
     for p in from.c_sources { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for p in from.include_dirs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
     for p in from.lib_dirs { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
-    for p in from.lib_files { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, p)? }
+    for lib in from.lib_files { pkg_link_nested_path(mut disk, dir, phys_root, phys_dir, lib.path)? }
     for x in from.c_flags { pkg_link_nested_flag(mut disk, dir, phys_root, phys_dir, x)? }
     for x in from.ld_flags {
         pkg_link_nested_flag(mut disk, dir, phys_root, phys_dir, x)?
@@ -349,8 +349,8 @@ priv fn pkg_link_add(mut disk: Disk, mut into: LinkSpec, from: LinkSpec, root: s
     for p in from.lib_dirs {
         into.lib_dirs.push(pkg_link_path(phys_root, phys_dir, p))
     }
-    for p in from.lib_files {
-        into.lib_files.push(pkg_link_path(phys_root, phys_dir, p))
+    for lib in from.lib_files {
+        into.lib_files.push(LinkLibFile { path: pkg_link_path(phys_root, phys_dir, lib.path), digest: lib.digest.clone() })
     }
     for x in from.c_flags {
         let f = pkg_flag_at(phys_root, phys_dir, x)
@@ -796,11 +796,13 @@ pub struct PkgNativeResolver {
     priv fetch: NativeArchiveFetch = .OnDemand
     priv gated: Map<u64, LoadPurpose> = Map.new<u64, LoadPurpose>()
     priv pkg_exports: Map<u64, (Vec<str>, Option<Vec<str>>)> = Map.new<u64, (Vec<str>, Option<Vec<str>>)>()
+    priv rust_pins: Vec<RustPin> = []
     priv by_home: Map<(u64, str, NativeResolveScope), LinkSpec> = Map.new<(u64, str, NativeResolveScope), LinkSpec>()
 }
 
-pub fn PkgNativeResolver.new(root: str, cache: Option<(str, blood.Hash)>, fetch: NativeArchiveFetch = .OnDemand) -> PkgNativeResolver {
-    PkgNativeResolver { root: root.clone(), cache: cache.clone(), fetch }
+/// `rust_pins` are the views the program was compiled from. A Rust library without one is refused.
+pub fn PkgNativeResolver.new(root: str, cache: Option<(str, blood.Hash)>, fetch: NativeArchiveFetch = .OnDemand, rust_pins: Vec<RustPin> = []) -> PkgNativeResolver {
+    PkgNativeResolver { root: root.clone(), cache: cache.clone(), fetch, rust_pins: rust_pins.clone() }
 }
 
 /// Resolve and memoize the merged native `LinkSpec` for the package holding `entry_path` on
@@ -869,7 +871,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         for k in pkg_ffi_reachable_order(r.found, [home], r.grants, takes_tests, r.lock) {
             let f = r.found[k]
             if f.manifest.ffi is .Some(ffi) {
-                pkg_rust_library(mut disk, r.clean, f, parsed_target)?
+                let _ = pkg_rust_library(mut disk, r.clean, f, parsed_target, r.rust_pins)?
                 let _ = pkg_link_validate_spec(mut disk, ffi.common, r.clean, f.dir, r.package_cache)?
                 if ffi.os_section(os) is .Some(section) {
                     let _ = pkg_link_validate_spec(mut disk, section, r.clean, f.dir, r.package_cache)?
@@ -890,10 +892,10 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         if k != home && f.manifest.ffi is .Some(FfiSpec { rust: .Some(_), .. }) {
             fail WorkspaceFault.Malformed {
                 path: pkg_manifest_name(f.dir),
-                at: "'${f.manifest.name}' is a dependency here, and only the package that is built may link a Rust library (Ffi.rust)",
+                at: rust_in_dependency(f.manifest.name),
             }
         }
-        pkg_rust_library(mut disk, r.clean, f, parsed_target)?
+        let rust_link = pkg_rust_library(mut disk, r.clean, f, parsed_target, r.rust_pins)?
         let is_local = !pkg_external_dir(f.dir)
         let want_purpose: LoadPurpose = if gate_tests && is_local { .Test } else { .Ordinary }
         let is_gated = match r.gated.get_cloned(k) {
@@ -920,7 +922,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
             out.ffi_packages.push(f.manifest.name.clone())
             pkg_link_add_archive(disk, mut out, ffi, parsed_target, r.clean, f.dir, f.manifest.name, mut r.package_cache, r.fetch)?
             // Before `common`: the Rust library may need what the package links itself.
-            if ffi.rust is .Some(rust) { pkg_link_add(mut disk, mut out, rust.link(parsed_target), r.clean, f.dir, f.manifest.name, r.package_cache)? }
+            if rust_link is .Some(library) { pkg_link_add(mut disk, mut out, library, r.clean, f.dir, f.manifest.name, r.package_cache)? }
             pkg_link_add(mut disk, mut out, ffi.common, r.clean, f.dir, f.manifest.name, r.package_cache)?
             if ffi.os_section(os) is .Some(section) {
                 pkg_link_add(mut disk, mut out, section, r.clean, f.dir, f.manifest.name, r.package_cache)?
@@ -1013,16 +1015,17 @@ priv fn pkg_reached_has_native_code(found: Vec<PkgFound>, reached: [u64], os: co
 /// `ffi.symbols` only when `load_purpose_takes_tests(purpose)` is `true` (for example `.Tool` on
 /// a read-only-store build); `test_deps` and test callbacks are never linked here. Test callers
 /// pass `takes_tests = true` via `pkg_native_validated` or `PkgNativeResolver.resolve`.
-pub fn pkg_native_link(mut disk: Disk, root: str, entry_path: str, target: str, purpose: LoadPurpose = .Ordinary, fetch: NativeArchiveFetch = .OnDemand) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
-    let resolver = PkgNativeResolver.new(root, .None, fetch)
+/// `rust_pins` as for [[PkgNativeResolver.new]].
+pub fn pkg_native_link(mut disk: Disk, root: str, entry_path: str, target: str, purpose: LoadPurpose = .Ordinary, fetch: NativeArchiveFetch = .OnDemand, rust_pins: Vec<RustPin> = []) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
+    let resolver = PkgNativeResolver.new(root, .None, fetch, rust_pins)
     let scope: NativeResolveScope = if load_purpose_takes_tests(purpose) { .GateTests } else { .Ordinary }
     resolver.resolve_scoped(mut disk, entry_path, target, scope)?
 }
 
 /// Validate current manifests and sources (gating local `.Test` batches only when `takes_tests` is
 /// `true`); only the caller supplies a trusted store cache.
-pub fn pkg_native_validated(mut disk: Disk, root: str, entry_path: str, target: str, cache: Option<(str, blood.Hash)>, takes_tests: bool, fetch: NativeArchiveFetch = .OnDemand) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
-    let resolver = PkgNativeResolver.new(root, cache, fetch)
+pub fn pkg_native_validated(mut disk: Disk, root: str, entry_path: str, target: str, cache: Option<(str, blood.Hash)>, takes_tests: bool, fetch: NativeArchiveFetch = .OnDemand, rust_pins: Vec<RustPin> = []) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
+    let resolver = PkgNativeResolver.new(root, cache, fetch, rust_pins)
     resolver.resolve(mut disk, entry_path, target, takes_tests)?
 }
 

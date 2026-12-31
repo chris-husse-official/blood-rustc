@@ -733,7 +733,7 @@ test "emit_native_objs promotes succeeded siblings with receipts when one C sour
 test "link_plan_args carries library files, -L, -l, -framework and a package's own ld flags in order" {
     let inputs = blood.drive_core.LinkInputs {
         native_objs: ["/objs/c1.o"]
-        lib_files: ["/rust/libr.a", "-r/libr.a"]
+        lib_files: [blood.drive_core.LinkLibFile { path: "/rust/libr.a", digest: "" }, blood.drive_core.LinkLibFile { path: "-r/libr.a", digest: "" }]
         libs: ["objc", "z"]
         lib_dirs: ["/opt/lib"]
         frameworks: ["AppKit", "Metal"]

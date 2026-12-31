@@ -735,7 +735,7 @@ test "a library named by path is proved by its content, up to the library limit"
         object.append_copy(padding)
         let mem = blood.drive_core.mem_files()
         blood.drive_core.disk_replace(mut mem, "/u/lib.a", lpt_wrap_ar_bytes(object.view_of()))?
-        let spec = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_files: ["/u/lib.a"] } }
+        let spec = NativeLinkSpec { inputs: blood.drive_core.LinkInputs { lib_files: [blood.drive_core.LinkLibFile { path: "/u/lib.a", digest: "" }] } }
         let .Some(first) = prove_native_inputs(spec, .Dev, .Executable, "", "/objs", "clang", cc, mut mem) else { assert false; return }
         // The last byte of the file counts too.
         object.push(1u8)

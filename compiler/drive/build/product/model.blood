@@ -181,6 +181,8 @@ struct BuildProduct {
     reached: Vec<str> = []
     /// The checkout directory; C inputs under it are kept by their bytes.
     root: str = ""
+    /// The Rust views the program is compiled from.
+    rust_pins: Vec<blood.drive_core.RustPin> = []
     /// One-shot, fail-closed native proof mismatch memo retained between `build_product_hit` and
     /// `build_product_second_chance` when `(recipe, dir, cwd, disk.is_system())`, preprocessor
     /// environment, and content-verified object receipts still match. Never used to accept a
@@ -501,12 +503,12 @@ fn build_native_proof_valid(memo: BuildNativeProofMemo, recipe: blood_core.Conte
 }
 
 /// The live link specification for `saved`, filtered exactly as the build filtered it.
-fn build_product_spec(mut disk: blood.drive_core.Disk, root_key: str, saved: BuildInstalled, target: str, kind: blood.drive_core.LinkKind, symbols_cache: Option<(str, blood.Hash)>) -> Option<blood.emit.NativeLinkSpec> needs { std.os.Libc } {
+fn build_product_spec(mut disk: blood.drive_core.Disk, root_key: str, saved: BuildInstalled, target: str, kind: blood.drive_core.LinkKind, symbols_cache: Option<(str, blood.Hash)>, rust_pins: Vec<blood.drive_core.RustPin> = []) -> Option<blood.emit.NativeLinkSpec> needs { std.os.Libc } {
     // Always validate manifest/FFI rules (e.g. pkg_symbols_gate) before substituting
     // the empty spec for .Dylib, matching qv2_host_roots exactly.
     let parsed_t = (try blood.drive_core.Target.parse_or_host(target)).ok() ?? return .None
     let link_target = if target == "" { blood.drive_core.host_target_triple() } else { target.clone() }
-    let l = (try blood.drive_core.pkg_native_validated(mut disk, root_key, saved.path, link_target, symbols_cache, false, .Offline)).ok() ?? return .None
+    let l = (try blood.drive_core.pkg_native_validated(mut disk, root_key, saved.path, link_target, symbols_cache, false, .Offline, rust_pins)).ok() ?? return .None
     let resolved = blood.emit.native_link_from_spec(move l)
     if kind is .Dylib { return .Some(blood.emit.NativeLinkSpec {}) }
     if !parsed_t.is_wasm() { return .Some(resolved) }

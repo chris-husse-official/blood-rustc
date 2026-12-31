@@ -28,7 +28,7 @@ pub struct LinkSpec {
     ld_flags: Vec<str> = []
     /// Static libraries linked by their exact path. Never written in a `Link` block: `Ffi.rust`
     /// names its library here.
-    lib_files: Vec<str> = []
+    lib_files: Vec<LinkLibFile> = []
     units: Vec<NativeUnitGroup> = []
     /// Packages whose FFI symbols this link checked, including those with no C sources.
     ffi_packages: Vec<str> = []

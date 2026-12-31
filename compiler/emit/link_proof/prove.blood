@@ -1213,7 +1213,7 @@ pub fn prove_native_inputs(
 
     let ist = lp_new_inspect_state(pf.windows, pf.ins.libs)
     let .Some(obj_digests) = lp_hash_object_inputs(pf, snap.jobs, mut disk, mut ist, mut m) else { return .None }
-    if !lp_hash_named_files(pf, "libfile", pf.ins.lib_files, mut disk, mut ist, mut m) { return .None }
+    if !lp_hash_named_files(pf, "libfile", [lib.path.clone() for lib in pf.ins.lib_files], mut disk, mut ist, mut m) { return .None }
     let .Some(ld) = lp_hash_ld_flags(pf, mut disk, mut ist, mut m) else { return .None }
 
     let dirs = lp_resolve_search_dirs(pf, tc.win_tc_lib_dirs, ld.user_ldirs, is_system)

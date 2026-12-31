@@ -418,8 +418,7 @@ priv struct QueryCapture {
     priv digests: Vec<blood_core.ContentDigest>
     priv omitted: Set<u64>
     priv test_paths: Set<str> = Set.new()
-    /// What the Rust crates of the program have and their imports lack.
-    priv not_imported: Vec<NotImported> = []
+    priv rust: RustImports = RustImports {}
 }
 
 /// Counter-only sub-span timers: no clock read when profiling is off, no RSS probes, and no
@@ -686,12 +685,12 @@ priv fn query_v2_capture_with_ops(mut disk: blood.drive_core.Disk, root: str, pr
     let use_dirfd = has_saved && n != 0 && disk.is_system() && (std.os.target() is .Linux | .MacOs)
     let probe = capture_dir_probe_open(root, use_dirfd)
     defer capture_dir_probe_close(move probe)
-    let not_imported: Vec<NotImported> = []
+    let rust = RustImports {}
     for path in program.unnameable { faults.push(qv2_fault_code(path, blood.Code.Syntax, "source name is not UTF-8")) }
     for f in program.files {
         if blood.drive_core.is_rust_view(f.path) {
-            let text = match capture_rust_view(mut disk, root, program, f.path) {
-                .Ok((source, lacks)) => { for item in lacks { not_imported.push(item.clone()) }; source }
+            let text = match capture_rust_view(mut disk, root, program, f.path, mut rust) {
+                .Ok(source) => source
                 .Err(fault) => { faults.push(fault); continue }
             }
             digests.push(blood.query.as_digest(blood.ingest.source_digest(text)))
@@ -721,7 +720,7 @@ priv fn query_v2_capture_with_ops(mut disk: blood.drive_core.Disk, root: str, pr
         }
     }
     let pkgs = if want_ops { program.pkgs.clone() } else { [] }
-    QueryCapture { delta: blood.ingest.IngestDelta { ops, pkgs }, faults, digests, omitted, test_paths, not_imported }
+    QueryCapture { delta: blood.ingest.IngestDelta { ops, pkgs }, faults, digests, omitted, test_paths, rust }
 }
 
 /// The code every K2 answer can depend on: the four stage closures K2's phases run (`sig`,

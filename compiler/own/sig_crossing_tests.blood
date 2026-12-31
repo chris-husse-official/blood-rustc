@@ -1575,6 +1575,27 @@ test "sg_foreign_op: a slice C reads is lent for the call, so a text may lend it
     }
 }
 
+test "sg_foreign_op: a slice C reads is not lent when C can answer with an address inside it" {
+    let hdr = "${STRICT_STD}${P0_STD}namespace p;\n@derive(Copy) @repr(transparent) struct CStrLike { priv raw: u64 }\n@derive(Copy) @repr(C) struct Words { words: [u64; 2] }\nextern service Tail {\n    fn tail(@ptr a: [u8]) -> CStrLike = \"tail\";\n    fn tail_opt(@ptr a: [u8]) -> std.Option<CStrLike> = \"tail_opt\";\n    fn tail_to(@ptr a: [u8], mut out: CStrLike) -> i32 = \"tail_to\";\n    fn words_to(@ptr a: [u8], @ptr mut out: [Words]) -> i32 = \"words_to\";\n}\n"
+    let cases = [
+        ("fn call(text: str) -> CStrLike needs { Tail } { Tail.tail(text) }\nfn ok(move text: str) -> CStrLike needs { Tail } { let own = move text\n call(own[0..1]) }", false)
+        ("fn call(text: str) -> std.Option<CStrLike> needs { Tail } { Tail.tail_opt(text) }\nfn ok(move text: str) -> std.Option<CStrLike> needs { Tail } { let own = move text\n call(own[0..1]) }", false)
+        ("fn call(text: str, mut out: CStrLike) -> i32 needs { Tail } { Tail.tail_to(text, mut out) }\nfn ok(move text: str, mut out: CStrLike) -> i32 needs { Tail } { let own = move text\n call(own[0..1], mut out) }", false)
+        ("fn call(text: str, mut out: [Words]) -> i32 needs { Tail } { Tail.words_to(text, mut out) }\nfn ok(move text: str, mut out: [Words]) -> i32 needs { Tail } { let own = move text\n call(own[0..1], mut out) }", true)
+    ]
+    for (code, lent) in cases {
+        let verdict = compile_probe_closed("$hdr$code", ".ok")?.verdict
+        std.r#test.assert_msg(if lent { verdict == "accepted" } else { verdict == "view_escapes" }, "$verdict: $code")
+    }
+}
+
+test "sg_foreign_op: a wrapper that also keeps a text does not borrow it for the call only" {
+    let calls = "fn keep(text: str, mut kept: std.Vec<str>, mut out: [u8]) -> i32 needs { Mem } { kept.push(text.clone())\n Mem.cmp(text, mut out) }\n"
+    let ok = "${calls}fn ok(move text: str, mut kept: std.Vec<str>, mut out: [u8]) -> i32 needs { Mem } { let own = move text\n keep(own[0..1], mut kept, mut out) }"
+    let verdict = sct_ptr_verdict(ok, ".ok")?
+    std.r#test.assert_msg(verdict == "view_escapes", verdict)
+}
+
 test "sg_trait_op: deterministic follows resolved host-free layer evidence and plain state" {
     let i64_ty = blood.TyNode.Int { signed: true, bits: 64 }
     let u64_ty = blood.TyNode.Int { signed: false, bits: 64 }

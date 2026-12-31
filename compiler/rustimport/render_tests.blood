@@ -36,6 +36,20 @@ priv const MESSAGE: str = "{\"name\": \"Fault\", \"kind\": \"message\"}"
 /// An owned object and a `Copy` type with private fields.
 priv const OPAQUE: str = "{\"name\": \"Rope\", \"kind\": \"object\", \"size\": 12, \"drop\": \"__blood_demo__Rope__drop\"}, {\"name\": \"Cut\", \"kind\": \"inline\", \"size\": 16}"
 
+/// A view with a text, a list and a borrow in each place that a function or a type of the crate can have one.
+priv fn full_view() -> str {
+    let slice = "{\"kind\": \"slice\", \"mut\": false, \"of\": $U64}"
+    let functions: Vec<str> = [
+        demo_fn("", "echo", demo_param("text", TEXT), demo_returns(STRING))
+        demo_fn("", "sizes", "", demo_returns(demo_vec("u32")))
+        demo_fn("", "report", "", "\"result\": ${demo_named("Report")}, \"error\": ${demo_named("Fault")}, \"borrows\": null")
+        demo_fn("", "tail", demo_param("xs", slice), "\"result\": $slice, \"error\": null, \"borrows\": 0")
+        demo_fn("Rope", "text", demo_param("self", demo_ref("Rope", false)), "\"result\": $TEXT, \"error\": null, \"borrows\": 0")
+        demo_fn("Rope", "cut", demo_param("self", demo_ref("Rope", false)), "\"result\": ${demo_named("Cut")}, \"error\": null, \"borrows\": 0")
+    ]
+    demo_lists("$REPORT, $MESSAGE, $OPAQUE", std.text.join(functions, ", "), ["u8", "u32"])
+}
+
 priv fn geom() -> Rendered needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, RustImportFault } {
     render(std.sys.Fs.read_text(FIXTURE_VIEW)?)?
 }
@@ -502,6 +516,11 @@ test "rejects_bad_schema" {
     // A plain type that holds itself has no end.
     let endless = "{\"name\": \"A\", \"kind\": \"struct\", \"fields\": [{\"name\": \"a\", \"type\": ${demo_named("A")}}]}"
     assert refusal(demo_view(endless, "")) == "bad view: the plain type `A` holds itself"
+    // One that is left out before its end is looked for is not looked into by what uses it either.
+    let left_out = endless.replace("\"fields\": [", "\"fields\": [{\"name\": \"b\", \"type\": $TEXT}, ")
+    let takes = "{\"kind\": \"option\", \"of\": ${demo_named("A")}}"
+    let r = render(demo_view(left_out, demo_fn("", "take", demo_param("a", takes), demo_returns(UNIT))))?
+    assert skipped_items(r) == "A, take" && why_skipped(r, "take") == "uses `A`, which is left out"
 }
 
 test "only_names_get_into_the_source" {
@@ -536,8 +555,11 @@ test "only_names_get_into_the_source" {
 
 test "no_unsafe_in_output" {
     provide { std.sys.SystemFs } {
-        let r = geom()?
-        assert !r.source.contains("Unsafe") && !r.source.contains("Ptr") && !r.source.contains("from_raw")
+        let full = render(full_view())?
+        assert full.skipped.is_empty() && full.source.contains("take_text") && full.source.contains("lend_str") && full.source.contains("lend_u64")
+        for source in [geom()?.source, full.source] {
+            assert !source.contains("Unsafe") && !source.contains("Ptr") && !source.contains("from_raw")
+        }
         // Nothing is made from the raw bytes, whose padding Rust leaves undefined.
         assert render(demo_view(OPAQUE, ""))?.source.contains("@repr(C) @derive(std.Copy)\npriv struct CutRaw ")
         assert render(demo_view(OPAQUE, ""))?.source.contains("@derive(std.Copy)\npub struct Cut {")
@@ -617,4 +639,5 @@ test "crate_names" {
 
 test "same_view_same_bytes" {
     provide { std.sys.SystemFs } { assert geom()?.source == geom()?.source }
+    assert render(full_view())?.source == render(full_view())?.source
 }

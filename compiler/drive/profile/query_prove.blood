@@ -440,6 +440,7 @@ priv fn profile_prove_k2(inv: CliInvocation, root: str, mut lib: QueryStd, ident
             "",
             fmt,
             takes_tests,
+            sites.rust.pins,
         ) {
             .Ok(value) => value
             .Err(error) => return error

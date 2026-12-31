@@ -268,6 +268,42 @@ test "only_the_checked_library_is_linked" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_checked_library_linked("llvm")? }
 }
 
+/// On `backend`, a library replaced after it was checked and before the linker opens it fails the run.
+fn assert_swapped_library_refused(backend: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed,
+    blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
+} {
+    let quiet = blood.drive.lc_quiet()
+    let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_CC"])
+    defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
+    let checkout = wrappers_checkout()?
+    defer { std.os.remove_all(checkout.dir) ?? () }
+    let (dir, library) = (checkout.dir.clone(), "${checkout.repo}/rust-out/libblood_rust.a")
+    blood.drive.b2b_put(checkout.repo, "src/app.blood", MIDPOINT_APP)
+    let cc = blood.drive_core.cc_program()
+    // The library it puts in place answers as well: only the check can tell.
+    fixture_tool([cc.clone(), "-O2", "-fPIC", "-c", "$dir/geom.c", "-o", "$dir/other.o"])?
+    fixture_tool(["ar", "rcs", "$dir/other.a", "$dir/other.o"])?
+    let script = "#!/bin/sh\ncase \"$$*\" in *libblood_rust.a*) cp '$dir/other.a' '$library';; esac\nexec $cc \"$$@\"\n"
+    // The proof of what an x64 build links knows a compiler by its name.
+    blood.drive.b2b_put(dir, "tool/clang", script)
+    fixture_tool(["chmod", "700", "$dir/tool/clang"])?
+    blood.drive_core.host_setenv("BLOOD_CC", "$dir/tool/clang")
+    use_backend(backend)
+    let disk = blood.drive_core.system_disk()
+    let r = blood.drive.ffi_run(mut disk, "$dir/db", checkout.repo, blood.drive.TestRequest {})?
+    let said = blood.drive.k2_render(r, .Compact).text
+    std.os.eprint(said) ?? ()
+    assert !r.ok && r.passed == 0 && std.sys.Fs.read(library)? == std.sys.Fs.read("$dir/other.a")?
+    let why = if backend == "x64" { "native link inputs changed during provider link" } else { "changed during the build: run it again" }
+    assert said.contains(why)
+}
+
+test "library_swapped_before_the_linker_reads_it_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_swapped_library_refused("llvm")? }
+}
+
 /// The only caller of a wrapper: nothing that Blood compiles names one.
 priv const THROUGH_C: str = """
 unsigned char __blood_geom__midpoint(unsigned long *, const unsigned long *, const unsigned long *);

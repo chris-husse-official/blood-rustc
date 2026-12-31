@@ -462,13 +462,13 @@ test "discovery cache: a manifest edit invalidates the evidence and moves the id
     }
 }
 
-/// The view of a Rust library is an input of its package: one that appears, changes or goes is a
-/// different tree.
 /// A view of the crate `name` with nothing in it. A checkout with one is discovered, never linked.
 priv fn dc_rust_view(name: str) -> str {
     "{\"schema_version\": 1, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
 }
 
+/// The view of a Rust library is an input of its package: one that appears, changes or goes is a
+/// different tree.
 test "discovery cache: a rust view edit invalidates the evidence and moves the identity" {
     provide { std.os.Libc } {
         let root = dc_checkout("dc-rust")?

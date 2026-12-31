@@ -196,7 +196,7 @@ priv fn qv2_b2b_entry(decls: [V2Decl], name: str) -> Result<u64, Qv2Miss> {
 /// native inputs, so it links with the empty spec its own source requires. `takes_tests` controls
 /// whether `PkgNativeResolver.resolve` includes `allow_ffi: true` local `test_deps` (derived from
 /// the loaded program's `LoadPurpose`).
-fn qv2_b2b_roots(mut disk: blood.drive_core.Disk, root: str, mut owner: blood.store_v2.Session, mut request: blood.query.QueryRequest, roots: Qv2Roots, decls: [V2Decl], injected: str, fmt: blood.diag.RenderFormat, takes_tests: bool) -> Result<Vec<V2Root>, blood.diag.Rendered> needs { std.os.Libc, std.sys.Fs } {
+fn qv2_b2b_roots(mut disk: blood.drive_core.Disk, root: str, mut owner: blood.store_v2.Session, mut request: blood.query.QueryRequest, roots: Qv2Roots, decls: [V2Decl], injected: str, fmt: blood.diag.RenderFormat, takes_tests: bool, rust_pins: Vec<blood.drive_core.RustPin> = []) -> Result<Vec<V2Root>, blood.diag.Rendered> needs { std.os.Libc, std.sys.Fs } {
     let picked: Vec<u64> = match roots {
         Qv2Roots.Defs(wanted) => {
             if wanted.len() == 0 { return Result<Vec<V2Root>, blood.diag.Rendered>.Ok([]) }
@@ -237,7 +237,7 @@ fn qv2_b2b_roots(mut disk: blood.drive_core.Disk, root: str, mut owner: blood.st
     let shared_ffi_pkgs: Vec<str> = []
     let shared_native_cbs: Vec<str> = []
     // Keep in-invocation memoization only; pass Option.None so no persistent FFI symbol cache is read.
-    let resolver = blood.drive_core.PkgNativeResolver.new(root, Option.None, .Offline)
+    let resolver = blood.drive_core.PkgNativeResolver.new(root, Option.None, .Offline, rust_pins)
     for i in picked {
         let d = decls[i]
         let full = blood.declared_join(d.name.ns, d.name.label)
@@ -282,6 +282,7 @@ priv fn qv2_b2b_cdylib_roots(
     program: blood.drive_core.PkgProgram,
     tgt: str,
     fmt: blood.diag.RenderFormat,
+    rust_pins: Vec<blood.drive_core.RustPin>,
 ) -> Result<Vec<V2Root>, blood.diag.Rendered> needs { std.os.Libc, std.sys.Fs } {
     // Under --frozen, discovery kept `.Test` batches so drift validation matches the full head;
     // exclude declarations from `.Test` batch files so test-only `@export` items never enter the
@@ -312,7 +313,7 @@ priv fn qv2_b2b_cdylib_roots(
     }
     let link = if apath == "" { blood.drive_core.LinkSpec {} } else {
         try {
-            blood.drive_core.pkg_native_link(mut disk, root, apath, triple, program.purpose, .Offline)?
+            blood.drive_core.pkg_native_link(mut disk, root, apath, triple, program.purpose, .Offline, rust_pins)?
         } catch {
             err => return Result<Vec<V2Root>, blood.diag.Rendered>.Err(qv2_host_refused(HostRefusal { text: qv2_workspace_fault_text(err) }, fmt, 1u8))
         }
@@ -610,7 +611,7 @@ priv fn qv2_b2b_prepare_with_program(
             }
         }
     }
-    sites.not_imported = std.mem.take(mut capture.not_imported)
+    sites.rust = std.mem.take(mut capture.rust)
     let _ = blood.drive_core.finish_span(mut prof, std.mem.replace(mut stage_span, .Off))
     let records = imported.len() + std_overlay_added_records(sites.library)
     // The same guard `qv2_run` keeps: a frozen read never evaluates bytes the accepted head does
@@ -658,11 +659,11 @@ priv fn qv2_b2b_prepare_with_program(
     let triple = match qv2_b2b_close_target(mut owner, sites, decls.view_of(), mut request, fmt) { .Ok(v) => v, .Err(e) => return .Err(.Fatal(e)) }
     let injected = match inject { .Some(add) => add.path.clone(), .None => "" }
     let selected = match roots {
-        Qv2Roots.Cdylib { target: tgt } => match qv2_b2b_cdylib_roots(mut disk, root, mut owner, mut request, decls, program, tgt, fmt) {
+        Qv2Roots.Cdylib { target: tgt } => match qv2_b2b_cdylib_roots(mut disk, root, mut owner, mut request, decls, program, tgt, fmt, sites.rust.pins) {
             Result.Ok(value) => value
             Result.Err(error) => return .Err(.Fatal(error))
         }
-        other => match qv2_b2b_roots(mut disk, root, mut owner, mut request, other, decls.view_of(), injected, fmt, takes_tests) {
+        other => match qv2_b2b_roots(mut disk, root, mut owner, mut request, other, decls.view_of(), injected, fmt, takes_tests, sites.rust.pins) {
             Result.Ok(value) => value
             Result.Err(error) => return .Err(.Fatal(error))
         }

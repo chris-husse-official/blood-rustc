@@ -92,6 +92,23 @@ pub fn link_is_image(kind: LinkKind) -> bool {
 /// Whether `kind` is a static archive: objects and their symbol table, never a linked image.
 pub fn link_is_archive(kind: LinkKind) -> bool { kind is LinkKind.StaticLib }
 
+/// A static library linked by its path, and the BLAKE3 of the bytes the program was compiled for, in hex.
+@derive(Eq, bind.Pack)
+pub struct LinkLibFile { pub path: str, pub digest: str }
+
+/// Why a build stops when what it links is no longer what it compiled for.
+pub const LINK_INPUT_CHANGED: str = "changed during the build: run it again"
+
+/// The first of `files` whose bytes are not the ones it names. The linker opens a path that anyone may
+/// replace, so only a check after it has read the file says what it read.
+pub fn link_changed_lib(files: Vec<LinkLibFile>, mut disk: Disk) -> Option<str> needs { std.os.Libc } {
+    for lib in files {
+        let same = try { blood.file_digest(disk_read(mut disk, lib.path)?.view_of()).hex() == lib.digest } catch { NotFound {} | IoFailed { .. } => false }
+        if !same { return .Some(lib.path.clone()) }
+    }
+    .None
+}
+
 /// Everything a package's `Link` adds to a link beyond its objects: the native C/ObjC objects
 /// `compiler/emit/native.blood` built, the static libraries it names by path, and the `-L`, `-l`,
 /// `-framework` and ld-flag inputs its manifest declares. Empty links exactly the objects `LinkPlan` names.
@@ -100,7 +117,7 @@ pub struct LinkInputs {
     native_objs: Vec<str> = []
     /// Static libraries linked by their exact path. They follow every object, which may call into
     /// them, and precede `libs`, which they may need.
-    lib_files: Vec<str> = []
+    lib_files: Vec<LinkLibFile> = []
     libs: Vec<str> = []
     lib_dirs: Vec<str> = []
     frameworks: Vec<str> = []
@@ -783,7 +800,7 @@ pub fn link_inputs_safe_for_shared_thinlto(target: Target, inputs: LinkInputs) -
     let is_coff = fmt is compiler.ObjFormat.Coff
     let lib_only = is_coff || (fmt is compiler.ObjFormat.Wasm)
     if !link_object_paths_safe_for_shared_thinlto(target, inputs.native_objs.view_of()) { return false }
-    if !link_object_paths_safe_for_shared_thinlto(target, inputs.lib_files.view_of()) { return false }
+    if !link_object_paths_safe_for_shared_thinlto(target, [lib.path.clone() for lib in inputs.lib_files]) { return false }
     if inputs.frameworks.len() > 0u64 { return false }
     for d in inputs.lib_dirs {
         if !link_thinlto_lib_dir_safe(is_coff, d) { return false }
@@ -1961,7 +1978,7 @@ pub fn link_response_file_present(path: str) -> bool needs { std.os.Libc } {
 /// package wrote them: library files, search dirs, libs, frameworks, then its own ld flags. Callers
 /// executing a linker must validate `inputs` with [[link_inputs_refused]] first.
 pub fn link_plan_args(inputs: LinkInputs) -> Vec<str> {
-    let out: Vec<str> = [safe_arg_path(p) for p in inputs.lib_files]
+    let out: Vec<str> = [safe_arg_path(lib.path) for lib in inputs.lib_files]
     for d in inputs.lib_dirs { out.push("-L${d}") }
     for l in inputs.libs {
         if link_optional_lib_name(l) is Option.None { out.push("-l${l}") }
@@ -2296,7 +2313,7 @@ pub fn link_wasm_argv(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str) ->
             }
         }
     }
-    for p in inputs.lib_files { out.push(safe_arg_path(p)) }
+    for lib in inputs.lib_files { out.push(safe_arg_path(lib.path)) }
     for d in inputs.lib_dirs { out.push("-L${d}") }
     for l in inputs.libs {
         if link_optional_lib_name(l) is Option.None { out.push("-l${l}") }

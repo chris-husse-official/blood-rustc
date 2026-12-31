@@ -324,6 +324,7 @@ priv fn qv2_project_frozen_ordinary(
     if !qv2_manifest_and_members_match(mut disk, root, want_manifest, program_ord.member_dirs, program_ord.wildcard_dirs) {
         return .Err(qv2_frozen_drift(fmt))
     }
+    sites.rust = std.mem.take(mut capture_ord.rust)
     .Ok(.Some(FrozenOrdinaryView { program: move program_ord, capture: move capture_ord, imported: move imported, decls: move decls, sites: move sites }))
 }
 
@@ -1000,6 +1001,9 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     if lib.mount(mut program) is .Some(reason) {
         return qv2_host_refused(HostRefusal { text: reason, reason: .Workspace }, fmt, 1u8)
     }
+    if cmd is .Check { names } && check_rust_dependents(root, program, names) is .Some(text) {
+        return qv2_host_refused(HostRefusal { text, reason: .Workspace }, fmt, 1u8)
+    }
     if read_stats && cmd is .Build { entry, kind, emit_ir, .. } &&
         blood.drive_core.link_is_library(kind) {
         if admit_reload_root_manifest(mut disk, root, mut program, entry, !emit_ir) is .Err(text) {
@@ -1164,7 +1168,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
         }
         index_ns = blood.drive_core.advance_span(mut prof, mut phase, .ReceiptRead)
     }
-    let product = BuildProduct {}
+    let product = BuildProduct { rust_pins: capture.rust.pins.clone() }
     if (build || image) && product_ok {
         let content = checkout_content_digest(lib.key, capture.delta, capture.digests, program)
         if build_product_key(disk, inv, root, lib, identity, request, content) is .Some((slot, key)) {
@@ -1243,6 +1247,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
                 if use_stats { request.checkout = .Some(digest) } else { scoped_checkout = .Some(digest) }
             }
         }
+        product.rust_pins = capture.rust.pins.clone()
         if (build || image) && product_ok {
             let content = checkout_content_digest(lib.key, capture.delta, capture.digests, program)
             if build_product_key(disk, inv, root, lib, identity, request, content) is .Some((slot, key)) {
@@ -1282,7 +1287,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
         staged_edit = qv2_edited_from_staged(db, pre_edit_pin, request, sites)
         result
     }
-    sites.not_imported = std.mem.take(mut capture.not_imported)
+    sites.rust = std.mem.take(mut capture.rust)
     // A path-only retry must never publish the original workspace index or seed its head.
     let projected = projection is .Projected(_)
     if projected { checkout = .None; scoped_checkout = .None }
@@ -1520,7 +1525,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
             catch { HostRefusal { text, reason } => return qv2_host_refused(HostRefusal { text, reason }, fmt, 1) }
     } else if cmd is .Build || (cmd is .Check { names, .. } && names.len() != 0) {
         let archive_fetch: blood.drive_core.NativeArchiveFetch = if inv.frozen || inv.offline { .Offline } else { .OnDemand }
-        let (sel, cap) = try { qv2_host_roots(mut disk, root, mut owner, mut request, cmd, decls, shape, program.purpose, scoped_cap_mode, archive_fetch)? }
+        let (sel, cap) = try { qv2_host_roots(mut disk, root, mut owner, mut request, cmd, decls, shape, program.purpose, scoped_cap_mode, archive_fetch, sites.rust.pins)? }
             catch { HostRefusal { text, reason } => return qv2_host_refused(HostRefusal { text, reason }, fmt, 1u8) }
         selected = move sel
         scoped_captured = move cap

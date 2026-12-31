@@ -1721,13 +1721,27 @@ test "drive test_runner: an Android CDylib link emits 16 KiB page alignment, son
     for a in dir_argv { assert !a.starts_with("--soname=") }
 }
 
+test "link_changed_lib: a library is the one that was compiled for by its bytes" {
+    provide { std.os.Libc } {
+        let mem = mem_files()
+        disk_replace(mut mem, "/rust/libr.a", std.bytes.of_str("one"))?
+        let compiled_for = blood.file_digest("one").hex()
+        let files: Vec<LinkLibFile> = [LinkLibFile { path: "/rust/libr.a", digest: compiled_for.clone() }]
+        assert link_changed_lib([], mut mem) is .None && link_changed_lib(files, mut mem) is .None
+        disk_replace(mut mem, "/rust/libr.a", std.bytes.of_str("two"))?
+        assert link_changed_lib(files, mut mem) == .Some("/rust/libr.a")
+        let gone: Vec<LinkLibFile> = [LinkLibFile { path: "/rust/gone.a", digest: compiled_for.clone() }]
+        assert link_changed_lib(gone, mut mem) == .Some("/rust/gone.a")
+    }
+}
+
 /// Shared host ThinLTO partition guard: package ld_flags, lib_dirs, libs and frameworks either
 /// stay inside the explicit safe allowlist or make the link fall back to its per-DB cache, and
 /// probed linker answers only ride through a Clang driver.
 test "drive test_runner: shared ThinLTO ld_flags allowlist and probed linker knobs" {
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs {})
-    assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { lib_files: ["/rust/libr.a"] })
-    assert !link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { lib_files: ["@libr.a"] })
+    assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { lib_files: [LinkLibFile { path: "/rust/libr.a", digest: "" }] })
+    assert !link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { lib_files: [LinkLibFile { path: "@libr.a", digest: "" }] })
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { ld_flags: ["-lm"] })
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { ld_flags: ["-L", "/usr/lib"] })
     assert link_inputs_safe_for_shared_thinlto(LINUX_X64, LinkInputs { ld_flags: ["-l", "m"] })

@@ -2,6 +2,15 @@
 /// the crate that the source lacks.
 namespace blood.drive
 
+/// What the capture of the program's Rust crates found.
+@derive(std.Default)
+priv struct RustImports {
+    /// What the crates have and their imports lack.
+    priv not_imported: Vec<NotImported> = []
+    /// The views the program is compiled from. Whatever links it hands them to the native inputs.
+    priv pins: Vec<blood.drive_core.RustPin> = []
+}
+
 /// An item that a Rust crate has and its import lacks.
 priv struct NotImported {
     /// Its path in Rust.
@@ -25,27 +34,49 @@ priv fn NotImported.meant(n: NotImported, message: str, text: str) -> bool {
     message.contains("`${split.before}`") && text.contains(".${split.after}(")
 }
 
-/// The Blood source of the Rust crate whose view is at `path`, and what it lacks. It is rendered on
-/// every capture and held in memory only. Refused when the view no longer describes the Rust sources
-/// or the target.
+/// The Blood source of the Rust crate whose view is at `path`; `rust` takes the view's pin and what the
+/// source lacks. It is rendered on every capture and held in memory only. Refused when the view no
+/// longer describes the Rust sources or the target.
 priv fn capture_rust_view(
-    mut disk: blood.drive_core.Disk, root: str, program: blood.drive_core.PkgProgram, path: str,
-) -> Result<(str, Vec<NotImported>), blood.ingest.LocatedFault> needs { std.os.Libc } {
+    mut disk: blood.drive_core.Disk, root: str, program: blood.drive_core.PkgProgram, path: str, mut rust: RustImports,
+) -> Result<str, blood.ingest.LocatedFault> needs { std.os.Libc } {
     try {
         let target = blood.drive_core.Target.parse(if program.target == "" { blood.drive_core.host_target_triple() } else { program.target.clone() })?
         let view = blood.drive_core.pkg_rust_view(mut disk, root, program, path, target)?
         let rendered = blood.rustimport.render(view.text)?
-        let lacks = [NotImported.new(view.r#crate, s.item, s.reason) for s in view.skipped]
-        for s in rendered.skipped { lacks.push(NotImported.new(view.r#crate, s.item, s.why)) }
-        .Ok((rendered.source.clone(), lacks))
+        for s in view.skipped { rust.not_imported.push(NotImported.new(view.r#crate, s.item, s.reason)) }
+        for s in rendered.skipped { rust.not_imported.push(NotImported.new(view.r#crate, s.item, s.why)) }
+        rust.pins.push(view.pin.clone())
+        .Ok(rendered.source.clone())
     } catch {
-        blood.drive_core.TargetInvalid.Unrecognized { text } => .Err(qv2_fault(path, blood.drive_core.unrecognized_target_message(text)))
-        blood.rustimport.RustImportFault.BadView { at } => .Err(qv2_fault(path, "cannot be read as a view: $at"))
-        blood.rustimport.RustImportFault.Unsupported { item, why } => .Err(qv2_fault(path, "$item: $why"))
-        blood.drive_core.WorkspaceFault.Malformed { path: file, at } => .Err(qv2_fault(path, "$file: $at"))
-        blood.drive_core.WorkspaceFault.Missing { path: file } => .Err(qv2_fault(path, "$file is missing"))
-        blood.drive_core.WorkspaceFault.Unreadable { path: file } => .Err(qv2_fault(path, "$file cannot be read"))
+        blood.drive_core.TargetInvalid.Unrecognized { text } => .Err(rust_fault(path, blood.drive_core.unrecognized_target_message(text)))
+        blood.rustimport.RustImportFault.BadView { at } => .Err(rust_fault(path, "cannot be read as a view: $at"))
+        blood.rustimport.RustImportFault.Unsupported { item, why } => .Err(rust_fault(path, "$item: $why"))
+        blood.drive_core.WorkspaceFault.Malformed { path: file, at } => .Err(rust_fault(path, "$file: $at"))
+        blood.drive_core.WorkspaceFault.Missing { path: file } => .Err(rust_fault(path, "$file is missing"))
+        blood.drive_core.WorkspaceFault.Unreadable { path: file } => .Err(rust_fault(path, "$file cannot be read"))
     }
+}
+
+/// A refusal of the Rust library whose view is at `path`: its package declares what cannot be used.
+priv fn rust_fault(path: str, msg: str) -> blood.ingest.LocatedFault { qv2_fault_code(path, .ManifestRefused, msg) }
+
+/// Why `blood check` of the parts `names` of the checkout at `root`, all of it when there are none,
+/// refuses a package: every build of it would, as a dependency of it links a Rust library.
+priv fn check_rust_dependents(root: str, program: blood.drive_core.PkgProgram, names: [str]) -> Option<str> {
+    for (user, refusal) in blood.drive_core.pkg_rust_dependents(program) {
+        if names.len() == 0 || names.any(|name| rust_dependent_named(program.pkgs, user, qv2_target(root, name))) { return .Some(refusal.clone()) }
+    }
+    .None
+}
+
+/// Whether `target`, a directory, a file or a name, is or holds a part of `user`, one of `pkgs`.
+priv fn rust_dependent_named(pkgs: Vec<blood.PkgMeta>, user: blood.PkgMeta, target: str) -> bool {
+    if (try target.strip_suffix("/")) is .Ok(dir) {
+        return dir == user.root || blood.pkg_root_holds(dir, user.root) || blood.ingest.pkg_id_of_path(pkgs, "$dir/_.blood") == user.id
+    }
+    if blood.host.has_blood_source_ext(target) { return blood.ingest.pkg_id_of_path(pkgs, target) == user.id }
+    target == user.name || blood.pkg_name_under(target, user.name)
 }
 
 /// `fault`, in which a name that nothing declares says why the Rust crate's item of that name is missing.

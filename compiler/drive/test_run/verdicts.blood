@@ -1054,7 +1054,7 @@ struct K2NativeRow {
     c_flags: Vec<str> = []
     units: Vec<blood.drive_core.NativeUnitGroup> = []
     native_objs: Vec<str> = []
-    lib_files: Vec<str> = []
+    lib_files: Vec<blood.drive_core.LinkLibFile> = []
     libs: Vec<str> = []
     lib_dirs: Vec<str> = []
     frameworks: Vec<str> = []

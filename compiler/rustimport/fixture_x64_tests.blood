@@ -7,6 +7,11 @@ test "only_the_checked_library_is_linked_x64" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_checked_library_linked("x64")? }
 }
 
+test "library_swapped_before_the_linker_reads_it_refused_x64" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_swapped_library_refused("x64")? }
+}
+
 test "c_source_calls_wrapper_x64" {
     if !std.os.linux() || !blood.dev_x64.supported() { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_c_source_calls_wrapper("x64")? }

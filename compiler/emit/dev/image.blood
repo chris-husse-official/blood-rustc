@@ -111,6 +111,10 @@ priv fn dev_native_inputs(mut disk: blood.drive_core.Disk, opts: ConductBuildOpt
         let .Some(proof) = prove_native_inputs(link_spec, .Dev, .Executable, opts.target, opts.objs_dir, opts.cc_path, cc, mut disk) else {
             return DevPackage { proved: false }
         }
+        // After the proof, which `dev_native_pin_holds` repeats once the provider is linked.
+        if blood.drive_core.link_changed_lib(inputs.lib_files, mut disk) is .Some(path) {
+            fail EmitFault.BodyGap { item: path, reason: blood.drive_core.LINK_INPUT_CHANGED.clone() }
+        }
         bind.Pack.pack(DEV_NATIVE_LINK_DOMAIN, mut pkg.dependencies.items)
         bind.Pack.pack(proof.input_digest, mut pkg.dependencies.items)
         for path in inputs.native_objs { pkg.args.push(path.clone()) }

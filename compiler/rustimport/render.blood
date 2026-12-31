@@ -62,6 +62,9 @@ priv struct LendName { priv type: str, priv name: str }
 /// A take function of the crate, and the name for it in the source: of the function and of the wrapper.
 priv struct TakeName { priv take: Take, priv name: str }
 
+/// What the source takes from Rust: lists, by their elements, and whether any of them is a text.
+priv struct Taken { priv elements: Set<str> = Set.new(), priv text: bool = false }
+
 /// A type of the crate, and what the source calls the things that belong to it.
 priv struct Known {
     priv def: TypeDef
@@ -89,8 +92,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     }
     let takes_text = false
     let lent: Set<str> = Set.new()
-    // The elements of the lists that the source takes, and "" if it takes a text.
-    let taken: Set<str> = Set.new()
+    let taken = Taken {}
     for known in krate.types { if known.left_out is .None { put_taken(krate, .Named(known.def.name.clone()), mut taken) } }
     for f in view.functions {
         try {
@@ -104,7 +106,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
         }
     }
     if takes_text { source.push(text_bytes_source(krate.text_bytes)) }
-    put_takes(krate, taken, mut source, mut ops)
+    put_takes(krate, taken, mut source, mut ops)?
     for l in krate.lends { if lent.contains(l.type) { source.push(lend_source(l)) } }
     if !ops.is_empty() {
         source.push("\n/// The library. Rust's panics trap, and calls from parallel workers are refused.\npub extern service $SERVICE {\n")
@@ -130,14 +132,14 @@ priv fn ${l.name}<O: ?std.Discard>(owner: O, address: u64, length: u64) -> ${l.t
 }
 
 /// Adds what a value of this type takes when it is decoded.
-priv fn put_taken(krate: Crate, type: TypeUse, mut taken: Set<str>) {
+priv fn put_taken(krate: Crate, type: TypeUse, mut taken: Taken) {
     match type {
         .OwnedText => {
-            taken.insert("")
-            let _ = taken.insert("u8")
+            taken.text = true
+            let _ = taken.elements.insert("u8")
         }
         .OwnedList { element } => {
-            let _ = taken.insert(element.clone())
+            let _ = taken.elements.insert(element.clone())
         }
         .Option(some) => put_taken(krate, some.view(), mut taken)
         .Named(name) => if krate.index.lookup(name) is .Some(i) {
@@ -147,10 +149,10 @@ priv fn put_taken(krate: Crate, type: TypeUse, mut taken: Set<str>) {
     }
 }
 
-/// The functions that take a list, for each element in `taken`, and the one for a text.
-priv fn put_takes(krate: Crate, taken: Set<str>, mut source: str, mut ops: Vec<str>) {
+/// The functions that take what is in `taken`: one for the lists of each element, and one for a text.
+priv fn put_takes(krate: Crate, taken: Taken, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
     for t in krate.takes {
-        if !taken.contains(t.take.element) { continue }
+        if !taken.elements.contains(t.take.element) { continue }
         let scalar = blood_scalar(t.take.element)
         let zero = match scalar { "bool" => "false", "f32" | "f64" => "0.0", _ => "0" }
         source.push("""
@@ -168,21 +170,21 @@ priv fn ${t.name}(words: [u64], at: u64) -> std.Vec<$scalar> needs { $SERVICE } 
 """)
         ops.push("priv fn ${t.name}(@ptr parts: [u64], @ptr mut list: [$scalar]) -> u8 = \"${t.take.symbol}\"")
     }
-    if !taken.contains("") { return }
+    if !taken.text { return }
     source.push("""
 
 /// The text that Rust left in three words of `words`, from `at` on. It keeps the buffer of the list.
 priv fn ${krate.take_text}(words: [u64], at: u64) -> str needs { $SERVICE } {
-    let assert .Ok(text) = try ${take_name(krate, "u8")}(words, at).into_str()
+    let assert .Ok(text) = try ${take_name(krate, "u8")?}(words, at).into_str()
     text
 }
 
 """)
 }
 
-priv fn take_name(krate: Crate, element: str) -> str {
+priv fn take_name(krate: Crate, element: str) -> str fails { RustImportFault } {
     for t in krate.takes { if t.take.element == element { return t.name.clone() } }
-    ""
+    fail bad_view("it has no take function for `$element`")
 }
 
 // ---- what the crate has
@@ -425,13 +427,13 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
             source.push("$doc\n$attrs\npub struct $name {")
             for f in fields { source.push("\n    pub ${field_name(f)}: ${type_text(f.type)}") }
             source.push(if fields.is_empty() { "}\n" } else { "\n}\n" })
-            put_struct_words(krate, known, fields, mut source)
+            put_struct_words(krate, known, fields, mut source)?
         }
         .Enum { variants } => {
             source.push("$doc\n$derives\npub enum $name {\n")
             for v in variants { source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { f, _ => type_text(f.type) })}\n") }
             source.push("}\n")
-            put_enum_words(krate, known, variants, mut source)
+            put_enum_words(krate, known, variants, mut source)?
         }
         .Object { size, drop } => {
             put_storage(krate, known, size, "@repr(C)", mut source)
@@ -534,13 +536,13 @@ priv fn word_at(base: str, offset: u64) -> str {
     if base == "" { "$offset" } else if offset == 0 { base.clone() } else { "$base + $offset" }
 }
 
-priv fn put_struct_words(krate: Crate, known: Known, fields: Vec<Field>, mut source: str) {
+priv fn put_struct_words(krate: Crate, known: Known, fields: Vec<Field>, mut source: str) fails { RustImportFault } {
     let name = blood.print.escape_ident(known.def.name)
     let (values, lines): (Vec<str>, Vec<str>) = ([], [])
     let offset: u64 = 0
     for f in fields {
         let field = field_name(f)
-        values.push("$field: ${decoded(krate, f.type, "words", "at", offset, "")}")
+        values.push("$field: ${decoded(krate, f.type, "words", "at", offset, "")?}")
         lines.append_move(move encoded(krate, f.type, "value.$field", "words", "at", offset))
         offset += words_of(krate, f.type)
     }
@@ -548,7 +550,7 @@ priv fn put_struct_words(krate: Crate, known: Known, fields: Vec<Field>, mut sou
     put_words_functions(krate, known, [made], lines, mut source)
 }
 
-priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut source: str) {
+priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut source: str) fails { RustImportFault } {
     let (made, lines): (Vec<str>, Vec<str>) = (["assert words[at] < ${variants.len()}", "match words[at] {"], ["match value {"])
     for number in 0..variants.len() {
         let v = variants[number]
@@ -558,7 +560,9 @@ priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut s
         let arm = if number + 1 == variants.len() { "_" } else { "$number" }
         // Behind a dot, fewer names need `r#`.
         let variant = blood.print.escape_path("T.${v.name}")[1..]
-        made.push("    $arm => $variant${fields_text(v.fields, { f, i => decoded(krate, f.type, "words", "at", offsets[i], "") })}")
+        let values: Vec<str> = []
+        for i in 0..v.fields.len() { values.push(decoded(krate, v.fields[i].type, "words", "at", offsets[i], "")?) }
+        made.push("    $arm => $variant${fields_text(v.fields, { _, i => values[i].clone() })}")
         lines.push("    $variant${fields_text(v.fields, { _, i => "f$i" })} => {")
         lines.push("        words[at] = $number")
         for i in 0..v.fields.len() {
@@ -601,7 +605,7 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
 /// An expression for the value whose words start at `offset`, which takes each list among them once. The words
 /// don't say all of a borrow or an opaque value: `rest` is the argument that a text or a slice is borrowed from,
 /// or the value itself, out of its slot.
-priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64, rest: str) -> str {
+priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64, rest: str) -> str fails { RustImportFault } {
     let word = "$words[${word_at(base, offset)}]"
     match type {
         .Scalar(name) => match name {
@@ -612,8 +616,8 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             _ => "$word.to_$name()"
         }
         .OwnedText => "${krate.take_text}($words, ${word_at(base, offset)})"
-        .OwnedList { element } => "${take_name(krate, element)}($words, ${word_at(base, offset)})"
-        .Option(some) => "if $word == 0 { .None } else { .Some(${decoded(krate, some.view(), words, base, offset + 1, rest)}) }"
+        .OwnedList { element } => "${take_name(krate, element)?}($words, ${word_at(base, offset)})"
+        .Option(some) => "if $word == 0 { .None } else { .Some(${decoded(krate, some.view(), words, base, offset + 1, rest)?}) }"
         .Named(name) => match krate.index.lookup(name) {
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
             _ => rest.clone()
@@ -741,7 +745,7 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
     if failure is .Some(e) {
         source.push("    assert $status < 2\n    if $status == 1 { fail ${e.decode}($out, 0) }\n")
     } else { source.push("    assert $status == 0\n") }
-    if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, rest)}\n") }
+    if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, rest)?}\n") }
     source.push("}\n")
     ops.push("priv fn ${blood.print.escape_ident(op)}(${std.text.join(call.declared, ", ")}) -> u8 = \"${f.symbol}\"")
 }
@@ -929,11 +933,11 @@ fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustIm
 
 /// The plain value of `p`, or the one `p` refers to, goes into words of its own.
 fn Call.add_plain(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    if lent_in(type) is .Some(_) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
+    if need_result(krate, type)? is .Some(known) { fail LeftOut { why: "takes a `${known.def.name}` inside an `Option`" } }
     if owns_list(krate, type) {
         fail LeftOut { why: "takes `${p.name}`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`" }
     }
-    if lent_in(type) is .Some(_) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
-    if need_result(krate, type)? is .Some(known) { fail LeftOut { why: "takes a `${known.def.name}` inside an `Option`" } }
     let name = call.called[i].clone()
     let words = fresh(mut call.names, "${plain_name(name)}_words")
     let count = std.num.max(1, words_of(krate, type))

@@ -445,10 +445,21 @@ priv fn rust_checkout() -> (str, str) needs { std.os.Libc, std.sys.Fs, std.sys.P
     (checkout.dir, checkout.repo)
 }
 
-/// What a link of `repo` for `target` is refused with, or `""`.
-priv fn rust_refusal(repo: str, target: str) -> str needs { std.os.Libc } {
+/// The pins of a program compiled from the view that `repo` has now.
+priv fn rust_pins(repo: str) -> Vec<RustPin> needs { std.sys.Fs } {
+    let view = "rust-out/view.bview.json"
+    [RustPin { view, digest: blood.file_digest(std.sys.Fs.read_text("$repo/$view") ?? "") }]
+}
+
+/// What a link of `repo` for `target` is refused with, or `""`, when nothing changed since the capture.
+priv fn rust_refusal(repo: str, target: str) -> str needs { std.os.Libc, std.sys.Fs } {
+    rust_refusal_of(repo, target, rust_pins(repo))
+}
+
+/// The same for a program compiled from the views in `pins`.
+priv fn rust_refusal_of(repo: str, target: str, pins: Vec<RustPin>) -> str needs { std.os.Libc } {
     let disk = system_disk()
-    try { let _ = pkg_native_validated(mut disk, repo, "src/app.blood", target, .None, true)?; "" } catch {
+    try { let _ = pkg_native_validated(mut disk, repo, "src/app.blood", target, .None, true, .OnDemand, pins)?; "" } catch {
         WorkspaceFault.Malformed { path, at } => "$path: $at"
         WorkspaceFault.Missing { path } => "$path: missing"
         WorkspaceFault.Unreadable { path } => "$path: unreadable"
@@ -468,13 +479,15 @@ test "rust_lib_linked_and_symbols_admitted" {
         let (dir, repo) = rust_checkout()?
         defer { std.os.remove_all(dir) ?? () }
         let disk = system_disk()
-        let link = pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?
-        assert link.lib_files == ["$repo/rust-out/libblood_rust.a"] && link.lib_dirs == []
+        let link = pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX, .Ordinary, .OnDemand, rust_pins(repo))?
+        let library = "$repo/rust-out/libblood_rust.a"
+        let digest = blood.file_digest(std.sys.Fs.read(library)?.view_of()).hex()
+        assert link.lib_files == [LinkLibFile { path: library, digest }] && link.lib_dirs == []
         assert link.libs == ["gcc_s", "util", "rt", "pthread", "m", "dl"]
         assert link.ffi_packages == ["geomapp"]
         // What the package links itself follows the Rust library, which may need it.
         blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [\"__blood_geom__*\"], rust: Rust { dir: \"rust-out\" }, common: Link { libs: [\"z\", \"m\"] } } }\n")
-        assert pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?.libs == ["gcc_s", "util", "rt", "pthread", "dl", "z", "m"]
+        assert pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX, .Ordinary, .OnDemand, rust_pins(repo))?.libs == ["gcc_s", "util", "rt", "pthread", "dl", "z", "m"]
         // The package may import the crate, and still names a wrapper only as it names any C symbol.
         blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")
         assert rust_refusal(repo, RUST_LINUX).contains("ffi.symbols does not admit C symbol __blood_geom__midpoint")
@@ -492,8 +505,8 @@ test "rust_std_needs_libs_on_glibc_only" {
         for target in ["x86_64-unknown-linux-musl", "aarch64-apple-darwin"] {
             blood.drive.b2b_put(repo, "rust-out/view.bview.json", view.replace(RUST_LINUX, target))
             let disk = system_disk()
-            let link = pkg_native_link(mut disk, repo, "src/app.blood", target)?
-            assert link.lib_files == ["$repo/rust-out/libblood_rust.a"] && link.libs == []
+            let link = pkg_native_link(mut disk, repo, "src/app.blood", target, .Ordinary, .OnDemand, rust_pins(repo))?
+            assert link.lib_files.len() == 1 && link.libs == []
         }
     }
 }
@@ -506,6 +519,27 @@ test "library_mismatch_refused" {
         assert rust_refusal(repo, RUST_LINUX) == ""
         blood.drive.b2b_put(repo, "rust-out/libblood_rust.a", "another library")
         assert rust_says(rust_refusal(repo, RUST_LINUX), "libblood_rust.a: is not the library")
+    }
+}
+
+test "another_build_since_the_capture_refused" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let captured = rust_pins(repo)
+        // A `cargo blood build` that ends now leaves a library and a view that agree with each other.
+        let library = "$repo/rust-out/libblood_rust.a"
+        let before = blood.file_digest(std.sys.Fs.read(library)?.view_of()).hex()
+        blood.drive.b2b_put(repo, "rust-out/libblood_rust.a", "a library of another build")
+        let after = blood.file_digest("a library of another build").hex()
+        let view = std.sys.Fs.read_text("$repo/rust-out/view.bview.json")?
+        blood.drive.b2b_put(repo, "rust-out/view.bview.json", view.replace(before, after))
+        assert rust_refusal(repo, RUST_LINUX) == ""
+        for pins in [captured, []] {
+            let refusal = rust_refusal_of(repo, RUST_LINUX, pins)
+            assert refusal.contains("view.bview.json: changed during the build: run it again")
+        }
     }
 }
 
@@ -607,7 +641,7 @@ test "dependency_rust_refused" {
         blood.drive.b2b_put(repo, "app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"geomapp\", allow_ffi: true }] }\n")
         blood.drive.b2b_put(repo, "app/main.blood", "namespace app\nfn main() -> u64 { 0 }\n")
         let disk = system_disk()
-        let _ = pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX)?
+        let _ = pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX, .Ordinary, .OnDemand, rust_pins(repo))?
         assert link_refused_with(mut disk, repo, "app/main.blood", RUST_LINUX, .Ordinary, "'geomapp' is a dependency here")
     }
 }

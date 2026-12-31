@@ -16,24 +16,33 @@ pub struct RustSpec {
 
 /// The view of a package's Rust library.
 pub struct RustView {
-    /// Where it was read, relative to the working directory.
-    pub path: str
     pub text: str
+    /// What a link must find again.
+    pub pin: RustPin
     pub r#crate: str
     /// The public items of the crate that have no wrapper.
     pub skipped: Vec<RustSkipped>
+}
+
+/// Which view a program was compiled from. A link takes the Rust library only while the view at that
+/// place still is this one: another `cargo blood build` may replace both while the program compiles,
+/// and the sizes that the program was compiled with then are no longer those of the library.
+pub struct RustPin {
+    /// The view's file in the checkout.
+    pub view: str
+    pub digest: blood.Hash
 }
 
 /// An item that `cargo blood build` left out of the library, by its name in the crate, and why.
 @derive(std.Json)
 pub struct RustSkipped { pub item: str, pub reason: str }
 
-/// What linking the library adds for `target`. It is named by its path: a search for `-lblood_rust`
+/// What linking the library, whose bytes have `digest`, adds for `target`. It is named by its path: a search for `-lblood_rust`
 /// could find another file than the one [[pkg_rust_library]] checked.
-fn RustSpec.link(rust: RustSpec, target: Target) -> LinkSpec {
+fn RustSpec.link(rust: RustSpec, target: Target, move digest: str) -> LinkSpec {
     let libs: Vec<str> = []
     if target.is_linux() && !target.is_musl() { for lib in RUST_GNU_LIBS { libs.push(lib.clone()) } }
-    LinkSpec { lib_files: ["${rust.dir}/$RUST_LIB_FILE"], libs }
+    LinkSpec { lib_files: [LinkLibFile { path: "${rust.dir}/$RUST_LIB_FILE", digest }], libs }
 }
 
 /// The part of a view that says what it describes. The rest is read where the view is imported.
@@ -131,34 +140,69 @@ priv fn pkg_add_rust_crates(mut disk: Disk, root: str, found: Vec<PkgFound>, mut
     }
 }
 
+/// The directory of the member of `program` that holds `path`, or is there; "" for the checkout's own.
+priv fn pkg_member_dir(program: PkgProgram, path: str) -> str {
+    let home = ""
+    for dir in program.member_dirs {
+        if !pkg_at_root(dir) && (dir == path || blood.pkg_root_holds(dir, path)) && dir.len() > home.len() { home = dir.clone() }
+    }
+    home
+}
+
+/// What linking says of the package `name`, which links a Rust library and which another one needs.
+priv fn rust_in_dependency(name: str) -> str {
+    "'$name' is a dependency here, and only the package that is built may link a Rust library (Ffi.rust)"
+}
+
+/// The packages of `program` that no build accepts, because they grant its FFI to a dependency that
+/// links a Rust library, each with the refusal. The dependency itself can be built.
+pub fn pkg_rust_dependents(program: PkgProgram) -> Vec<(blood.PkgMeta, str)> {
+    let refused: Vec<(blood.PkgMeta, str)> = []
+    for (linking, needed) in program.dependencies {
+        if !program.pkgs.any(|p| p.id == needed && p.trust is .RustImport) { continue }
+        for user in program.pkgs {
+            if user.allow_ffi_deps.contains(linking) {
+                let name = program.names.get_cloned(linking) ?? continue
+                refused.push((user.clone(), "${pkg_manifest_name(pkg_member_dir(program, user.root))}: ${rust_in_dependency(name)}"))
+            }
+        }
+    }
+    refused
+}
+
 /// The view at `path`, one of `program`'s files, for a build for `target`. Refused unless the view
 /// records that target and every Rust source as it is now. The library is not read: the command that
 /// links it checks it ([[pkg_rust_library]]), and one that only reads the view never runs it.
 pub fn pkg_rust_view(mut disk: Disk, root: str, program: PkgProgram, path: str, target: Target) -> RustView needs { std.os.Libc } fails { WorkspaceFault } {
-    let home = ""
-    for dir in program.member_dirs {
-        if !pkg_at_root(dir) && blood.pkg_root_holds(dir, path) && dir.len() > home.len() { home = dir.clone() }
-    }
+    let home = pkg_member_dir(program, path)
     let from = if home == "" { 0 } else { home.len() + 1 }
     let rust = RustSpec { dir: path[from..path.len() - RUST_VIEW_FILE.len() - 1].clone() }
     let view = rust_view_file(mut disk, root, home, rust)?
     rust_view_current(mut disk, view, pkg_link_path(root, home, rust.dir), target)?
-    RustView { path: view.path.clone(), text: view.text.clone(), r#crate: view.head.r#crate.clone(), skipped: view.head.skipped.clone() }
+    RustView { text: view.text.clone(), pin: RustPin { view: path.clone(), digest: rust_view_digest(view) }, r#crate: view.head.r#crate.clone(), skipped: view.head.skipped.clone() }
 }
 
-/// Refuses the Rust library that the package `f` links, if any, unless it, the target and every Rust
-/// source are the ones its view records.
-priv fn pkg_rust_library(mut disk: Disk, root: str, f: PkgFound, target: Target) needs { std.os.Libc } fails { WorkspaceFault } {
-    let .Some(FfiSpec { rust: .Some(rust), .. }) = f.manifest.ffi else { return }
+/// What linking the Rust library of the package `f` adds for `target`, `None` when it has none. Refused
+/// unless its view is the one `pins` say the program was compiled from, and the library, the target and
+/// every Rust source are the ones the view records.
+priv fn pkg_rust_library(mut disk: Disk, root: str, f: PkgFound, target: Target, pins: [RustPin]) -> Option<LinkSpec> needs { std.os.Libc } fails { WorkspaceFault } {
+    let .Some(FfiSpec { rust: .Some(rust), .. }) = f.manifest.ffi else { return .None }
     let view = rust_view_file(mut disk, root, f.dir, rust)?
     let out = pkg_link_path(root, f.dir, rust.dir)
     let library = "$out/$RUST_LIB_FILE"
     rust_view_current(mut disk, view, out, target)?
+    let place = rust_view_path(".", f.dir, rust)
+    if !pins.any(|pin| pin.view == place && pin.digest == rust_view_digest(view)) {
+        fail WorkspaceFault.Malformed { path: view.path.clone(), at: LINK_INPUT_CHANGED.clone() }
+    }
     try { pkg_link_nested_path(mut disk, f.dir, root, f.dir, "${rust.dir}/$RUST_LIB_FILE")? } catch {
         fault => fail rust_unusable(library, fault)
     }
     if rust_digest(mut disk, library, library)? != view.head.lib_digest { fail rust_stale(library, "is not the library its view describes") }
+    .Some(rust.link(target, view.head.lib_digest.clone()))
 }
+
+priv fn rust_view_digest(view: RustViewFile) -> blood.Hash { blood.file_digest(view.text) }
 
 priv fn rust_view_file(mut disk: Disk, root: str, dir: str, rust: RustSpec) -> RustViewFile needs { std.os.Libc } fails { WorkspaceFault } {
     let path = rust_view_path(root, dir, rust)

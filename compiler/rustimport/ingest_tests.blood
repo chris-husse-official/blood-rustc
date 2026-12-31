@@ -55,7 +55,14 @@ fn ImportCheckout.run(mut c: ImportCheckout) -> blood.drive.K2Receipt needs { st
 fn ImportCheckout.check(mut c: ImportCheckout) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     blood.drive_core.IoFailed, blood.drive_core.BackingRefused
 } {
-    blood.drive.tgt_run_with_std(blood.drive.tgt_inv("${c.on_disk.dir}/db", .Check { names: ["src/"] }), c.on_disk.repo, mut c.lib, c.id)?.text
+    c.check_of(["src/"])?
+}
+
+/// What `blood check` says about the parts `names` of `c`, or about all of it when there are none.
+priv fn ImportCheckout.check_of(mut c: ImportCheckout, names: Vec<str>) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    blood.drive.tgt_run_with_std(blood.drive.tgt_inv("${c.on_disk.dir}/db", .Check { names: names.clone() }), c.on_disk.repo, mut c.lib, c.id)?.text
 }
 
 /// What `blood check src/` says when the package also has a file with `text`.
@@ -187,6 +194,8 @@ test "stale_view_refused_by_check" {
         blood.drive.b2b_put(repo, source, "$rust\n")
         let refusal = c.check()?
         assert refusal.contains("$source: has changed since the library was built") && refusal.contains("rerun `cargo blood build`")
+        // Nothing is wrong with the compiler's own store.
+        std.r#test.assert_msg(refusal.contains("rejected manifest_refused") && !refusal.contains("store"), refusal)
         blood.drive.b2b_put(repo, source, rust)
         assert c.check()? == "ok: check\n"
         blood.drive.b2b_put(repo, view, text.replace("x86_64-unknown-linux-gnu", "aarch64-apple-darwin"))
@@ -281,5 +290,53 @@ test "crate_owns_its_namespace" {
         blood.drive.b2b_put(repo, "geom/geom.blood", "namespace geom\npub fn other() {}\n")
         let dependency = c.check()?
         std.r#test.assert_msg(dependency.contains("a package `geom` already"), dependency)
+    }
+}
+
+priv const ONLY_THE_BUILT: str = "only the package that is built may link a Rust library"
+
+/// Puts a package `app` beside `geomapp`, on which it depends with `grant`.
+priv fn ImportCheckout.put_dependent(c: ImportCheckout, grant: str) needs { std.sys.Fs } {
+    blood.drive.b2b_put(c.on_disk.repo, "app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"geomapp\"$grant }] }\n")
+    blood.drive.b2b_put(c.on_disk.repo, "app/main.blood", "namespace app\npub fn main() -> u64 { geomapp.seven() }\n")
+}
+
+priv const SEVEN_APP: str = "$SMALL_APP\npub fn seven() -> u64 { 7 }\n"
+
+test "check_refuses_a_grant_to_a_rust_dependency" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SEVEN_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        blood.drive.b2b_put(c.on_disk.repo, "workspace.blood", "Workspace { members: [${c.members}, \"app\"] }\n")
+        // A dependency may have a Rust library, as long as nothing here needs it.
+        c.put_dependent("")
+        assert c.check_of(["src/", "app/"])? == "ok: check\n"
+        c.put_dependent(", allow_ffi: true")
+        for names in [Vec.new<str>(), ["app/"], ["app/main.blood"], ["app.main"]] {
+            let said = c.check_of(names)?
+            std.r#test.assert_msg(said.contains("app/package.blood: 'geomapp' is a dependency here, and $ONLY_THE_BUILT"), said)
+        }
+        // The package that links the library is built as before.
+        assert c.check()? == "ok: check\n"
+    }
+}
+
+test "check_names_no_grant_the_build_refuses" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SEVEN_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let repo = c.on_disk.repo.clone()
+        std.sys.Fs.make_dir_all("$repo/geo")?
+        for part in ["package.blood", "src", "rust-out", "rust"] { std.sys.Fs.rename("$repo/$part", "$repo/geo/$part")? }
+        blood.drive.b2b_put(repo, "workspace.blood", "Workspace { members: [${c.members.replace("\".\"", "\"geo\"")}, \"app\"] }\n")
+        c.put_dependent("")
+        let said = c.check_of(["geo/"])?
+        std.r#test.assert_msg(said.contains(ONLY_THE_BUILT) && !said.contains("allow_ffi"), said)
     }
 }

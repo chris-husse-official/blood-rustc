@@ -244,7 +244,7 @@ priv fn lp_spec_digest(spec: NativeLinkSpec, cc_path: str, objs_dir: str) -> blo
         lp_hash_vec(mut m, "unit_arch", u.archive_roots)
     }
     lp_hash_vec(mut m, "nobjs", spec.inputs.native_objs)
-    lp_hash_vec(mut m, "lfiles", spec.inputs.lib_files)
+    lp_hash_vec(mut m, "lfiles", [lib.path.clone() for lib in spec.inputs.lib_files])
     lp_hash_vec(mut m, "libs", spec.inputs.libs)
     lp_hash_vec(mut m, "ldirs", spec.inputs.lib_dirs)
     lp_hash_vec(mut m, "ldflags", spec.inputs.ld_flags)
