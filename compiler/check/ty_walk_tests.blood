@@ -573,9 +573,9 @@ priv fn chain_verdict(most: u64, ring: bool) -> str fails { blood.drive.CloseFau
 
 /// They are followed up to a limit, and the refusal says which.
 test "a chain of too many types names the limit" {
-    let small = chain_verdict(60, false)?
+    let small = chain_verdict(20, false)?
     std.r#test.assert_msg(small == "ok 0", small)
-    let large = chain_verdict(70, false)?
+    let large = chain_verdict(140, false)?
     std.r#test.assert_msg(large.starts_with("unsupported budget") && large.contains(": the types here hold each other in a chain of more than 128,"), large)
 }
 
