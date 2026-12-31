@@ -170,15 +170,16 @@ pub fn $PLACE.release<T: $TAKEN>(move this: $PLACE<T>) {
 /// The function that does for a value with `needs` what Rust asks. Each set of needs has one.
 priv fn glue_name(needs: Vec<str>) -> str { std.text.join(["${need}_" for need in needs], "") }
 
-priv struct Glue { priv needs: Vec<str>, priv name: str }
+priv struct Glue { priv needs: Vec<str>, priv name: str, priv has_lists: bool }
 
 /// All that the crate can need.
 priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue> {
     let all: Vec<Glue> = []
+    let has_lists = asks_for_lists(view)
     for f in view.functions {
         for e in f.elements {
             if all.any({ g => g.needs == e.needs }) { continue }
-            all.push(Glue { needs: e.needs.clone(), name: head(mut taken, mut heads, "${glue_name(e.needs)}glue") })
+            all.push(Glue { needs: e.needs.clone(), name: head(mut taken, mut heads, "${glue_name(e.needs)}glue"), has_lists })
         }
     }
     all
@@ -198,6 +199,7 @@ priv fn glue_source(g: Glue) -> str {
             _ => "        19 => std.rust.read_value<T>(a, b)\n"
         })
     }
+    if g.has_lists { source.push(LIST_GLUE) }
     if g.needs.any({ need => blood_trait(need) == "std.Serde" }) {
         source.push("        17 => std.rust.describe_value<T>(b)\n        18 => std.rust.end_sent(b)\n        20 => std.rust.identify_value<T>(b)\n")
     }
@@ -207,7 +209,7 @@ priv fn glue_source(g: Glue) -> str {
 /// Whether a value of the type has one of a type parameter in it, which moves with it.
 priv fn holds_element(type: TypeUse) -> bool {
     match type {
-        .Element(_) => true
+        .Element(_) | .ElementList(_) => true
         .Option(some) => holds_element(some.view())
         .Tuple(parts) => parts.any({ part => holds_element(part) })
         .Array { of, .. } => holds_element(of.view())
@@ -219,6 +221,7 @@ priv fn holds_element(type: TypeUse) -> bool {
 priv fn lends_element(type: TypeUse) -> bool {
     match type {
         .Ref { to, .. } => to.view() is .Element(_)
+        .Slice { .. } => is_value_slice(type)
         .Option(some) => lends_element(some.view())
         _ => false
     }
@@ -230,7 +233,8 @@ priv fn takes_element(f: Function, e: Element) -> bool { e.has("read") || f.para
 
 priv fn mentions(type: TypeUse, name: str) -> bool {
     match type {
-        .Element { name: own } => own == name
+        .Element { name: own } | .ElementList { name: own } => own == name
+        .Slice { element, .. } => mentions(element.view(), name)
         .Option(some) => mentions(some.view(), name)
         .Tuple(parts) => parts.any({ part => mentions(part, name) })
         .Array { of, .. } => mentions(of.view(), name)
@@ -296,6 +300,7 @@ priv fn moved_in(krate: Crate, type: TypeUse, value: str, words: str, base: str,
             lines.append_move(["    $next += ${words_of(krate, of.view())}", "}"])
             lines
         }
+        .ElementList(name) => ["std.rust.put_list<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)"]
         _ => ["std.rust.put<${type_text(type)}>(move $value, mut $words, $at)"]
     }
 }
