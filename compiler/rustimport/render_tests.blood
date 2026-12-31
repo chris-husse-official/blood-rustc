@@ -3,7 +3,7 @@ namespace blood.rustimport
 
 /// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
 priv fn demo_view(types: str, functions: str) -> str {
-    "{\"schema_version\": 2, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+    "{\"schema_version\": 3, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
 }
 
 /// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
@@ -106,6 +106,29 @@ test "storage_is_whole_words" {
         let source = render(demo_view(types, ""))?.source
         assert source.contains("priv struct ARaw { priv words: [u64; $words] }")
         assert source.contains("priv struct BRaw { priv words: [u64; $words] }")
+    }
+}
+
+/// Up to four words of a `Copy` object cross in registers, as those of a plain value do. No word is left out: Rust makes the
+/// object from all of its storage.
+test "small_copy_objects_cross_as_words" {
+    let given = [
+        (0u64, "a0_0: u64", "b.raw.words[0]"), (12u64, "a0_0: u64, a0_1: u64", "b.raw.words[0], b.raw.words[1]"),
+        (32u64, "a0_0: u64, a0_1: u64, a0_2: u64, a0_3: u64", "b.raw.words[0], b.raw.words[1], b.raw.words[2], b.raw.words[3]"),
+        (33u64, "a0: BRaw", "b.raw"),
+    ]
+    for (size, declared, passed) in given {
+        let types = "{\"name\": \"B\", \"kind\": \"inline\", \"size\": $size}"
+        let functions: Vec<str> = [
+            demo_fn("", "by_value", demo_param("b", demo_named("B")), demo_returns(U64))
+            demo_fn("", "borrowed", demo_param("b", demo_ref("B", false)), demo_returns(U64))
+            demo_takes("maybe", demo_named("B"))
+        ]
+        let source = render(demo_view(types, std.text.join(functions, ", ")))?.source
+        for part in [
+            "priv fn by_value($declared) -> Reply", "Rust.by_value($passed)", "priv fn borrowed($declared) -> Reply",
+            "Rust.borrowed($passed)", "priv fn maybe(a0_some: bool, $declared) -> Reply", "Rust.maybe(x_given, ${passed.replace("b.raw", "x_raw")})",
+        ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
     }
 }
 
@@ -222,7 +245,7 @@ test "objects_by_value_leave_their_storage" {
 pub fn Rope.join(move this: Rope, by: Cut) -> std.Option<Rope> needs { Rust } {
     let slot = std.rust.slot<RopeRaw>()
     let Rope { cell: this_cell, pin: _ } = move this
-    let reply = Rust.Rope__join(mut slot.view_of_mut(), mut this_cell.view_of_mut(), by.raw)
+    let reply = Rust.Rope__join(mut slot.view_of_mut(), mut this_cell.view_of_mut(), by.raw.words[0], by.raw.words[1])
     assert reply.status == 0
     let out: [u64; 1] = [reply.word]
     if out[0] == 0 { .None } else { .Some(Rope { cell: move slot, pin: std.Pinned {} }) }
@@ -745,7 +768,7 @@ test "refuses_opaque_errors" {
 test "rejects_bad_schema" {
     let view = demo_view("", "")
     assert refusal(view) == "rendered"
-    assert refusal(view.replace("\"schema_version\": 2", "\"schema_version\": 7")) == "bad view: schema_version 7, and this Blood reads 2"
+    assert refusal(view.replace("\"schema_version\": 3", "\"schema_version\": 7")) == "bad view: schema_version 7, and this Blood reads 3"
     assert refusal("{").starts_with("bad view: ")
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")

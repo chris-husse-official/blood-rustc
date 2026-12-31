@@ -44,7 +44,8 @@ namespace blood.rustimport
 /// doesn't change with the types a crate exposes.
 priv const SERVICE: str = "Rust"
 
-/// A plain argument of more words than this is passed as a pointer to them. The driver knows the same number.
+/// A plain argument or a `Copy` object of more words than this is passed as a pointer to them. The driver knows the same
+/// number.
 priv const REGISTER_WORDS: u64 = 4
 
 pub struct Rendered {
@@ -1550,8 +1551,7 @@ fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u
             if known.def.kind is .Inline { .. } {
                 call.params.push("$name: ${type_text(p.type)}")
                 call.before.push("let $raw = if $name is .Some(some) { some.raw } else { $empty }")
-                call.declared.push("a$i: ${known.raw}")
-                call.passed.push(raw)
+                call.pass_inline(known, raw, i)
                 for n in 0..known.def.lifetimes {
                     if lends { call.add_lender(name, "some.lender_$n", Source { param: i, lifetime: .Some(n) }) }
                 }
@@ -1632,10 +1632,30 @@ fn Call.add_plain(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64)
 }
 
 fn Call.add_inline(mut call: Call, known: Known, name: str, i: u64, mutable: bool) {
-    let mode = if mutable { "mut " } else { "" }
-    call.params.push("$mode$name: ${blood.print.escape_ident(known.def.name)}")
-    call.declared.push("${mode}a$i: ${known.raw}")
-    call.passed.push("$mode$name.raw")
+    let type = blood.print.escape_ident(known.def.name)
+    if mutable {
+        call.params.push("mut $name: $type")
+        call.declared.push("mut a$i: ${known.raw}")
+        call.passed.push("mut $name.raw")
+    } else {
+        call.params.push("$name: $type")
+        call.pass_inline(known, "$name.raw", i)
+    }
+}
+
+/// Passes the bytes `raw` of a `Copy` object as words, if they are few: Rust has just written them one by one, and a copy
+/// of them all in one register would have to wait until they are in memory.
+fn Call.pass_inline(mut call: Call, known: Known, raw: str, i: u64) {
+    let count = if known.def.kind is .Inline { size, .. } { storage_words(size) } else { 0 }
+    if count > REGISTER_WORDS {
+        call.declared.push("a$i: ${known.raw}")
+        call.passed.push(raw.clone())
+        return
+    }
+    for k in 0..count {
+        call.declared.push("a${i}_$k: u64")
+        call.passed.push("$raw.words[$k]")
+    }
 }
 
 /// `name` without the `r#` that lets it be a name.
