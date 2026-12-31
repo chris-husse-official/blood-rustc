@@ -204,6 +204,8 @@ priv struct LayoutWalk {
     priv edge_tuple_item_visits: u64,
     /// Number of cached nominal tokens popped or emitted during nominal edge discovery.
     priv edge_nom_emit_visits: u64,
+    /// Number of member bodies encoded while closing SCCs.
+    priv scc_body_visits: u64,
     /// Non-root compound type encodings used strictly outside active SCC passes (`TyMode.Acyclic`).
     priv acyclic_tys: Map<u32, CachedTy>,
     priv acyclic_pool: buf<u8>,
@@ -313,6 +315,7 @@ priv fn new_layout_walk(identity: LayoutIdentity, cap: u64) -> LayoutWalk {
         ty_nom_seen: Set.new(),
         edge_tuple_item_visits: 0,
         edge_nom_emit_visits: 0,
+        scc_body_visits: 0,
         acyclic_tys: Map.new(),
         acyclic_pool: std.buf.new(),
         frame_tys: Map.new(),

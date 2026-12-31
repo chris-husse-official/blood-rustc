@@ -1,0 +1,164 @@
+/// Types that reach each other in cycles longer than the depth-first walk may follow: the answers
+/// joined from their parts, and what the checker then accepts and refuses of them.
+namespace blood.own;
+
+priv const TC_QUERIES: [TypeQ; 12] = [.Kind, .Copy, .Linear, .Reference, .HasStr, .HasParam, .OwnsNonText, .OwnsElements, .ImplicitCopy, .InlineCell, .OwnsStr, .HasClosure]
+
+priv fn tc_next(mut seed: u64, below: u64) -> u64 {
+    seed = std.u64.wrapping_mul(seed ^ (seed >> 29u64), 0xbf58476d1ce4e5b9u64) + 0x9e37u64
+    (seed >> 33u64) % below
+}
+
+/// `n` nominals whose fields are picked from: a number, text, a nominal, a list or an array of one,
+/// a view, a closure. `odd` adds what is rare in data: linear and copy types, cells, views, closures.
+priv fn tc_random_env(mut seed: u64, n: u64, odd: bool) -> blood.Sigs {
+    let slot: Vec<u32> = []
+    let defs: Vec<blood.Hash> = []
+    let sigs: Vec<blood.Sig> = []
+    let edges: Vec<Vec<Option<u32>>> = []
+    for i in 0..n {
+        let nodes: Vec<blood.TyNode> = [.Int { signed: false, bits: 64 }, .Str]
+        let count = 1u64 + tc_next(mut seed, 4u64)
+        let fields: Vec<blood.SigField> = []
+        for _ in 0..count {
+            let pick = tc_next(mut seed, if odd { 12u64 } else { 9u64 })
+            if pick >= 2u64 {
+                nodes.push(tt_named0(tc_next(mut seed, n).to_u16()))
+                let last: blood.TyId = blood.Ordinal.of(nodes.len() - 1u64)
+                if pick >= 4u64 && pick < 7u64 { nodes.push(.Buf { elem: last }) }
+                if pick == 7u64 { nodes.push(.Tuple { items: [last, blood.Ordinal.of(1u64)] }) }
+                if pick == 8u64 { nodes.push(.Array { elem: last, len: 3 }) }
+                if pick == 9u64 { nodes.push(.View { elem: last }) }
+                if pick == 10u64 { nodes.push(.Mut { elem: last }) }
+                if pick == 11u64 { nodes.push(.Closure { params: [], ret: blood.Ordinal.of(0u64), forwards_fails: false }) }
+            }
+            let ty: blood.TyId = if pick < 2u64 { blood.Ordinal.of(pick) } else { blood.Ordinal.of(nodes.len() - 1u64) }
+            fields.push(blood.SigField { name: "f", ty, has_default: false, private: false })
+        }
+        let rare = if odd { tc_next(mut seed, 12u64) } else { 11u64 }
+        let ownership: blood.DeclOwnership = if rare == 0u64 { .Linear } else if rare < 3u64 { .Copy } else { .Affine }
+        let origin = blood.NominalOrigin { a: 7707u64, b: i }
+        let node: blood.SigNode = if tc_next(mut seed, 3u64) == 0u64 {
+            .Struct { origin, fields: move fields, ownership, interior_mut: rare == 3u64 }
+        } else {
+            .Enum { origin, variants: [blood.SigVariant { name: "Nothing", fields: [] }, blood.SigVariant { name: "Some", fields: move fields }], ownership }
+        }
+        slot.push(i.to_u32())
+        defs.push(blood.Hash { a: 7707u64, b: i, c: 0u64, d: 0u64 })
+        sigs.push(blood.Sig { hash: blood.zero_hash(), types: blood.Types { nodes: move nodes }, generics: [], node: move node })
+        edges.push([.Some(k.to_u32()) for k in 0..n])
+    }
+    blood.Sigs { slot: move slot, defs: move defs, sigs: move sigs, edges: move edges, names: ["p.T${i}" for i in 0..n] }
+}
+
+priv fn tc_walk(g: TypeGrants, types: blood.Types, env: blood.Sigs, q: TypeQ, ty: blood.TyId) -> Option<u8> {
+    let m = type_memo_new()
+    let open = open_kind_new()
+    let stack: Vec<StackFrame> = [StackFrame { id: 0u32, q: CrossingQ.Portable, guards: 0u32 }]
+    try { .Some(walk_basic_in(g, types, env, 0u32, q, mut m, mut stack, mut open, 0u32, ty, 0u32, 0u32)?.value) }
+    catch { blood.Unsupported { .. } => .None }
+}
+
+test "type component: joined parts answer as the depth-first walk does" {
+    let seed = 4711u64
+    let joined = 0u64
+    let refused = 0u64
+    for round in 0..400u64 {
+        let n = 2u64 + round % 7u64
+        let env = tc_random_env(mut seed, n, round % 2u64 == 1u64)
+        let types = blood.Types { nodes: [tt_named0(i.to_u16()) for i in 0..n] }
+        let g = type_grants(blood.zero_hash(), types, env, [], [])
+        let m = type_memo_new()
+        for i in 0..n {
+            let ty: blood.TyId = blood.Ordinal.of(i)
+            let kept = tm_keep_component(g, types, env, 0u32, mut m, 0u32, ty)
+            let walked = tc_walk(g, types, env, .Kind, ty)
+            if !kept {
+                // Refused by both, or left to the walk because it reaches no cycle.
+                if walked is .None { refused += 1u64 } else { assert round % 2u64 == 1u64 || tc_walk(g, types, env, .Packet, ty) != .Some(2u8) }
+                continue
+            }
+            assert walked is .Some(_)
+            joined += 1u64
+            let at = ArgKey { home: 0u32, ty }
+            for q in TC_QUERIES {
+                let walked = tc_walk(g, types, env, q, ty)
+                match tm_find(m, q, at, 0u32) {
+                    .Some(w) => assert walked == .Some(w.value)
+                    // Left to the walk: text behind a view, and a copy of a closure.
+                    .None => assert q is .HasStr || q is .Copy
+                }
+            }
+        }
+    }
+    assert joined > 200u64
+    assert refused > 100u64
+}
+
+/// A ring of `n` enums and `n` structs, so that a path round it is `2 * n` deep. The last struct also
+/// holds `last`, put in that struct's own table.
+priv fn tc_ring(n: u64, last: blood.TyNode) -> blood.Sigs {
+    let slot: Vec<u32> = []
+    let defs: Vec<blood.Hash> = []
+    let sigs: Vec<blood.Sig> = []
+    let edges: Vec<Vec<Option<u32>>> = []
+    for i in 0..2u64 * n {
+        let next = (i + 1u64) % (2u64 * n)
+        let nodes: Vec<blood.TyNode> = [.Int { signed: false, bits: 64 }, .Str, tt_named0(0u16)]
+        let fields: Vec<blood.SigField> = [blood.SigField { name: "next", ty: blood.Ordinal.of(2u64), has_default: false, private: false }]
+        if i + 1u64 == 2u64 * n {
+            nodes.push(last.clone())
+            fields.push(blood.SigField { name: "last", ty: blood.Ordinal.of(3u64), has_default: false, private: false })
+        }
+        let origin = blood.NominalOrigin { a: 7708u64, b: i }
+        let node: blood.SigNode = if i % 2u64 == 1u64 { .Struct { origin, fields: move fields, ownership: .Affine, interior_mut: false } } else {
+            let text = blood.SigField { name: "text", ty: blood.Ordinal.of(1u64), has_default: false, private: false }
+            .Enum { origin, variants: [blood.SigVariant { name: "Leaf", fields: [text] }, blood.SigVariant { name: "Node", fields: move fields }], ownership: .Affine }
+        }
+        slot.push(i.to_u32())
+        defs.push(blood.Hash { a: 7708u64, b: i, c: 0u64, d: 0u64 })
+        sigs.push(blood.Sig { hash: blood.zero_hash(), types: blood.Types { nodes: move nodes }, generics: [], node: move node })
+        edges.push([.Some(next.to_u32())])
+    }
+    blood.Sigs { slot: move slot, defs: move defs, sigs: move sigs, edges: move edges, names: ["p.R${i}" for i in 0..2u64 * n] }
+}
+
+test "type component: a ring of 150 types is owned data, whichever of them is asked first" {
+    let env = tc_ring(75u64, .Bool)
+    for first in [0u16, 1u16, 77u16, 149u16] {
+        let types = blood.Types { nodes: [tt_named0(first), .Buf { elem: blood.Ordinal.of(0u64) }, .Tuple { items: [blood.Ordinal.of(1u64), blood.Ordinal.of(0u64)] }] }
+        let g = type_grants(blood.zero_hash(), types, env, [], [])
+        let m = type_memo_new()
+        for own in type_own_tail(g, types, env, mut m, 0u64) {
+            assert own.kind_refused is .None && own.kind is .Owner
+            assert own.copyable && !own.implicit_copy && !own.linear && !own.holds_ref
+            assert own.owns_str && own.owns_non_text && !own.has_param && !own.inline_cell && !own.has_closure
+        }
+    }
+}
+
+test "type component: one view, unique pointer or closure in a ring of 150 types is found from every one" {
+    let number: blood.TyId = blood.Ordinal.of(0u64)
+    for last in [blood.TyNode.View { elem: number }, blood.TyNode.Mut { elem: number }, blood.TyNode.Closure { params: [], ret: number, forwards_fails: false }] {
+        let env = tc_ring(75u64, last)
+        let types = blood.Types { nodes: [tt_named0(0u16), tt_named0(149u16)] }
+        let g = type_grants(blood.zero_hash(), types, env, [], [])
+        let m = type_memo_new()
+        for own in type_own_tail(g, types, env, mut m, 0u64) {
+            assert own.holds_ref
+            assert own.copyable == (last is .View)
+            assert own.has_closure == (last is .Closure)
+        }
+    }
+}
+
+test "type component: a struct that contains itself stays refused" {
+    let env = tc_ring(75u64, tt_named0(1u16))
+    env.edges[149] = [.Some(0u32), .Some(149u32)]
+    let types = blood.Types { nodes: [tt_named0(0u16)] }
+    let g = type_grants(blood.zero_hash(), types, env, [], [])
+    let m = type_memo_new()
+    let own = type_own_tail(g, types, env, mut m, 0u64)
+    assert own[0].kind_refused is .Some(_)
+    assert own[0].holds_ref && own[0].linear && !own[0].copyable
+}
