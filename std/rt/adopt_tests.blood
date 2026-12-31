@@ -40,6 +40,26 @@ test "a list of any length" {
     }
 }
 
+@derive(Copy, Eq)
+@repr(C)
+priv struct Three { priv a: u64, priv b: u32, priv c: u32, priv d: f64 }
+
+/// The size of an element is up to the crate. Only its alignment has a limit.
+test "a list of structs of any length" {
+    for len in [1u64, 3, 170, 171, 20_000] {
+        let block = rt_alloc_host((len + 5) * 24)
+        for i in 0..len {
+            rt_store_u64(block, i * 24, i)
+            rt_store_u64(block, i * 24 + 8, (i << 32) + 7)
+            rt_store_u64(block, i * 24 + 16, 0)
+        }
+        let list = std.rust.vec<Three>(block, len, len + 5)
+        for _ in 0..1000 { list.push(Three { a: 1, b: 2, c: 3, d: 4.0 }) }
+        assert list.len() == len + 1000 && list[len + 999] == Three { a: 1, b: 2, c: 3, d: 4.0 }
+        for i in 0..len { assert list[i] == Three { a: i, b: 7, c: i.to_u32(), d: 0.0 } }
+    }
+}
+
 /// One allocation at most, and nothing for a text that fits in the `str` itself.
 test "allocations" {
     for (len, want) in [(0u64, 0u64), (23, 0), (24, 1), (5000, 1)] {
