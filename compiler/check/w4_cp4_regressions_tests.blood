@@ -1020,6 +1020,33 @@ test "W3 R3.6 a spliced block reading its captured slice passes beside a view of
     assert cp4(src, 5216) == "ok 3"
 }
 
+/// `@inline` functions that take a block and view an owned value. `kept` is called with a closure of `each`'s own, so that
+/// the caller's block ends up in a closure, too.
+priv const CP4_EACH: str = "@inline(never) fn kept(f: |u64| -> u64) -> u64 { f(1u64) + f(2u64) }\n@inline fn each(b: Big, f: |u64| -> u64) -> u64 { kept(|x: u64| -> u64 { f(x) + b.n }) }\n@inline fn once(b: Big, f: |u64| -> u64) -> u64 { let r = f(1u64); r + b.n }\nfn done(move b: Big) -> u64 { let Big { n } = b; n }\n"
+
+test "a block passes to an inline call the value that the inline call around it views" {
+    let seed: u64 = 5230
+    for what in ["struct Big { n: u64 }", "linear struct Big { n: u64 }"] {
+        for call in ["each", "once"] {
+            seed += 1
+            // The value is still the caller's after the calls.
+            let src = "$what\n${CP4_EACH}fn entry() -> u64 {\n    let b = Big { n: 3u64 }\n    let r = $call(b, |x: u64| -> u64 { $call(b, |y: u64| -> u64 { x + y + b.n }) })\n    r * 10u64 + done(move b)\n}\n"
+            assert cp4(src, seed) == if call == "each" { "ok 423" } else { "ok 113" }
+        }
+    }
+}
+
+test "a block in such a call neither changes nor takes the value" {
+    let seed: u64 = 5240
+    for call in ["each", "once"] {
+        seed += 3
+        let start = "struct Big { n: u64 }\n${CP4_EACH}fn entry() -> u64 {\n    let b = Big { n: 3u64 }\n    $call(b, |x: u64| -> u64 {"
+        assert cp4("$start $call(b, |y: u64| -> u64 { b = Big { n: 9u64 }; x + y }) })\n}\n", seed) == "rejected call_aliases in cp4.entry"
+        assert cp4("$start b = Big { n: 9u64 }; x })\n}\n", seed + 1) == "rejected call_aliases in cp4.entry"
+        assert cp4("$start x + done(move b) })\n}\n", seed + 2).starts_with("rejected ")
+    }
+}
+
 test "W3 R3.6 two block literals that write one another's capture are refused" {
     // The captures stand beside each other as arguments do: capture 1 writes what capture 0 reads.
     let src = "@inline fn pair(f: || -> u64, g: || -> u64) -> u64 { let a = f(); let b = g(); a + b }\nfn entry() -> u64 { let x = 1u64; pair(|| x, || -> u64 { x = 2u64; 0u64 }) }\n"

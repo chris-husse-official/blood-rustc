@@ -178,22 +178,31 @@ fn pick(v: std.Vec<Holder>) -> view Holder from { v } { v[0] }
 
     // `mut` formal (`RootCap.Inout`, conservatively treated as takeable because caller-side
     // `want_own` can take it even though dead-use promotion cannot) and block-taking `@inline`
-    // forwarding of an owned local (caller place differs from callee `LocalId` 0) stay caught.
+    // forwarding of a moved owned local (caller place differs from callee `LocalId` 0) stay caught.
     let mut_imp = "pub fn probe(mut v: std.Vec<Item>) { let iv: view Item = v[0]; hold_u(iv) { let v2 = v; let _ = std.Vec.len<Item>(v2) } }"
     let p_mi = compile_probe_expanded("${hdr}${mut_imp}", ".probe")?
     assert p_mi.cfg.spliced_calls.len() == 1 && p_mi.verdict == "call_aliases"
 
+    // `fwd` only views `v`, so `v2` is one more view of it, wherever `fwd` is expanded.
     let fwd_def = "@inline fn fwd(v: std.Vec<Item>, k: () -> ()) { let iv: view Item = v[0]; hold_u(iv) { let v2 = v; let _ = std.Vec.len<Item>(v2) }; k() }\n"
     let inl_fwd = "${fwd_def}pub fn probe(pad: u64, move v: std.Vec<Item>) -> u64 { fwd(v) { let _ = pad }; pad }"
     let p_if = compile_probe_expanded_raw("${hdr}${inl_fwd}", ".probe")?
-    assert p_if.cfg.spliced_calls.len() >= 2 && p_if.verdict == "call_aliases"
+    assert p_if.cfg.spliced_calls.len() >= 2 && p_if.verdict == "accepted"
+
+    let fwd_mv = "@inline fn fwd_m(move v: std.Vec<Item>, k: () -> ()) { let iv: view Item = v[0]; hold_u(iv) { let v2 = v; let _ = std.Vec.len<Item>(v2) }; k() }\npub fn probe(pad: u64, move v: std.Vec<Item>) -> u64 { fwd_m(move v) { let _ = pad }; pad }"
+    let p_fm = compile_probe_expanded_raw("${hdr}${fwd_mv}", ".probe")?
+    assert p_fm.cfg.spliced_calls.len() >= 2 && p_fm.verdict == "call_aliases"
 
     // Unexpanded `ExpandCfgBody` (matching `query/stage/body.blood`): splice-added block literal
-    // (`ci >= first`) containing an inner `@inline` call whose `x_bind` rewrites `Use.View(v)` into
-    // `Use.Value(v)` + `Op.Fill`, and one containing a nested inline `move v`.
+    // (`ci >= first`) containing an inner `@inline` call that views what the outer call views, one
+    // whose inner call takes it, and one containing a nested inline `move v`.
     let raw_peek = "@inline fn peek(x: std.Vec<Item>, k: () -> ()) { let _ = std.Vec.len<Item>(x); k() }\n@inline fn fwd_p(v: std.Vec<Item>, k: () -> ()) { let iv: view Item = v[0]; hold_u(iv) { peek(v) {} }; k() }\npub fn probe(move v: std.Vec<Item>) { fwd_p(v) {} }"
     let p_rp = compile_probe_expanded_raw("${hdr}${raw_peek}", ".probe")?
-    std.r#test.assert_msg(p_rp.cfg.spliced_calls.len() >= 3 && p_rp.verdict == "call_aliases", "raw_peek sc=${p_rp.cfg.spliced_calls.len()} v=${p_rp.verdict}")
+    std.r#test.assert_msg(p_rp.cfg.spliced_calls.len() >= 3 && p_rp.verdict == "accepted", "raw_peek sc=${p_rp.cfg.spliced_calls.len()} v=${p_rp.verdict}")
+
+    let raw_take = "@inline fn eat(move x: std.Vec<Item>, k: () -> ()) { let _ = std.Vec.len<Item>(x); k() }\n@inline fn fwd_e(move v: std.Vec<Item>, k: () -> ()) { let iv: view Item = v[0]; hold_u(iv) { eat(move v) {} }; k() }\npub fn probe(move v: std.Vec<Item>) { fwd_e(move v) {} }"
+    let p_rt = compile_probe_expanded_raw("${hdr}${raw_take}", ".probe")?
+    std.r#test.assert_msg(p_rt.cfg.spliced_calls.len() >= 3 && p_rt.verdict == "call_aliases", "raw_take sc=${p_rt.cfg.spliced_calls.len()} v=${p_rt.verdict}")
 
     let raw_nest = "@inline fn fwd_n(move v: std.Vec<Item>, k: () -> ()) -> std.Vec<Item> { let iv: view Item = v[0]; let r = hold(iv) { run_r() { move v } }; k(); r }\npub fn probe(move v: std.Vec<Item>) -> std.Vec<Item> { fwd_n(move v) {} }"
     let p_rn = compile_probe_expanded_raw("${hdr}${raw_nest}", ".probe")?
