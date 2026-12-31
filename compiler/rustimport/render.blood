@@ -353,7 +353,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
         .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } | .Closure(_) => 0
         .Value { .. } => fail bad_view("a field has the type of a type parameter")
         .Unit => 0
-        .Scalar(_) | .Char | .Ordering => 1
+        .Scalar(_) | .Char | .Duration | .Ordering => 1
         .Tuple(parts) => {
             let sum: u64 = 0
             for part in parts { sum += field_words(view, index, part, depth)? }
@@ -591,6 +591,7 @@ priv fn type_text(type: TypeUse) -> str {
         .Element(name) => blood.print.escape_ident(name)
         .Stream(of) => type_text(of.view())
         .Char => "std.text.Char"
+        .Duration => "std.time.Duration"
         .List { of, .. } => "std.Vec<${type_text(of.view())}>"
         .Boxed(of) => "std.Box<${type_text(of.view())}>"
         .Outcome { ok, error } => "std.Result<${type_text(ok.view())}, ${type_text(error.view())}>"
@@ -684,7 +685,7 @@ priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: V
 /// The words of a type the source has. An object has none: it is in its own slot.
 priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     match type {
-        .Scalar(_) | .Char | .Ordering | .Ref { .. } => 1
+        .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
         .Text | .Slice { .. } => 2
         .OwnedText | .OwnedList { .. } => 3
         .Element(_) => ELEMENT_WORDS
@@ -712,6 +713,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
         .Scalar(name) => scalar_of_word(name, word)
         // Traps if it is no character.
         .Char => "std.text.Char($word.to_u32())"
+        .Duration => "std.time.Duration { ns: $word.to_i64() }"
         .Tuple(parts) => {
             let (values, at, lent): (Vec<str>, u64, u64) = ([], offset, 0)
             for part in parts {
@@ -790,6 +792,7 @@ priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> 
     match type {
         .Scalar(name) => .Some([scalar_word(name, value)])
         .Char => .Some(["$value.to_u64()"])
+        .Duration => .Some(["$value.ns.to_u64()"])
         .Tuple(_) | .Array { .. } => {
             let words: Vec<str> = []
             for (of, part) in parts_of(type, value) {
@@ -818,6 +821,7 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
     match type {
         .Scalar(name) => ["$words[$at] = ${scalar_word(name, value)}"]
         .Char => ["$words[$at] = $value.to_u64()"]
+        .Duration => ["$words[$at] = $value.ns.to_u64()"]
         .Tuple(_) | .Array { .. } => {
             let (lines, next): (Vec<str>, u64) = ([], offset)
             for (of, part) in parts_of(type, value) {
@@ -1119,7 +1123,7 @@ priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, L
 /// The opaque types in the result, in its order. Fails if Blood can't take the result.
 priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImportFault, LeftOut } {
     match type {
-        .Unit | .Scalar(_) | .Char | .Ordering | .OwnedText | .OwnedList { .. } | .Element(_) | .Value { .. } => []
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Element(_) | .Value { .. } => []
         .Stream(of) => {
             need_streamed(krate, of.view())?
             []
@@ -1244,7 +1248,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
         }
         .Element(_) => call.add_element(krate, p.type, i)
         .Tuple(_) | .Array { .. } if holds_element(p.type) => call.add_element(krate, p.type, i)
-        .Unit | .Ordering | .Char | .Tuple(_) | .Array { .. } => call.add_plain(krate, p, p.type, i)?
+        .Unit | .Ordering | .Char | .Duration | .Tuple(_) | .Array { .. } => call.add_plain(krate, p, p.type, i)?
         .Value { .. } => call.add_value(krate, p.type, i)
         .Named { name: of, .. } => {
             let known = krate.known(of)?

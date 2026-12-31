@@ -108,6 +108,8 @@ priv enum TypeUse {
     /// sets stand in no other place.
     Stream { of: Box<TypeUse> }
     Char
+    /// `core::time::Duration`, which is `std.time.Duration`
+    Duration
     /// `flat` if the elements are one block, laid out as in C.
     List { of: Box<TypeUse>, flat: bool }
     Boxed { of: Box<TypeUse> }
@@ -370,6 +372,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "element" => .Element { name: read_name(c)? }
         "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
         "char" => .Char
+        "duration" => .Duration
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
         "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?)?), error: Box.new(read_type_use(c.field("error")?)?) }
         "tuple" => {
