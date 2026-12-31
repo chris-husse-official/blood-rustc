@@ -1410,7 +1410,8 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
         }
         if repaired { continue }
         let overlapped = check_overlap(ctx.domains, ctx.flow, li, at.path)
-        let sole = (meta.kind == .Mut && !meta.handed_out) || meta.alone
+        let sole = (meta.kind == .Mut && !meta.handed_out)
+            || (meta.alone && (at.exclusive || own_path_leads_to_linear(ctx.g, ctx.env, ctx.domains, at.path)))
         if !overlapped {
             if !opaque || (!at.exclusive && !sole) { continue }
             if slot_only && (at.refill is .Some || meta.kind is .View) { continue }
@@ -1453,7 +1454,7 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
                 let holder_is_owner = held is Option.Some && held == owner
                 let view_holder = if holder_is_owner { Option<u32>.None } else { held }
                 let named_lender = if holder_is_owner && lender != owner { lender } else { Option<u32>.None }
-                out.diags.push(CheckDiag { code: blood.Code.LiveView, site: ctx.g.op_site(at.id), why: Why.Loan { local: owner, lender: named_lender, view_holder, borrow_op: Option.Some(meta.site) } })
+                out.diags.push(CheckDiag { code: blood.Code.LiveView, site: ctx.g.op_site(at.id), why: Why.Loan { local: owner, lender: named_lender, view_holder, borrow_op: Option.Some(meta.site) }, reads: !at.exclusive })
             }
             found = true
             break

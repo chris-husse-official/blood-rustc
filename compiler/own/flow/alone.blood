@@ -46,6 +46,48 @@ priv fn flow_uses_open(ctx: FlowLoanCtx, op: blood.cfg.OpId, args: [blood.cfg.Ar
     false
 }
 
+/// Whether an `alone` borrow keeps the place `path` from being read, too: if its value may lead to a linear one, or is
+/// a private part of one. A number or a text that a linear value shows to everybody is Blood's own, whoever borrows the
+/// whole. What it keeps for itself may be the object of another language, or say where that is.
+priv fn own_path_leads_to_linear(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, path: OwnPathId) -> bool {
+    let place = d.tree.paths[blood.Ordinal.index(path)]
+    let ty = match place.root {
+        .Local { local } => g.local_of(local).ty
+        .Temp { temp } => g.temp_ty(temp)
+        .Arena => return true
+    }
+    let memo = type_memo_new()
+    let at = ArgKey { home: 0u32, ty }
+    for step in place.steps {
+        if own_step_is_private(g, env, mut memo, at, step) && own_key_leads_to_linear(g, env, mut memo, at) { return true }
+        at = own_project_step(g.header.hash, g.types, env, mut memo, at, step) ?? return true
+    }
+    own_key_leads_to_linear(g, env, mut memo, at)
+}
+
+priv fn own_key_leads_to_linear(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, at: ArgKey) -> bool {
+    let seen: Vec<u32> = []
+    let visits: u64 = 0
+    own_linear_reach_key(g, env, mut memo, at, mut seen, 0u32, mut visits) != .No
+}
+
+/// Whether `step` goes to a field that not everybody who has the value at `start` may read, or can't be told.
+priv fn own_step_is_private(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, start: ArgKey, step: blood.PathStep) -> bool {
+    let index = match step {
+        .Element | .Deref | .VariantField => return false
+        .Field { index } | .UnionField { index } => index.to_u64()
+    }
+    let dh = g.header.hash
+    let at = own_unwrap_refined(dh, g.types, env, mut memo, start) ?? return true
+    let node = try { tm_node(dh, g.types, env, 0, memo, at.home, at.ty)? } catch { blood.Unsupported { .. } => return true }
+    if node is .Tuple { .. } { return false }
+    let id = try { tm_open(dh, g.types, env, 0, mut memo, at)? } catch { blood.Unsupported { .. } => return true }
+    let TypeTable.Sig { row } = memo.keys[id.to_u64()].table else { return true }
+    if row.to_u64() >= env.sig_count() { return true }
+    let .Struct { fields, .. } = env.sig_view(row.to_u64()).node else { return true }
+    index >= fields.len() || fields[index].private
+}
+
 /// What `ty` of the body `g` leads to. Whatever can't be told leads to a linear value.
 priv fn own_linear_reach(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, mut memo: TypeMemo, ty: blood.TyId) -> LinearReach {
     let ti = blood.Ordinal.index(ty)

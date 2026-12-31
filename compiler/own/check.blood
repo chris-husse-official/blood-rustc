@@ -6,6 +6,8 @@ pub struct CheckDiag {
     site: blood.Site
     why: Why = Why.Plain
     from_closure: Option<u32> = Option<u32>.None
+    /// The access that a live loan refuses only reads.
+    priv reads: bool = false
 }
 
 /// The outer capture blamed by a `Why.Worker` rejection, keyed by its presentation index

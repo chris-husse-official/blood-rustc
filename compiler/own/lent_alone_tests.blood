@@ -68,11 +68,11 @@ test "what_a_mut_linear_argument_lends_is_alone" {
 
 /// The verdict on the function `f` in `src`, which stands beside `ALONE`.
 priv fn alone_fn(src: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
-    compile_probe_closed("${STRICT_STD}${P0_STD}namespace p\n${ALONE}$src", "f")?.verdict
+    compile_probe_closed_home("${STRICT_STD}${P0_STD}namespace p\n${ALONE}$src", "f")?.verdict
 }
 
 /// Holds if each of `all`, after `before`, gets the verdict `want`.
-priv fn alone_fns(before: str, all: [str], want: str) needs { std.r#test.Asserts } fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+priv fn alone_fns(before: str, all: [str], want: str) needs { std.r#test.Asserts } fails { std.Malformed, NotFound } {
     let other = ""
     for src in all {
         let said = try { alone_fn("$before$src")? } catch {
@@ -81,6 +81,7 @@ priv fn alone_fns(before: str, all: [str], want: str) needs { std.r#test.Asserts
                 for a in diags[0].args { if a is .Word { text } { words.push(" $text") } }
                 "rejected: ${blood.code_name(diags[0].code)}$words"
             }
+            blood.Unsupported { rule } => "unsupported: $rule"
             _ => ?
         }
         if said != want { other.push("\n$src: $said") }
@@ -138,4 +139,39 @@ pub fn least<T: Order>(mut p: Pool<T>) -> view T from { p } { p.hits += 1; p.one
         "pub fn f<T: Order>(mut p: Pool<T>) -> bool { let v = least(mut p); Order.before(v, p.one) }",
         "pub fn f(mut p: Pool<u64>) -> u64 { let v = at(mut p); both(v, count(p)) }",
     ], "accepted")?
+}
+
+/// Only a linear value has to be left alone. What lies next to it or belongs to it, and leads to none, is Blood's.
+test "what_leads_to_no_linear_value_stays_readable" {
+    let file = """
+pub linear struct File { priv fd: u64, pub path: str, pub buf: Vec<u8>, pub at: u64, pub tree: Tree, pub names: Vec<str> }
+pub fn line(mut f: File) -> [u8] from { f } needs { Mem } { Mem.lend(mut f.tree) }
+pub fn size(f: File) -> u64 { f.at }
+pub fn File.number(f: File) -> u64 { f.fd }
+pub fn Shared.mark(s: Shared) -> u64 { s.p }
+pub fn length(s: str) -> u64 { let _ = s; 1 }
+pub struct Reader { pub f: File, pub lines: u64, pub rows: [Tree] }
+pub fn next(mut r: Reader) -> [u8] from { r } needs { Mem } { r.lines += 1; line(mut r.f) }
+"""
+    alone_fns(file, [
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); let n = f.at; n + use8(l) }",
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); let n = length(f.path); n + use8(l) }",
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); let n = f.buf.len(); n + use8(l) }",
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); let n = length(f.names[0]); n + use8(l) }",
+        "pub fn f(mut r: Reader) -> u64 needs { Mem } { let l = next(mut r); let n = r.lines + length(r.f.path); n + use8(l) }",
+        "pub fn f(mut fs: [File]) -> u64 needs { Mem } { let l = line(mut fs[0]); let n = length(fs[0].path); n + use8(l) }",
+    ], "accepted")?
+    alone_fns(file, [
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); let n = Mem.peek(f.tree); n + use8(l) }",
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); let n = size(f); n + use8(l) }",
+        "pub fn f(mut r: Reader) -> u64 needs { Mem } { let l = next(mut r); let n = size(r.f); n + use8(l) }",
+        "pub fn f(mut r: Reader) -> u64 needs { Mem } { let l = next(mut r); let n = first(r.rows); n + use8(l) }",
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); f.at = 1; use8(l) }",
+        // Its private parts are itself, although only its methods read them.
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); let n = File.number(f); n + use8(l) }",
+        "pub fn f(mut s: Shared) -> u64 needs { Mem } { let l = Mem.part(mut s); let n = Shared.mark(s); n + use8(l) }",
+        "pub fn f(mut fs: Vec<File>) -> u64 needs { Mem } { let l = line(mut fs[0]); let n = File.number(fs[0]); n + use8(l) }",
+        "pub fn f(mut fs: [File]) -> u64 needs { Mem } { let l = line(mut fs[0]); let n = File.number(fs[0]); n + use8(l) }",
+        "pub fn f(mut f: File) -> u64 needs { Mem } { let l = line(mut f); f.path = \"x\"; use8(l) }",
+    ], "live_view")?
 }

@@ -26,8 +26,9 @@
 //   `impl<K: std.Show, V: std.Show> std.Show for std.BTreeMap<K, V>`.
 // - A view that a call lends out of a `mut` or `move` argument with a `linear`
 //   value in it or behind it (`mut xs: [Linear]`, a struct holding such a slice)
-//   keeps the argument from being read while the view lives, not only from being
-//   written (`live_view`). End the view first, or copy what it shows.
+//   keeps that value from being read while the view lives, not only from being
+//   written (`live_view`). Public fields that lead to none stay readable.
+//   End the view first, or copy what it shows.
 // - Bare and `@derive` `impl` blocks whose trait, trait type arguments,
 //   target type, or generic bounds reference a private (`priv`) declaration
 //   are now hidden across packages (even if a `pub` signature previously
