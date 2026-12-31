@@ -406,6 +406,7 @@ impl<T: std.Ord + ?Discard> std.Ord for std.Vec<T> {
 }
 impl<T: std.Hash + ?Discard> std.Hash for std.Vec<T> {
     @inline fn hash(v: Self) -> u64 { v.view_of().hash() }
+    @inline fn hash_into(v: Self, mut to: std.HashInput) { std.Hash.hash_into<[T]>(v.view_of(), mut to) }
 }
 /// Prints the items as the list literal source writes them, `[1, 2, 3]`, each through its own
 /// `Show`, so `@derive(std.Show)` takes a `Vec` field.

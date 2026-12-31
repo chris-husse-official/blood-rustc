@@ -1,0 +1,57 @@
+/// How a value ends that no scope holds.
+namespace std
+
+/// What holds a value for a while without knowing its type, such as a container of a Rust library, asks this trait to
+/// end it: a `HashMap<u64, Session>` that is dropped ends each `Session`.
+///
+/// Every type that is `Clone` and `Storable` has it, and ends as it does in a scope. A `linear` value and whatever holds
+/// one say how they end: an object of a Rust library does, a type of your own gets it with `@derive(std.Ends)`, which
+/// ends each field, or with an impl.
+///
+/// An impl for a type that is `Clone` is not asked: such a value may be copied or dropped anywhere, so what it holds has
+/// to say how it ends.
+@deriver(std.meta.derive_ends)
+pub trait std.Ends {
+    fn end(move x: Self);
+
+    /// Puts a copy of `x` to where Rust waits for one. That is for types that are `Clone`, and no other is asked.
+    fn duplicate(x: Self, to: std.rust.CopyPlace) {
+        let _ = x
+        let _ = to
+        assert false
+    }
+}
+
+impl<T: std.Clone + std.Storable> std.Ends for T {
+    @inline fn end(move x: T) { let _ = move x }
+    @inline fn duplicate(x: T, to: std.rust.CopyPlace) { std.rust.put_copy<T>(x, to) }
+}
+
+impl<T: std.Ends + ?Discard> std.Ends for Option<T> {
+    fn end(move x: Option<T>) { match move x { .Some(value) => std.Ends.end(move value), .None => () } }
+}
+
+impl<T: std.Ends + ?Discard> std.Ends for Vec<T> {
+    fn end(move x: Vec<T>) { for one in move x { std.Ends.end(move one) } }
+}
+
+impl<T: std.Ends + std.Storable + ?Discard> std.Ends for Box<T> {
+    fn end(move x: Box<T>) { std.Ends.end(move std.Box.into_inner(move x)) }
+}
+
+impl<A: std.Ends + ?Discard, B: std.Ends + ?Discard> std.Ends for (A, B) {
+    fn end(move x: (A, B)) {
+        let (a, b) = move x
+        std.Ends.end(move a)
+        std.Ends.end(move b)
+    }
+}
+
+impl<A: std.Ends + ?Discard, B: std.Ends + ?Discard, C: std.Ends + ?Discard> std.Ends for (A, B, C) {
+    fn end(move x: (A, B, C)) {
+        let (a, b, c) = move x
+        std.Ends.end(move a)
+        std.Ends.end(move b)
+        std.Ends.end(move c)
+    }
+}

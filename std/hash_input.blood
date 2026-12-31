@@ -1,0 +1,67 @@
+/// What a hash function with a secret of its own gets of a key.
+namespace std
+
+/// The most words that [[HashInput]] holds without a buffer.
+priv const HASH_INPUT_INLINE: u64 = 8
+
+/// The words that a key is made of, in the order in which [[std.Hash.hash_into]] gives them. Two keys that are the same
+/// give the same words, and two that differ give others, as far as their types say.
+///
+/// A digest of [[std.Hash.hash]] knows no secret, so whoever chooses the keys can find many with the same one, and no
+/// secret that is mixed in later parts them again. A hash function that must not be guessed takes the words instead.
+pub struct std.HashInput {
+    priv first: [u64; 8],
+    priv count: u64,
+    /// All of them once there are more than fit into `first`.
+    priv all: Vec<u64>,
+}
+
+@inline
+pub fn std.HashInput.new() -> std.HashInput { std.HashInput { first: [0; 8], count: 0, all: [] } }
+
+/// Adds one word.
+@inline
+pub fn std.HashInput.word(mut to: std.HashInput, word: u64) {
+    if to.count < HASH_INPUT_INLINE {
+        to.first[to.count] = word
+        to.count += 1
+    } else { hash_input_more(mut to, word) }
+}
+
+@inline(never)
+priv fn hash_input_more(mut to: std.HashInput, word: u64) {
+    if to.count == HASH_INPUT_INLINE && to.all.is_empty() {
+        to.all.reserve(4 * HASH_INPUT_INLINE)
+        for one in to.first { to.all.push(one) }
+    }
+    to.all.push(word)
+    to.count += 1
+}
+
+/// Adds the number of bytes and the bytes, so that what comes next is not taken for a part of them.
+pub fn std.HashInput.bytes(mut to: std.HashInput, bytes: [u8]) {
+    let count = bytes.len
+    std.HashInput.word(mut to, count)
+    let at: u64 = 0
+    while count - at >= 8 {
+        std.HashInput.word(mut to, std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    if at < count {
+        let last: u64 = 0
+        for i in at..count { last = last | (bytes[i].to_u64() << (8 * (i - at))) }
+        std.HashInput.word(mut to, last)
+    }
+}
+
+/// All words, in a buffer.
+pub fn std.HashInput.into_list(move to: std.HashInput) -> Vec<u64> {
+    let std.HashInput { first, count, all } = move to
+    if count <= HASH_INPUT_INLINE { first[0..count].to_vec() } else { all }
+}
+
+/// The words so far.
+@inline
+pub fn std.HashInput.words(to: std.HashInput) -> [u64] from { to } {
+    if to.count <= HASH_INPUT_INLINE { to.first[0..to.count] } else { to.all.view_of() }
+}

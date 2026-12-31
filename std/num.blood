@@ -160,6 +160,11 @@ pub trait Ord {
 @prelude
 pub trait Hash {
     fn hash(v: Self) -> u64;
+
+    /// Gives the key itself to a hash function that has a secret, such as that of a Rust library's `HashMap`: see
+    /// [[std.HashInput]]. A derived one gives the variant and each field. An `impl` that leaves it out gives its
+    /// digest, which is as good only where no two keys share one.
+    fn hash_into(v: Self, mut to: std.HashInput) { std.HashInput.word(mut to, Hash.hash(v)) }
 }
 
 /// The starting value: zero, `false`, `""`, an empty container, `None`, for a derived struct
@@ -357,6 +362,8 @@ impl Hash for str {
     /// a key; `std/map_tests.blood` runs it and `Eq for str` under one instead.
     @inline
     fn hash(v: Self) -> u64 { hash_bytes(v) }
+    @inline
+    fn hash_into(v: Self, mut to: std.HashInput) { std.HashInput.bytes(mut to, v) }
 }
 
 /// `()`, integers, `bool` and `str` compare with `==`, so a container's `K: Eq` takes them.

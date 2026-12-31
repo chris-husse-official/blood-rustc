@@ -83,6 +83,17 @@ priv fn provide_is_local_export(env: Env) -> bool {
     env.own.node is blood.SigNode.Fn { export_name: Option.Some { .. }, .. } && !provide_external_callback(env) && !provide_platform_home(env)
 }
 
+/// Whether `env` is an operation of an impl in the source that the compiler renders for a Rust library, and `p` is the
+/// service of that library. It writes one impl, that of `std.Ends`: how an object ends that something else holds. Nobody
+/// hands that one a service, but whoever has the object got it from a caller of the library, and all that the impl does
+/// is what `release` does.
+priv fn provide_ends_rust(env: Env, p: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
+    if !(env.subject_kind is .ImplOp) || p.slots.len() == 0 { return false }
+    let row = row_of(env, p, at)?
+    row < env.row_trusts.len() && env.row_trusts[row] is .RustImport && assign_same_pkg(env, row)
+        && env.sigs.sig_view(row).node is .Service { wraps_rust: true, shareable: true, .. }
+}
+
 /// Whether an external callback may need `service`: only a non-`@indirect` `extern service` its
 /// own package declares, whose C symbols the load already checked against that package's
 /// `ffi.symbols` (`pkg_symbols_gate`). Never `std.os.Libc`, a `std.sys.*Sys` bridge, a Blood

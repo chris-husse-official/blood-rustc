@@ -367,6 +367,7 @@ priv fn provide_unattained_refusal(env: Env, s: State, in_plain_fn: bool, p: blo
 /// it over, and a library wires a raw `extern service` only with one its caller handed it.
 priv fn provide_check_attainable(env: Env, s: State, r: Request, providers: Vec<Provided>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
     if provide_platform_home(env) || providers.len() == 0 { return }
+    if providers.len() == 1 && provide_ends_rust(env, providers[0].path, at)? { return }
     let no_authority = r.in_plain_fn || body_no_authority(s)
     let in_nested_body = body_is_nested(s)
     let auth = provide_sibling_authority(env, s, r, providers, at)?

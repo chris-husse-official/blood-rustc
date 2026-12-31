@@ -1,0 +1,70 @@
+namespace std
+
+/// It ends by what it adds to a sum that several can share.
+linear struct EndsTicket { priv sum: std.sync.Shared<std.sync.Atomic<u64>>, priv number: u64 }
+
+impl std.Ends for EndsTicket {
+    fn end(move x: Self) {
+        let EndsTicket { sum, number } = move x
+        std.sync.Shared.with(sum, { a => std.sync.Atomic.fetch_add(a, number, .Relaxed) })
+        std.sync.Shared.release_atomic(move sum)
+    }
+}
+
+priv struct EndsHeld { priv ticket: EndsTicket, priv name: str }
+
+impl std.Ends for EndsHeld {
+    fn end(move x: Self) {
+        let EndsHeld { ticket, name } = move x
+        std.Ends.end(move ticket)
+        std.Ends.end(move name)
+    }
+}
+
+priv fn ends_all<T: std.Ends + ?Discard>(move a: T, move b: T) {
+    std.Ends.end(move a)
+    std.Ends.end(move b)
+}
+
+priv fn ends_ticket(sum: std.sync.Shared<std.sync.Atomic<u64>>, number: u64) -> EndsTicket { EndsTicket { sum: std.sync.Shared.share(sum), number } }
+
+test "a value ends as its type says, and one that is Clone as in a scope" {
+    let sum = std.sync.Shared.new_atomic<u64>(0)
+    ends_all(move ends_ticket(sum, 1), move ends_ticket(sum, 2))
+    ends_all<Option<EndsTicket>>(move Option.Some(move ends_ticket(sum, 4)), .None)
+    let list: Vec<EndsHeld> = []
+    list.push(EndsHeld { ticket: ends_ticket(sum, 8), name: "a" })
+    list.push(EndsHeld { ticket: ends_ticket(sum, 16), name: "b" })
+    ends_all<Vec<EndsHeld>>(move list, [])
+    ends_all<(str, EndsTicket)>(("a", ends_ticket(sum, 32)), ("b", ends_ticket(sum, 64)))
+    ends_all<(u64, Option<EndsTicket>, EndsTicket)>((1, .None, ends_ticket(sum, 128)), (2, .None, ends_ticket(sum, 256)))
+    ends_all("text", "other")
+    ends_all<Vec<str>>(["a"], ["b"])
+    assert std.sync.Shared.with(sum, { a => std.sync.Atomic.load(a, .Relaxed) }) == 511
+    std.sync.Shared.release_atomic(move sum)
+}
+
+@derive(std.Ends)
+priv struct EndsBoth { priv first: EndsTicket, priv name: str, priv rest: Vec<EndsTicket> }
+
+@derive(std.Ends)
+priv linear struct EndsPinned { priv ticket: EndsTicket, priv port: EndsPort }
+
+priv type EndsPort = u16 where self > 0
+
+@derive(std.Ends)
+priv enum EndsEither { Nothing, One(EndsTicket), Two { a: EndsTicket, b: EndsPinned, note: Option<str> } }
+
+priv struct EndsAny<T: std.Ends> { priv one: T, priv all: Vec<T> }
+@derive impl<T: std.Ends + ?Discard> std.Ends for EndsAny<T>;
+
+test "a derived end ends each field once" {
+    let sum = std.sync.Shared.new_atomic<u64>(0)
+    std.Ends.end(EndsBoth { first: ends_ticket(sum, 1), name: "a", rest: [ends_ticket(sum, 2), ends_ticket(sum, 4)] })
+    ends_all<EndsEither>(.Nothing, .One(ends_ticket(sum, 8)))
+    std.Ends.end<EndsEither>(.Two { a: ends_ticket(sum, 16), b: EndsPinned { ticket: ends_ticket(sum, 32), port: 80 }, note: .None })
+    std.Ends.end(EndsAny<EndsTicket> { one: ends_ticket(sum, 64), all: [ends_ticket(sum, 128)] })
+    std.Ends.end(EndsAny<str> { one: "a", all: [] })
+    assert std.sync.Shared.with(sum, { a => std.sync.Atomic.load(a, .Relaxed) }) == 255
+    std.sync.Shared.release_atomic(move sum)
+}

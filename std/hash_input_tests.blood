@@ -1,0 +1,60 @@
+namespace std
+
+priv fn words_of<T: std.Hash>(key: T) -> Vec<u64> {
+    let to = std.HashInput.new()
+    std.Hash.hash_into(key, mut to)
+    to.words().to_vec()
+}
+
+@derive(std.Hash, std.Eq)
+priv struct HashedPart { priv id: u64, priv name: str }
+
+@derive(std.Hash, std.Eq)
+priv enum HashedKind { Nothing, One(u32), Two { a: HashedPart, more: Vec<u16> } }
+
+@derive(std.Hash, std.Eq)
+priv struct HashedAll<T: std.Hash + std.Eq> { priv one: T, priv digest: [u8; 3], priv kind: HashedKind, priv pair: (bool, i8) }
+
+@derive(std.Hash, std.Eq)
+priv struct HashedTree { priv id: u64, priv below: Vec<HashedTree> }
+
+test "a number gives itself, and a text its length and its bytes" {
+    assert words_of<u64>(7) == [7] && words_of(true) == [1] && words_of<i32>(-1) == [std.Hash.hash<i32>(-1)]
+    assert words_of("") == [0] && words_of("a") == [1, 97]
+    assert words_of("abcdefgh") == [8, 0x6867_6665_6463_6261] && words_of("abcdefghi") == [9, 0x6867_6665_6463_6261, 105]
+    assert words_of<Vec<u16>>([5, 6]) == [2, 5, 6] && words_of<(u8, str)>((3, "a")) == [3, 1, 97]
+}
+
+test "a derived key gives the words of each field" {
+    assert words_of(HashedPart { id: 4, name: "a" }) == [4, 1, 97]
+    assert words_of<HashedKind>(.Nothing) == [0] && words_of<HashedKind>(.One(9)) == [1, 9]
+    assert words_of<HashedKind>(.Two { a: HashedPart { id: 4, name: "b" }, more: [8] }) == [2, 4, 1, 98, 1, 8]
+    // More than fit in place.
+    let all = HashedAll<str> { one: "xy", digest: [1, 2, 3], kind: .Two { a: HashedPart { id: 4, name: "b" }, more: [8] }, pair: (true, 5) }
+    assert words_of(all) == [2, 0x7978, 1, 2, 3, 2, 4, 1, 98, 1, 8, 1, 5]
+}
+
+/// Both pairs have the same digest, whatever the secret that is mixed in afterwards.
+test "keys whose digests are the same give different words" {
+    // `(basis ^ a) * prime ^ b` is the same for both.
+    let b = (std.hash.FNV_BASIS ^ 1).wrapping_mul(std.hash.FNV_PRIME) ^ (std.hash.FNV_BASIS ^ 2).wrapping_mul(std.hash.FNV_PRIME)
+    let one = HashedNumbers { a: 1, b: 0 }
+    let two = HashedNumbers { a: 2, b }
+    assert std.Hash.hash(one) == std.Hash.hash(two) && words_of(one) != words_of(two)
+}
+
+@derive(std.Hash, std.Eq)
+priv struct HashedNumbers { priv a: u64, priv b: u64 }
+
+priv type HashedPort = u16 where self > 0
+
+@derive(std.Hash, std.Eq)
+priv struct HashedServer { priv name: str, priv port: HashedPort }
+
+test "a refined field gives what it refines" { assert words_of(HashedServer { name: "a", port: 80 }) == [1, 97, 80] }
+
+/// A type that contains itself has its digest only: its values can be deeper than the stack.
+test "a recursive type gives its digest" {
+    let tree = HashedTree { id: 1, below: [HashedTree { id: 2, below: [] }] }
+    assert words_of(tree) == [std.Hash.hash(tree)]
+}

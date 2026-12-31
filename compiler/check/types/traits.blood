@@ -279,27 +279,27 @@ priv fn index_impls(env: Env, mut s: State, at: blood.Site) fails { blood.Unsupp
 /// Match `ty` against the closing impls of trait row `row` in place without copying slot lists:
 /// those of `ty`'s head and the open ones, or every one when `ty`'s head takes no key (`Never` fits
 /// any, a variable or the subject's own nominal may still become any).
-priv fn impl_match_bucket(env: Env, core_types: blood.Types, table: ImplTable, row: u32, ty: blood.TyId, at: blood.Site) -> Option<ImplCandidate> fails { blood.Unsupported } {
+priv fn impl_match_bucket(env: Env, core_types: blood.Types, table: ImplTable, row: u32, ty: blood.TyId, blanket: BlanketUse, at: blood.Site) -> Option<ImplCandidate> fails { blood.Unsupported } {
     let .Some(bi) = table.at.get_cloned(row) else { return .None }
     let bucket = table.buckets[bi]
     let idx = blood.Ordinal.index(blood.ty_strip_view(core_types, ty))
     let found: Option<ImplCandidate> = .None
     let bare = false
     if idx >= core_types.nodes.len() {
-        impl_match_scan(env, core_types, bucket.all.view_of(), ty, at, mut found, mut bare)?
+        impl_match_scan(env, core_types, bucket.all.view_of(), ty, blanket, at, mut found, mut bare)?
     } else {
         let head = core_types.nodes[idx]
         let head_row: Option<u32> = match head { blood.TyNode.Named { slot, .. } => blood.row_at(env.sigs, slot), _ => .None }
         match impl_head_key(head, head_row) {
             .Some(key) => {
                 if bucket.by_head.get_view(key) is .Some(head_slots) {
-                    impl_match_scan(env, core_types, head_slots.view_of(), ty, at, mut found, mut bare)?
+                    impl_match_scan(env, core_types, head_slots.view_of(), ty, blanket, at, mut found, mut bare)?
                 }
                 if bucket.open.len() != 0 {
-                    impl_match_scan(env, core_types, bucket.open.view_of(), ty, at, mut found, mut bare)?
+                    impl_match_scan(env, core_types, bucket.open.view_of(), ty, blanket, at, mut found, mut bare)?
                 }
             }
-            .None => impl_match_scan(env, core_types, bucket.all.view_of(), ty, at, mut found, mut bare)?
+            .None => impl_match_scan(env, core_types, bucket.all.view_of(), ty, blanket, at, mut found, mut bare)?
         }
     }
     if found is .None && bare { fail missing(at, blood.Construct.BareParamImpl) }
@@ -501,21 +501,33 @@ pub fn bound_args(
     }
 }
 
+/// What a lookup does with an `impl<T> Trait for T`. `std.Ends` alone may have one, and it is for the types that are
+/// `Clone`: these have no other, and it is for no other type.
+@derive(Copy)
+priv enum BlanketUse { Never, Only, Skip }
+
+priv fn blanket_use(env: Env, mut s: State, tr: blood.Sig, ty: blood.TyId, at: blood.Site) -> BlanketUse fails { blood.Unsupported } {
+    if !blood.ends_trait_sig(tr) { return .Never }
+    if call_type_blocker(env, mut s, ty, .Cloneable, at)? is .None { .Only } else { .Skip }
+}
+
 /// The impl among `slots` whose self type matches `ty`. A bare-param `impl<T> Trait for T` is
 /// refused `blanket_impl` where it is declared (`check_impl_blanket`), but its row still sits in
 /// the trait's bucket, so it is never a match here: a rejected blanket must not fail the trait's
 /// lookups workspace-wide. Such a row is held back and refused `BareParamImpl` only when it is the
 /// answer nothing else gives.
-priv fn impl_match_scan(env: Env, core_types: blood.Types, slots: [u16], ty: blood.TyId, at: blood.Site, mut found: Option<ImplCandidate>, mut bare: bool) fails { blood.Unsupported } {
+priv fn impl_match_scan(env: Env, core_types: blood.Types, slots: [u16], ty: blood.TyId, blanket: BlanketUse, at: blood.Site, mut found: Option<ImplCandidate>, mut bare: bool) fails { blood.Unsupported } {
     for slot in slots {
         if slot.to_u64() >= env.sigs.slot.len() { fail missing(at, blood.Construct.Malformed) }
         let row = env.sigs.slot[slot.to_u64()]
         if row.to_u64() >= env.sigs.sig_count() { fail missing(at, blood.Construct.Malformed) }
         let sig = env.sigs.sig_view(row.to_u64())
         let blood.SigNode.Impl { self_ty, .. } = sig.node else { fail missing(at, blood.Construct.Malformed) }
-        if sig.types.nodes[blood.Ordinal.index(self_ty)] is blood.TyNode.Param {
-            bare = true
-            continue
+        let is_blanket = sig.types.nodes[blood.Ordinal.index(self_ty)] is blood.TyNode.Param
+        match blanket {
+            .Never => if is_blanket { bare = true; continue }
+            .Only => if !is_blanket { continue }
+            .Skip => if is_blanket { continue }
         }
         let path = blood.SlotPath { slots: [slot] }
         let st = MatchState { binds: Vec.filled(sig.generics.len(), Option<blood.TyId>.None), self_ty: Option.None }
@@ -530,8 +542,10 @@ pub fn impl_match(env: Env, mut s: State, trait_: blood.SlotPath, ty: blood.TyId
     let .Some(row) = blood.row_at(env.sigs, trait_) else { return .None }
     record_impl_demand_ty(env.sigs, s.b.g.types, mut s.index, row, ty)
     index_impls(env, mut s, at)?
+    if row.to_u64() >= env.sigs.sig_count() { fail missing(at, .Malformed) }
+    let blanket = blanket_use(env, mut s, env.sigs.sig_view(row.to_u64()), ty, at)?
     let direct: Option<ImplCandidate> = if s.index.impls is .Some(table) {
-        impl_match_bucket(env, s.b.g.types, table.view(), row, ty, at)?
+        impl_match_bucket(env, s.b.g.types, table.view(), row, ty, blanket, at)?
     } else { .None }
     if direct is Option.Some { return direct }
     // `[T; N]` satisfies `std.Eq` through `impl<T: std.Eq> std.Eq for [T]`; direct and
@@ -542,7 +556,7 @@ pub fn impl_match(env: Env, mut s: State, trait_: blood.SlotPath, ty: blood.TyId
             record_impl_demand(mut s.index, row, .Builtin(.Slice))
             let slice_ty = sig_type_intern_with(mut s.b.g.types, mut s.ty_index, blood.TyNode.Slice { elem })?
             if s.index.impls is .Some(table) {
-                return impl_match_bucket(env, s.b.g.types, table.view(), row, slice_ty, at)?
+                return impl_match_bucket(env, s.b.g.types, table.view(), row, slice_ty, blanket, at)?
             }
         }
     }
