@@ -280,6 +280,15 @@ priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines:
             writing(mut s, of.view(), "$value.view()", to, mut lines)
             lines.push("$to.depth -= 1")
         }
+        // In place, as it is read: a method for each optional type would be a third more of them.
+        .Option(some) => {
+            lines.push("if $value is .Some(some) {")
+            lines.push("    $to.words.push(1)")
+            let inner: Vec<str> = []
+            writing(mut s, some.view(), "some", to, mut inner)
+            for line in inner { lines.push("    $line") }
+            lines.push("} else { $to.words.push(0) }")
+        }
         _ => lines.push("$to.${s.want(type, .Write)}($value)")
     }
 }
@@ -288,12 +297,6 @@ priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines:
 priv fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<str> {
     let lines: Vec<str> = []
     match type {
-        .Option(some) => {
-            lines.push("if value is .Some(some) {")
-            lines.push("    to.words.push(1)")
-            s.writing_in(some.view(), "some", mut lines, "    ")
-            lines.push("} else { to.words.push(0) }")
-        }
         .Outcome { ok, error } => {
             lines.push("match value {")
             for (number, arm, part) in [("0", ".Ok(part)", ok.view().clone()), ("1", ".Err(part)", error.view().clone())] {
@@ -337,20 +340,25 @@ priv fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<s
             match krate.types[i].def.kind {
                 .Struct { fields } => for f in fields { writing(mut s, f.type, "value.${field_name(f)}", "to", mut lines) }
                 .Enum { variants } => {
-                    lines.push("match value {")
+                    // The number of a variant without fields is written once for all of them: an
+                    // enum of a thousand words would otherwise be a thousand pushes.
+                    let alone = variants.any({ v => v.fields.is_empty() })
+                    lines.push(if alone { "let number: u64 = match value {" } else { "match value {" })
                     for number in 0..variants.len() {
                         let v = variants[number]
                         let arm = "    ${variant_name(v)}${fields_text(v.fields, { _, n => "f$n" })} =>"
                         if v.fields.is_empty() {
-                            lines.push("$arm to.words.push($number)")
+                            lines.push("$arm $number")
                             continue
                         }
                         lines.push("$arm {")
                         lines.push("        to.words.push($number)")
                         for n in 0..v.fields.len() { s.writing_in(v.fields[n].type, "f$n", mut lines, "        ") }
+                        if alone { lines.push("        return") }
                         lines.push("    }")
                     }
                     lines.push("}")
+                    if alone { lines.push("to.words.push(number)") }
                 }
                 _ => ()
             }

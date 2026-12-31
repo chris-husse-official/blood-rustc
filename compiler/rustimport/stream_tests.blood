@@ -101,21 +101,25 @@ pub fn take(a: [str], n: u64, b: std.Option<Tree>) needs { Rust } {
     let out: [u64; 1] = [0; 1]
     let sent = Sent {}
     sent.write_Vec_str(a)
-    sent.write_Option_Tree(b)
+    if b is .Some(some) {
+        sent.words.push(1)
+        sent.write_Tree(some)
+    } else { sent.words.push(0) }
     let status = Rust.take(mut out, n, sent.words, sent.words.len(), text_bytes(sent.texts), sent.texts.len())
     assert status == 0
 }
 """)
     assert r.source.contains("""
 priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
-    match value {
-        .Leaf => to.words.push(0)
+    let number: u64 = match value {
+        .Leaf => 0
         .In(f0, f1) => {
             to.words.push(1)
             to.deeper()
             to.write_Tree(f0.view())
             to.depth -= 1
             to.text(f1)
+            return
         }
 """)
     assert r.source.contains("    assert to.depth <= 1000\n")
