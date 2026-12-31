@@ -137,6 +137,14 @@ priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
     assert !r.source.contains("stack_end") && r.source.contains("    let sent = Sent {}\n")
 }
 
+/// Such a value is written where the function is, by no method.
+test "renders_an_optional_text_in_a_stream_alone" {
+    let maybe = data_fn("greet", "{\"name\": \"name\", \"type\": ${of("stream", of("option", STR))}}", "{\"kind\": \"unit\"}", "null")
+    let r = render(data_view(maybe))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("let sent = Sent {}") && r.source.contains("priv struct Sent {")
+}
+
 /// What both languages lay out alike goes over in one piece, as it comes back.
 test "renders_a_block_as_an_argument" {
     let params = "${one_field("a", of("stream", of("option", list_of("{\"kind\": \"u8\"}", true))))}, ${one_field("b", of("stream", named_type("Path")))}"
