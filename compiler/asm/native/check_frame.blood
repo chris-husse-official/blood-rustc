@@ -231,9 +231,10 @@ priv fn cf_collect_fixed(
                         if ext > max_stage { max_stage = ext }
                     }
                 }
-                if inst.op is .MakeStackFn { dst, code, captures } && captures.len() > 0 {
-                    let env = frame.env.get(dst) ?? return .Some(.MissingFixedRegion)
-                    let want_packet = program is .Some(p) && p.packets.contains(dst)
+                for made in native_made_envs(f, inst.op) {
+                    let NativeMadeEnv { key, code, captures } = made
+                    let env = frame.env.get(key) ?? return .Some(.MissingFixedRegion)
+                    let want_packet = program is .Some(p) && p.packets.contains(key)
                     if env.packet != want_packet || env.fields.len() != captures.len() { return .Some(.CountMismatch) }
                     env_seen += 1u64
                     let row = fn_row(memo.functions, code) ?? return .Some(.MissingFixedRegion)

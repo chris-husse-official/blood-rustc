@@ -1,0 +1,262 @@
+/// C entry points for closures a call passes to C, and the captures they reach through `ffi.Ctx`.
+///
+/// A closure's own entry (its provider adapter) already takes C's registers in C's order and its
+/// environment after them, so the entry C calls only moves the context word there and keeps what
+/// belongs to the thread: the interruption state and the arena's watermark. The LLVM counterpart
+/// is [[trampoline_for]]; what this one leaves out ([[native_callback_gap]]) still goes there.
+namespace compiler
+
+/// A C entry point the body being lowered hands out, emitted once after it.
+struct NativeCallback { code: u32, entry: Label, cb: CCallback }
+
+/// What a C call passes for a callback or an `ffi.Ctx`: the entry's address, the environment's in
+/// this frame, null, or the caller's own token when the closure captures nothing.
+@derive(Copy)
+priv enum NativeCbWord { Code(Label), Env(i32), Null, Token }
+
+/// Why the direct backend leaves callback `ci` of `sig` to LLVM, or `.None` when it lowers it: an
+/// infallible closure whose captures arrive through a trailing or leading `ffi.Ctx`, over integers
+/// and floats of C's own widths, answering nothing, one of those, or a record in registers.
+pub fn native_callback_gap(m: BirModule, sig: CSignature, ci: u64) -> Option<NativeCallGap> {
+    let cb = sig.callbacks[ci]
+    let refused = NativeCallGap.MarshalledCArg(sig.symbol.clone())
+    let .Some(code) = cb.target else { return .Some(.UnavailableCTargetOrCallback) }
+    if !(sig.kind is .Plain) || sig.variadic_from is .Some { return .Some(refused) }
+    for p in sig.params { if p is .Block { index, .. } && index.to_u64() == ci { return .Some(refused) } }
+    let row = for i in 0..m.functions.len() { if m.functions[i].def == code { break i } } else { return .Some(.CalleeNotInModule) }
+    let f = m.functions[row].function
+    if f.fails is .Some || f.signal_safe || f.params.len() != cb.params.len() + cb.captures { return .Some(refused) }
+    let ctx = match cb_ctx_mode(m, f, cb) { .CtxParam { index } => index, .Tls => return .Some(refused) }
+    for j in 0..cb.params.len() {
+        if j == ctx { continue }
+        let same = match cb.params[j] {
+            .Int { scalar } | .Float { scalar } => !(scalar is .F16) && m.types[f.params[j].ty.to_u64()] is .Scalar { scalar: own } && own == scalar
+            _ => false
+        }
+        if !same || f.params[j].convention is .Inout { return .Some(refused) }
+    }
+    let ret = m.types[f.return_type.to_u64()]
+    let answers = match cb.ret {
+        .Void => ret is .Unit
+        .Int { scalar } | .Float { scalar } => !(scalar is .F16) && ret is .Scalar { scalar: own } && own == scalar
+        .StructVal { def } => ret is .Struct { def: own } && own == def
+        _ => false
+    }
+    if answers { .None } else { .Some(refused) }
+}
+
+/// The closures a C call passes, each with the captures it lends for the length of the call.
+/// `sig.params[i]` takes `captures` arguments of the call when it is a callback and one otherwise.
+priv fn native_callback_captures(sig: CSignature, args: Vec<BirCallArg>) -> Vec<(u32, Vec<BirCallArg>)> {
+    let out: Vec<(u32, Vec<BirCallArg>)> = Vec.filled(sig.callbacks.len(), (0u32, []))
+    let k = 0u64
+    for p in sig.params {
+        if p is .Callback { index } | .Block { index, .. } {
+            let cb = sig.callbacks[index.to_u64()]
+            let caps: Vec<BirCallArg> = []
+            for j in 0..cb.captures { if k + j < args.len() { caps.push(args[k + j].clone()) } }
+            k += cb.captures
+            out[index.to_u64()] = (cb.target ?? 0u32, move caps)
+        } else { k += 1 }
+    }
+    out
+}
+
+/// The key of a callback's environment in `NativeFrame.env`: the call's register, moved past every
+/// register once per callback, so it never meets a stack closure's, which is that closure's own.
+priv fn native_callback_key(f: BirFunction, dst: u32, ci: u64) -> u32 {
+    (dst.to_u64() + (ci + 1) * f.reg_types.len()).to_u32()
+}
+
+/// The closure environments an instruction builds: its key, its code and what it captures.
+struct NativeMadeEnv { key: u32, code: u32, captures: Vec<BirCallArg> }
+fn native_made_envs(f: BirFunction, op: BirOp) -> Vec<NativeMadeEnv> {
+    match op {
+        .MakeStackFn { dst, code, captures } if captures.len() > 0 => [NativeMadeEnv { key: dst, code, captures: captures.clone() }]
+        .CCall { dst, sig, args, .. } if sig.callbacks.len() > 0 => {
+            let made = native_callback_captures(sig, args)
+            let out: Vec<NativeMadeEnv> = []
+            for ci in 0..made.len() {
+                let (code, captures) = made[ci].clone()
+                if captures.len() > 0 { out.push(NativeMadeEnv { key: native_callback_key(f, dst, ci), code, captures }) }
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+/// Builds the environments of a C call's callbacks and lines the call's arguments up with
+/// `sig.params`: a callback's captures leave the list, and what C receives in their place is the
+/// word of the same index. An `ffi.Ctx` parameter carries the environment of the next closure that
+/// takes one, or null when none is left.
+fn NativeCode.c_callbacks(mut c: NativeCode, b: NativeBody, dst: u32, sig: CSignature, args: Vec<BirCallArg>) -> (Vec<BirCallArg>, Vec<Option<NativeCbWord>>) fails { NativeGap } {
+    if !c.x86() || !b.dev { fail NativeGap.Call(.UnavailableCTargetOrCallback) }
+    for ci in 0..sig.callbacks.len() {
+        if native_callback_gap(b.m, sig, ci) is .Some(gap) { fail NativeGap.Call(gap) }
+    }
+    let made = native_callback_captures(sig, args)
+    let lined: Vec<BirCallArg> = []
+    let words: Vec<Option<NativeCbWord>> = []
+    let (k, takers) = (0u64, 0u64)
+    for i in 0..sig.params.len() {
+        if sig.params[i] is .Callback { index } {
+            let ci = index.to_u64()
+            let (code, captures) = made[ci].clone()
+            if captures.len() > 0 {
+                let env = b.frame.env.get_view(native_callback_key(b.f, dst, ci)) ?? fail NativeGap.Call(.StackClosureExtent)
+                c.fill_env(b, env, captures)?
+            }
+            words.push(.Some(.Code(c.callback_entry(code, sig.callbacks[ci]))))
+            lined.push(.ByValue { reg: dst, convention: .Read })
+            k += sig.callbacks[ci].captures
+            continue
+        }
+        if k >= args.len() { fail NativeGap.Call(.CArgCount) }
+        lined.push(args[k].clone())
+        k += 1
+        if !sig.ctx_params.contains(i.to_u8()) { words.push(.None); continue }
+        if takers >= sig.callbacks.len() { words.push(.Some(.Null)); continue }
+        let captured = sig.callbacks[takers].captures > 0
+        let env = b.frame.env.get_view(native_callback_key(b.f, dst, takers))
+        takers += 1
+        words.push(if env is .Some(e) { .Some(.Env(e.at)) } else if captured { fail NativeGap.Call(.StackClosureExtent) } else { .Some(.Token) })
+    }
+    if k != args.len() || takers < sig.callbacks.len() { fail NativeGap.Call(.CArgCount) }
+    (lined, words)
+}
+
+/// Stages what C receives for a callback or its context.
+fn NativeCode.callback_word(mut c: NativeCode, b: NativeBody, p: NativeSig, loc: NativeLoc, arg: BirCallArg, word: NativeCbWord) fails { NativeGap } {
+    match word {
+        .Code(entry) => lea_label(mut c.x, G.Acc.x(), entry)
+        .Env(at) => c.addr(.Acc, .Fp, at)
+        .Null => c.imm(.Acc, 0)
+        .Token => { c.arg_addr(b, arg)?; c.ld(.Acc, .Ptr, 0) }
+    }
+    c.stage(p, loc, .Acc, 8)
+}
+
+priv fn NativeCode.callback_entry(mut c: NativeCode, code: u32, cb: CCallback) -> Label {
+    for made in c.callbacks { if made.code == code { return made.entry } }
+    let entry = c.label()
+    c.callbacks.push(NativeCallback { code, entry, cb: cb.clone() })
+    entry
+}
+
+/// Emits the C entries [[NativeCode.callback_entry]] promised, after the body that hands them out.
+fn NativeCode.callback_entries(mut c: NativeCode, b: NativeBody) fails { NativeGap } {
+    for made in std.mem.take(mut c.callbacks) { c.callback_body(b, made)? }
+}
+
+/// What an entry keeps in its frame, from `rbp` down: C's argument registers in order (six integer
+/// ones, eight floats), then these.
+priv const CB_FP: i32 = -56
+priv const CB_STATE_AT: i32 = -120
+priv const CB_STATE: i32 = -128
+priv const CB_MARK: i32 = -136
+priv const CB_RESULT: i32 = -144
+/// Where a closure writes a record that C wants in registers, over the slots of a scalar result.
+priv const CB_RECORD: i32 = -152
+priv const CB_FRAME: u64 = 176
+
+priv fn NativeCode.callback_body(mut c: NativeCode, b: NativeBody, made: NativeCallback) fails { NativeGap } {
+    let row = fn_row(c.memo.functions, made.code) ?? fail NativeGap.Call(.CalleeNotInModule)
+    let f = b.m.functions[row].function
+    let cb = made.cb
+    let n = cb.params.len()
+    let ctx = match cb_ctx_mode(b.m, f, cb) { .CtxParam { index } => index, .Tls => fail NativeGap.Call(.Callback) }
+    let thunk = b.sites.thunks.get(made.code) ?? fail NativeGap.Call(.MissingClosureThunk)
+    let .Adapter(adapter) = thunk else { fail NativeGap.Call(.MissingClosureAdapter) }
+    let params: Vec<BirFnParam> = [BirFnParam { ty: f.params[j].ty, convention: f.params[j].convention } for j in 0..n]
+    let abi = for_fn_type(b.m, mut c.memo, params, f.return_type)
+    let to = c.signature(b.m, abi, [p.ty for p in params], f.return_type, .Closure)?
+    let from = NativeSig { on: c.on, ret: c.c_ret(b, f.return_type, cb.ret)? }
+    // A closure writes every C record through a pointer. C wants a small one in registers.
+    let (own, foreign) = (to.ret, from.ret)
+    let in_registers = own.sret && !foreign.sret
+    if (foreign.sret && !own.sret) || foreign.vector || (in_registers && foreign.size > 16) || (!own.sret && (own.n != foreign.n || own.fp != foreign.fp || own.n > 1)) {
+        fail NativeGap.Call(.Callback)
+    }
+    if from.ret.sret { from.gp = 1 }
+    let lanes: Vec<NativeLoc> = []
+    for p in cb.params { lanes.push(from.lane(p is .Float, 8)) }
+    for a in to.args { if a.lanes.len() != 1 { fail NativeGap.Call(.Callback) } }
+    let .Some(env) = to.env else { fail NativeGap.Call(.Callback) }
+
+    c.site_idx = 0
+    c.origin = .None
+    c.bind(made.entry)
+    prologue_sysv(mut c.x, CB_FRAME)
+    for i in 0..from.gp { mov_mem_r(mut c.x, mem_operand(.Rbp, -8 - (i * 8).to_i32()), x64_arg_gpr(i)) }
+    for i in 0..from.fp { movsd_mem_r(mut c.x, mem_operand(.Rbp, CB_FP - (i * 8).to_i32()), x64_arg_xmm(i)) }
+    if cb.captures > 0 {
+        c.callback_arg(lanes[ctx], 8, .None)
+        c.zero_flags(.Acc)
+        c.guard(b, .Eq, .Kind(.CallbackOffThread))
+    }
+    c.call_sym("blood_dev_rt_tls_address")
+    let state = std.rt.TLS_CONT_STATE.to_i32()
+    c.st(.Fp, CB_STATE_AT, c.result())
+    c.mov(.Ptr, c.result())
+    c.ld(.Tmp, .Ptr, state)
+    c.st(.Fp, CB_STATE, .Tmp)
+    c.imm(.Tmp, std.rt.CONT_STATE_RUNNING)
+    c.st(.Ptr, state, .Tmp)
+    if b.m.uses_arena { c.watermark(); c.st(.Fp, CB_MARK, .A0) }
+
+    let area = to.total()?
+    c.reserve(area)
+    for j in 0..n {
+        let scalar: Option<BirScalar> = match cb.params[j] { .Int { scalar } => .Some(scalar), _ => .None }
+        let width = match cb.params[j] { .Int { scalar } | .Float { scalar } => scalar_layout(scalar).size, _ => 8u64 }
+        // A closure with captures never sees the context word: it is this frame's own address.
+        if j == ctx && cb.captures > 0 { c.imm(.Acc, 0) } else { c.callback_arg(lanes[j], width, scalar) }
+        c.stage(to, to.args[j].lanes[0], .Acc, width)
+    }
+    if cb.captures > 0 { c.callback_arg(lanes[ctx], 8, .None) } else { c.imm(.Acc, 0) }
+    c.stage(to, env, .Acc, 8)
+    for i in 0..to.gp {
+        if to.ret.sret && i == 0 { continue }
+        mov_r_mem(mut c.x, x64_arg_gpr(i), mem_operand(.Rsp, to.offset(.Gp(i))))
+    }
+    for i in 0..to.fp { movsd_r_mem(mut c.x, x64_arg_xmm(i), mem_operand(.Rsp, to.offset(.Fp(i)))) }
+    if in_registers { c.addr(.A0, .Fp, CB_RECORD) } else if own.sret { c.ld(.A0, .Fp, -8) }
+    c.call_sym(adapter)
+    c.release(area)
+
+    if !own.sret {
+        mov_mem_r(mut c.x, mem_operand(.Rbp, CB_RESULT), .Rax)
+        movsd_mem_r(mut c.x, mem_operand(.Rbp, CB_RECORD), .Xmm0)
+    }
+    c.ld(.Ptr, .Fp, CB_STATE_AT)
+    c.ld(.Tmp, .Fp, CB_STATE)
+    c.st(.Ptr, state, .Tmp)
+    if b.m.uses_arena { c.ld(.A0, .Fp, CB_MARK); c.call_sym("blood_dev_arena_restore") }
+    if in_registers {
+        let (gp, fp) = (0u64, 0u64)
+        for k in 0..foreign.n {
+            let from_word = mem_operand(.Rbp, CB_RECORD + (foreign.skip + 8 * k).to_i32())
+            if (foreign.fp >> k.to_u32()) & 1 == 1 { movsd_r_mem(mut c.x, if fp == 0 { .Xmm0 } else { .Xmm1 }, from_word); fp += 1 }
+            else { mov_r_mem(mut c.x, if gp == 0 { .Rax } else { .Rdx }, from_word); gp += 1 }
+        }
+    } else if own.sret {
+        // C also finds the address in `rax`.
+        mov_r_mem(mut c.x, .Rax, mem_operand(.Rbp, -8))
+    } else {
+        mov_r_mem(mut c.x, .Rax, mem_operand(.Rbp, CB_RESULT))
+        movsd_r_mem(mut c.x, .Xmm0, mem_operand(.Rbp, CB_RECORD))
+    }
+    epilogue_sysv(mut c.x)
+    c.traps(b.sites)
+}
+
+/// Loads what C passed at `loc` into `Acc`, in the width C gave it.
+priv fn NativeCode.callback_arg(mut c: NativeCode, loc: NativeLoc, width: u64, scalar: Option<BirScalar>) {
+    let at = match loc {
+        .Gp(i) => -8 - (i * 8).to_i32()
+        .Fp(i) => CB_FP - (i * 8).to_i32()
+        .Stack(off) => 16 + off.to_i32()
+    }
+    c.load_lane(.Acc, .Fp, at, width, scalar)
+}

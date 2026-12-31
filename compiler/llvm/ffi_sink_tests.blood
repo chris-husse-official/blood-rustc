@@ -541,7 +541,7 @@ priv fn ffi_vec_sink_native_ok(
     }
     let arg = BirCallArg.ByPlace { place: BirPlace { root: 0, projections: [] }, convention: conv }
     try {
-        let p = c.c_plan(b, 0, sig, [arg], 1)?
+        let p = c.c_plan(b, 0, sig, [arg], [], 1)?
         let nul = c.label()
         c.c_arg(b, p, p.args[0], cp, false, nul)?
         c.bind(nul)

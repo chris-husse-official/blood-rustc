@@ -382,6 +382,7 @@ priv fn NativeCode.body(mut c: NativeCode, b: NativeBody, sig: NativeSig) fails 
     c.bind(c.trap)
     if c.x86() { ud2(mut c.x) } else { brk(mut c.a, 1) }
     c.traps(b.sites)
+    c.callback_entries(b)?
 }
 
 /// First-match external linker symbols for arm64: every entry in `syms` whose `def` is not lowered

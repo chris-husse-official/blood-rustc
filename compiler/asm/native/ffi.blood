@@ -29,7 +29,7 @@ priv fn NativeCode.c_record(
     NativeShape { size: l.size, n: a.gprs + a.sses, fp: a.sse_mask, skip: a.skip,
         sret: a.pass is .ByVal, vector: a.regs == 16 && a.sses == 1 && a.gprs == 0 }
 }
-priv fn NativeCode.c_ret(mut c: NativeCode, b: NativeBody, ty: u32, ret: CRet) -> NativeShape fails { NativeGap } {
+fn NativeCode.c_ret(mut c: NativeCode, b: NativeBody, ty: u32, ret: CRet) -> NativeShape fails { NativeGap } {
     let s = match ret {
         .Void | .Handle | .NullableCStr => return NativeShape {}
         .Float { scalar } if scalar is .F32 | .F64 => return NativeShape { n: 1, fp: 1, size: scalar_layout(scalar).size }
@@ -41,14 +41,15 @@ priv fn NativeCode.c_ret(mut c: NativeCode, b: NativeBody, ty: u32, ret: CRet) -
     if has_foreign_tags(b.m, mut c.memo, ty, 0) { fail NativeGap.Call(.ValidatedCResult) }
     s
 }
-fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature, args: Vec<BirCallArg>, fixed: u64) -> NativeSig fails { NativeGap } {
+fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature, args: Vec<BirCallArg>, words: Vec<Option<NativeCbWord>>, fixed: u64) -> NativeSig fails { NativeGap } {
     let ret = c.c_ret(b, ty, sig.ret)?
     let p = NativeSig { on: c.on, ret }
     if sig.kind is .Indirect { let _ = p.temp(8, 8) }
     if ret.sret && c.x86() { p.gp = 1 }
     for i in 0..args.len() {
         let cp = sig.params[i]
-        if args[i] is .ByValue && native_c_needs_place(cp) { fail NativeGap.Call(.CArgNeedsPlace) }
+        let given = i < words.len() && words[i] is .Some
+        if !given && args[i] is .ByValue && native_c_needs_place(cp) { fail NativeGap.Call(.CArgNeedsPlace) }
         let t = native_arg_cell_ty(b.m, b.f, args[i])
         let a = NativeArg { ty: t, shape: native_int(8) }
         let vararg = i >= fixed
@@ -81,7 +82,8 @@ fn NativeCode.c_plan(mut c: NativeCode, b: NativeBody, ty: u32, sig: CSignature,
                 a.lanes.push(p.lane(false, if cp is .IoVecs { 4 } else { 8 }))
                 a.checked = c.c_checked_elem(b, t, cp)?
             }
-            .Callback | .Block => fail NativeGap.Call(.MarshalledCArg(sig.symbol.clone()))
+            .Callback => a.lanes.push(p.lane(false, 8))
+            .Block => fail NativeGap.Call(.MarshalledCArg(sig.symbol.clone()))
             .TargetIntPtr => fail NativeGap.Call(.TargetWidthCOutWordFor(sig.symbol.clone()))
             _ => {
                 let size = match cp {
@@ -452,7 +454,16 @@ priv fn NativeCode.c_invoke(mut c: NativeCode, b: NativeBody, dst: u32, p: Nativ
     else { c.call_c(b, sig.symbol) }
 }
 fn NativeCode.ccall(mut c: NativeCode, b: NativeBody, dst: u32, errno: Option<u32>, sig: CSignature, args: Vec<BirCallArg>) fails { NativeGap } {
-    if sig.callbacks.len() != 0 || sig.ctx_params.len() != 0 || (sig.target_mask & (1u8 << target_profile(c.on).os_tag())) == 0 { fail NativeGap.Call(.UnavailableCTargetOrCallback) }
+    if sig.callbacks.len() != 0 || sig.ctx_params.len() != 0 {
+        let (lined, words) = c.c_callbacks(b, dst, sig, args)?
+        return c.ccall_with(b, dst, errno, sig, lined, words)?
+    }
+    c.ccall_with(b, dst, errno, sig, args, [])?
+}
+/// [[NativeCode.ccall]] with one argument per parameter. `words[i]`, when there is one, is what C
+/// receives in place of `args[i]`.
+priv fn NativeCode.ccall_with(mut c: NativeCode, b: NativeBody, dst: u32, errno: Option<u32>, sig: CSignature, args: Vec<BirCallArg>, words: Vec<Option<NativeCbWord>>) fails { NativeGap } {
+    if (sig.target_mask & (1u8 << target_profile(c.on).os_tag())) == 0 { fail NativeGap.Call(.UnavailableCTargetOrCallback) }
     if errno is .Some && (!c_ret_supports_errno(sig.ret) || sig.kind is .Address) { fail NativeGap.Call(.NonIntegerCErrno) }
     if sig.kind is .Address {
         if c.x86() { x64_mov_got(mut c.x, .Rax, if b.dev { "$X64_C_IMPORT${sig.symbol}" } else { sig.symbol.clone() }) }
@@ -466,7 +477,7 @@ fn NativeCode.ccall(mut c: NativeCode, b: NativeBody, dst: u32, errno: Option<u3
     }
     let fixed = match sig.variadic_from { .Some(n) => n.to_u64(), .None => args.len() }
     if fixed > args.len() || sig.params.len() != args.len() { fail NativeGap.Call(.CArgCount) }
-    let p = c.c_plan(b, b.ty(dst), sig, args, fixed)?
+    let p = c.c_plan(b, b.ty(dst), sig, args, words, fixed)?
     if sig.kind is .Indirect {
         if args.len() == 0 || !(sig.params[0] is .Int { scalar: .U64 }) { fail NativeGap.Call(.InvalidIndirectTarget) }
     } else if !(sig.kind is .Plain) { fail NativeGap.Call(.SpecialCDispatch(sig.symbol.clone())) }
@@ -478,6 +489,7 @@ fn NativeCode.ccall(mut c: NativeCode, b: NativeBody, dst: u32, errno: Option<u3
     let strings = false
     c.reserve(n)
     for i in 0..args.len() {
+        if i < words.len() && words[i] is .Some(word) { c.callback_word(b, p, p.args[i].lanes[0], args[i], word)?; continue }
         c.arg_addr(b, args[i])?
         if i == 0 && sig.kind is .Indirect {
             c.ld(.Acc, .Ptr, 0)

@@ -404,7 +404,7 @@ test "native c_plan reserves 16-byte disjoint scratch slots for HandlePtr and pr
         for nullable in [false, true] {
             let slot = if nullable { 1u32 } else { 0u32 }
             let sig = hptr_sig("one", [CParam.HandlePtr { nullable }], CRet.Int { scalar: BirScalar.I64 }, true)
-            let p = c.c_plan(b, 4, sig, [hptr_inout(slot)], 1)?
+            let p = c.c_plan(b, 4, sig, [hptr_inout(slot)], [], 1)?
             assert p.args[0].scratch == 0
             assert p.temps == 16
             assert p.total()? % 16 == 0
@@ -420,7 +420,7 @@ test "native c_plan reserves 16-byte disjoint scratch slots for HandlePtr and pr
         args.push(hptr_inout(0))
         args.push(hptr_inout(1))
         let sig = hptr_sig("many", move params, CRet.Int { scalar: BirScalar.I64 }, true)
-        let p = c.c_plan(b, 4, sig, args, 10)?
+        let p = c.c_plan(b, 4, sig, args, [], 10)?
         let s0 = p.args[8].scratch
         let s1 = p.args[9].scratch
         assert s0 >= 0 && s1 >= 0
@@ -494,7 +494,7 @@ test "native arm64 c_arg stages nullable HandlePtr in scratch without zeroing ca
     let frame = NativeFrame { homes: NativeHomes {}, indirect: [false] }
     let b = NativeBody { m, f, sites, frame, syms, entries, defs, dev: false }
     let sig = hptr_sig("one", [CParam.HandlePtr { nullable: true }], CRet.Int { scalar: BirScalar.I64 }, true)
-    let p = c.c_plan(b, 4, sig, [hptr_inout(0)], 1)?
+    let p = c.c_plan(b, 4, sig, [hptr_inout(0)], [], 1)?
     let nul = c.label()
     c.c_arg(b, p, p.args[0], CParam.HandlePtr { nullable: true }, false, nul)?
     c.bind(nul)
