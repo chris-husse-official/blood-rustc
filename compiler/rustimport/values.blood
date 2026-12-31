@@ -39,12 +39,13 @@ priv fn named_types(krate: Crate, f: Function) -> Function fails { RustImportFau
 /// `type`, with the names of the type parameters in it.
 priv fn with_types(f: Function, type: TypeUse) -> TypeUse fails { RustImportFault } {
     match type {
-        .Value { of, .. } => {
+        .Value { of, list, .. } => {
             if of >= f.generics.len() { fail bad_view("`${rust_name(f)}` uses a type parameter it does not have") }
-            .Value { of, name: f.generics[of].name.clone() }
+            .Value { of, name: f.generics[of].name.clone(), list }
         }
         .Ref { mutable, to } => .Ref { mutable, to: Box.new(with_types(f, to.view())?) }
         .Option(some) => .Option { some: Box.new(with_types(f, some.view())?) }
+        .Tuple(parts) => .Tuple([with_types(f, part)? for part in parts])
         _ => type.clone()
     }
 }
@@ -65,13 +66,33 @@ pub fn Call.add_types(mut call: Call, krate: Crate, f: Function) fails { RustImp
     }
 }
 
-/// Adds a value of the type `of`. Rust takes a copy of it, so one that it keeps is borrowed here like all others.
-pub fn Call.add_value(mut call: Call, krate: Crate, of: str, i: u64) {
+/// The type parameters of `f` that its result has: what waits for it has to know them.
+priv fn result_params(f: Function) -> Vec<str> {
+    let names: Vec<str> = []
+    put_value_names(f.result, mut names)
+    names
+}
+
+priv fn put_value_names(type: TypeUse, mut names: Vec<str>) {
+    match type {
+        .Value { name, .. } => {
+            let name = blood.print.escape_ident(name)
+            if !names.contains(name) { names.push(name) }
+        }
+        .Option(some) => put_value_names(some.view(), mut names)
+        .Tuple(parts) => for part in parts { put_value_names(part, mut names) }
+        _ => ()
+    }
+}
+
+/// Adds a value, or a list of them, of the type `of`. Rust takes a copy of it, so one that it keeps is borrowed here like all others.
+pub fn Call.add_value(mut call: Call, krate: Crate, of: TypeUse, i: u64) {
     let name = call.called[i].clone()
     let sent = fresh(mut call.names, "${plain_name(name)}_sent")
-    let type = blood.print.escape_ident(of)
-    call.params.push("$name: $type")
-    call.before.push("let $sent = std.serde.sent<$type>($name)")
+    let .Value { name: rust, list, .. } = of else { return }
+    let type = blood.print.escape_ident(rust)
+    call.params.push(if list { "$name: [$type]" } else { "$name: $type" })
+    call.before.push("let $sent = std.serde.${if list { "sent_all" } else { "sent" }}<$type>($name)")
     call.declared.push("@ptr a$i: [u64], a${i}_len: u64, @ptr a${i}_text: [u8], a${i}_text_len: u64")
     call.passed.push("$sent.words.view_of(), $sent.words.len(), ${krate.text_bytes}($sent.text), $sent.text.len()")
 }

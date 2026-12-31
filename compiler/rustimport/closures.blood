@@ -1,0 +1,276 @@
+/// Closures as arguments. Where a Rust function takes `impl Fn(A) -> R`, the function in the source takes `A -> R`, and
+/// the wrapper gets a C callback, made here from a literal around the caller's closure. The driver's `closures.rs`
+/// says what crosses when Rust calls it.
+///
+/// What makes it safe:
+///
+/// - The caller's closure is an ordinary Blood parameter, so it cannot be kept, and it captures what any closure may.
+///   Rust cannot keep it, either: rustc checks that for the closure that the wrapper makes of it.
+/// - What Rust lends to the closure is tied to `here`, a local of the literal. So the checker refuses every way for it to
+///   outlive that one call: to be stored in something captured, or to be returned. An object that Rust lends as `&mut` is
+///   a `TMut` that the literal holds and releases, and the closure gets `mut` of it.
+/// - What Rust gives away, the literal moves into storage of Blood's before it calls the closure. The closure gets it as
+///   `move`, unless it borrows from Rust: nothing can then stop the closure from keeping it, so the closure gets `mut`
+///   of it, and the literal releases it.
+/// - What the closure gives is Blood's until a helper has moved it into Rust. Nothing between that and the end of the
+///   literal can fail.
+/// - A `status` of 0 is never a value. It is what the callback gives if Blood is unwinding, and Rust panics then.
+/// - The closure may call the crate again. What the outer call has lent as `mut` is out of its reach: the checker
+///   refuses a closure that captures it.
+///
+/// The callback has no allocation of its own: its environment is a part of the caller's frame.
+namespace blood.rustimport
+
+/// A closure in the view.
+priv struct Closure { priv params: Vec<Handed>, priv result: Answered, priv error: Option<Answered> }
+
+/// What Rust passes to a closure. `take` is the symbol of the helper that moves an opaque value to Blood, and `put` that
+/// of the one that changes what a `&mut` of plain data refers to. `""` if there is none.
+priv struct Handed { priv type: TypeUse, priv take: str, priv put: str }
+
+/// What a closure gives. `put` is the helper that writes it, `""` if it fits into the `Reply`.
+priv struct Answered { priv type: TypeUse, priv put: str }
+
+/// A helper, and what the source calls its function.
+priv struct Helper { priv function: Function, priv name: str }
+
+priv fn read_closure(c: std.json.Cursor) -> Closure fails { RustImportFault, std.json.Bad } {
+    let params: Vec<Handed> = []
+    let list = c.field("params")?
+    while list.next_elem()? is .Some(p) {
+        params.push(Handed { type: read_type_use(p.field("type")?)?, take: p.opt_str("take")? ?? "", put: p.opt_str("put")? ?? "" })
+    }
+    let error: Option<Answered> = match c.opt_field("error")? { .Some(e) => .Some(read_answered(e)?), .None => .None }
+    Closure { params, result: read_answered(c.field("result")?)?, error }
+}
+
+priv fn read_answered(c: std.json.Cursor) -> Answered fails { RustImportFault, std.json.Bad } {
+    Answered { type: read_type_use(c.field("type")?)?, put: c.opt_str("put")? ?? "" }
+}
+
+/// Every type that Rust hands to Blood: the results, and what closures get.
+priv fn handed_types(view: View) -> Vec<TypeUse> {
+    let all: Vec<TypeUse> = []
+    for f in view.functions {
+        all.push(f.result.clone())
+        for p in f.params { if p.type is .Closure(c) { for h in c.view().params { all.push(h.type.clone()) } } }
+    }
+    all
+}
+
+/// The function for the helper `symbol`.
+priv fn Crate.helper(krate: Crate, symbol: str) -> str fails { RustImportFault } {
+    for h in krate.helpers { if h.function.symbol == symbol { return h.name.clone() } }
+    fail bad_view("a closure needs `$symbol`, and it is not among the `helpers`")
+}
+
+/// The helpers that the source calls.
+priv fn put_helpers(krate: Crate, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
+    for h in krate.helpers {
+        if !source.contains("${h.name}(") { continue }
+        try { put_helper(krate, h, mut streaming, mut source, mut ops)? } catch {
+            LeftOut { why } => fail bad_view("the helper `${h.function.symbol}` $why")
+            _ => ?
+        }
+    }
+}
+
+priv fn put_helper(krate: Crate, h: Helper, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+    let f = h.function
+    let call = Call.new(krate, f)
+    Call.name_params(mut call, f)
+    let given = Call.add_result(mut call, krate, f)?
+    for i in 0..f.params.len() {
+        Call.add_param(mut call, krate, f.params[i], i, .Own, lends(f, i), mut streaming)?
+        // What a view lends, a function can only pass on if it takes a view.
+        if f.params[i].type is .Text { call.params[i] = "${call.called[i]}: view str" }
+    }
+    Call.end_params(mut call, krate)?
+    Call.tie_result(call, krate, f, mut given)?
+    let does = if f.result is .Unit { "Gives a value to Rust, which waits for it at `to`." } else { "Takes a value from Rust, which has it at `from`." }
+    source.push("\n/// $does\npriv fn ${h.name}${Call.signature(call)}${given.returns} needs { $SERVICE } {\n")
+    Call.put_body(mut call, krate, f, given, f.symbol, mut streaming, mut source)?
+    ops.push(wrapper_op(krate, op_name(krate, f.symbol)?, call.declared, f.symbol))
+}
+
+/// Whether Blood gets a value of its own, which is moved into the closure.
+priv fn is_given(krate: Crate, type: TypeUse) -> bool {
+    match type {
+        .OwnedText | .OwnedList { .. } => true
+        .Stream(of) => !is_copied(krate, of.view())
+        .Option(some) => is_given(krate, some.view())
+        .Tuple(_) | .Array { .. } => owns_list(krate, type)
+        .Named { name, .. } => is_object(krate, name) || owns_list(krate, type)
+        _ => false
+    }
+}
+
+priv fn is_object(krate: Crate, name: str) -> bool {
+    krate.index.lookup(name) is .Some(i) && krate.types[i].def.kind is .Object { .. }
+}
+
+/// Whether a function takes a value of this type as `move`.
+priv fn is_moved(krate: Crate, type: TypeUse) -> bool {
+    match type {
+        .Option(some) => is_moved(krate, some.view())
+        .Named { name, .. } => is_object(krate, name)
+        _ => false
+    }
+}
+
+/// What the literal around a closure consists of.
+priv struct Literal {
+    /// The parameters of the callback, all words.
+    priv words: Vec<str>
+    priv lines: Vec<str>
+    /// The types of the closure's parameters, the arguments for them, and what is done after it has run.
+    priv types: Vec<str>
+    priv passed: Vec<str>
+    priv after: Vec<str>
+    /// The local that everything lent is tied to, and whether anything is.
+    priv here: str
+    priv lends: bool
+}
+
+/// Adds the `i`-th parameter, which takes a closure.
+fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    let made = Literal { words: [], lines: [], types: [], passed: [], after: [], here: fresh(mut call.names, "here"), lends: false }
+    for p in c.params { Call.hand(mut call, krate, p, mut made, mut streaming)? }
+    // The closure's own type, and how it answers.
+    let answer = fresh(mut call.names, "answer")
+    if c.result.put != "" || (c.error is .Some(e) && e.put != "") { made.words.push(answer.clone()) }
+    let gives = answer_type(krate, c.result)?
+    let value = fresh(mut call.names, "value")
+    let reply = krate.reply
+    let run = "$name(${std.text.join(made.passed, ", ")})"
+    let after = std.mem.take(mut made.after)
+    if c.error is .Some(e) {
+        gives = "std.Result<$gives, ${answer_type(krate, e)?}>"
+        made.lines.push("let $value = $run")
+        made.lines.append_move(move after)
+        let inner = fresh(mut call.names, "inner")
+        made.lines.push("match move $value {")
+        for (arm, part, status) in [(".Ok", c.result.clone(), "1"), (".Err", e.clone(), "2")] {
+            made.lines.push("    $arm($inner) => {")
+            for line in Call.answered(mut call, krate, part, inner, answer, status, mut made)? { made.lines.push("        $line") }
+            made.lines.push("    }")
+        }
+        made.lines.push("}")
+    } else if c.result.type is .Unit {
+        made.lines.push(run)
+        made.lines.append_move(move after)
+        made.lines.push("$reply { status: 1, word: 0 }")
+    } else {
+        made.lines.push("let $value = $run")
+        made.lines.append_move(move after)
+        for line in Call.answered(mut call, krate, c.result, value, answer, "", mut made)? { made.lines.push(line.clone()) }
+    }
+    call.params.push("$name: (${std.text.join(made.types, ", ")}) -> $gives")
+    let context = "std.ffi.Ctx"
+    let of = std.text.join([ "u64, " for _ in made.words], "")
+    call.declared.push("a$i: ($of$context) -> $reply, a${i}_context: $context")
+    let words = std.text.join([ "$w: u64, " for w in made.words], "")
+    let literal = "{ (${words}_: $context) -> $reply =>\n"
+    if made.lends { literal.push("        let ${made.here}: [u64; 1] = [0]\n") }
+    for line in made.lines { literal.push("        $line\n") }
+    literal.push("    }, $context.null()")
+    call.passed.push(literal)
+}
+
+/// Adds one argument of the closure.
+priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
+    let n = made.types.len()
+    let (type, changes): (TypeUse, bool) = match p.type {
+        .Ref { mutable: true, to } if p.put != "" => (to.view().to_owned(), true)
+        _ => (p.type.clone(), false)
+    }
+    let opaque = need_result(krate, type)?
+    let words: Vec<str> = [fresh(mut call.names, "word${n}_$k") for k in 0..words_of(krate, type)]
+    made.words.append_cloned(words)
+    let lender = "${text_lender(krate)}(${made.here}, 0, 0)"
+    // What the words don't say: see [[decoded]].
+    let rest: Vec<str> = []
+    if opaque is .Some(known) {
+        let from = fresh(mut call.names, "place$n")
+        made.words.push(from.clone())
+        rest.push("${Crate.helper(krate, p.take)?}($from${if known.def.lifetimes > 0 { ", $lender" } else { "" }})")
+        if known.def.lifetimes > 0 { made.lends = true }
+    }
+    for part in lent_parts(type) {
+        rest.push(if part is .Ref { .. } {
+            std.text.join([lender.clone() for _ in 0..Crate.known(krate, lent_object(part))?.def.lifetimes + 1], ", ")
+        } else { made.here.clone() })
+        made.lends = true
+    }
+    let value = match type {
+        .Unit => "()"
+        .Scalar(name) => scalar_of_word(name, words[0])
+        .Named { .. } if words.is_empty() && opaque is .Some(_) => rest[0].clone()
+        _ => {
+            let all = fresh(mut call.names, "words$n")
+            made.lines.push("let $all: [u64; ${words.len()}] = [${std.text.join(words, ", ")}]")
+            if type is .Stream(of) { taking(mut streaming, krate, of.view(), all)? } else { decoded(krate, type, all, "", 0, rest)? }
+        }
+    }
+    let type_name = result_text(type)
+    if lent_mut(type) || (opaque is .Some(known) && known.def.kind is .Object { .. } && known.def.lifetimes > 0) {
+        let held = fresh(mut call.names, "held$n")
+        made.lines.push("let $held: $type_name = $value")
+        made.types.push("mut $type_name")
+        made.passed.push("mut $held")
+        if type is .Option(_) {
+            let some = fresh(mut call.names, "some$n")
+            made.after.push("match move $held { .Some($some) => $some.release(), .None => () }")
+        } else { made.after.push("$held.release()") }
+        return
+    }
+    let held = fresh(mut call.names, "given$n")
+    made.lines.push("let $held: $type_name = $value")
+    if changes {
+        let to = fresh(mut call.names, "place$n")
+        made.words.push(to.clone())
+        made.types.push("mut $type_name")
+        made.passed.push("mut $held")
+        made.after.push("${Crate.helper(krate, p.put)?}($to, $held)")
+    } else if is_given(krate, type) {
+        made.types.push("move $type_name")
+        made.passed.push("move $held")
+    } else {
+        made.types.push(type_name)
+        made.passed.push(held)
+    }
+}
+
+/// The type of what a closure gives.
+priv fn answer_type(krate: Crate, a: Answered) -> str fails { RustImportFault, LeftOut } {
+    if need_result(krate, a.type)? is .Some(_) && !is_moved(krate, a.type) { fail LeftOut { why: "takes a closure that gives a `${type_text(a.type)}`, whose bytes only Rust reads" } }
+    if !lent_parts(a.type).is_empty() { fail bad_view("a closure gives a borrow") }
+    type_text(a.type)
+}
+
+/// The lines that give `value` to Rust, the last of them the `Reply`. `status` says which part of a `Result` it is, `""`
+/// if it is the whole answer.
+priv fn Call.answered(mut call: Call, krate: Crate, a: Answered, value: str, to: str, status: str, mut made: Literal) -> Vec<str> fails { RustImportFault } {
+    let reply = krate.reply
+    if a.put != "" {
+        return ["${Crate.helper(krate, a.put)?}($to, ${if is_moved(krate, a.type) { "move " } else { "" }}$value)", "$reply { status: 3, word: 0 }"]
+    }
+    let count = words_of(krate, a.type)
+    if a.type is .Scalar(name) { return ["$reply { status: ${if status == "" { "1" } else { status }}, word: ${scalar_word(name, value)} }"] }
+    if count == 0 { return ["let _ = $value", "$reply { status: ${if status == "" { "1" } else { status }}, word: 0 }"] }
+    let words = fresh(mut call.names, "said")
+    let lines: Vec<str> = ["let $words: [u64; $count] = [0; $count]"]
+    lines.append_move(move encoded(krate, a.type, value, words, "", 0))
+    let is_tagged = match a.type {
+        .Option(_) | .Ordering => true
+        .Named { name, .. } => krate.index.lookup(name) is .Some(i) && krate.types[i].def.kind is .Enum { .. }
+        _ => false
+    }
+    // Which variant it is goes into the status.
+    lines.push(if status != "" { "$reply { status: $status, word: $words[0] }" }
+        else if !is_tagged { "$reply { status: 1, word: $words[0] }" }
+        else if count == 1 { "$reply { status: 1 + $words[0], word: 0 }" }
+        else { "$reply { status: 1 + $words[0], word: $words[1] }" })
+    lines
+}

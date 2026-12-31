@@ -336,7 +336,7 @@ test "renders_references_to_objects" {
     assert r.source.contains("""
 @derive(std.Copy)
 pub struct RopeRef {
-    priv cell: [u8]
+    priv cell: [i8]
     priv pin: std.Pinned
     priv lender_0: view str
 }
@@ -373,13 +373,13 @@ test "what_rust_lends_is_as_large_as_it_is" {
         ]
         let source = render(demo_view(object, std.text.join(functions, ", ")))?.source
         for part in [
-            "\n@align(8) @repr(C)\npriv struct RopeRaw { priv bytes: [u8; $words] }\n"
+            "\n@align(8) @repr(C)\npriv struct RopeRaw { priv bytes: [i8; $words] }\n"
             "    RopeRef { cell: lend_RopeRaw(lender_0, address, $size), pin: std.Pinned {}, lender_0 }\n"
-            "    fn shared(x: Self) -> [u8] { lend_RopeRaw(x, x.slot[0], $size) }\n"
-            "    fn shared(x: Self) -> [u8] { bytes_RopeRaw(x.cell.view_of()) }\n"
+            "    fn shared(x: Self) -> [i8] { lend_RopeRaw(x, x.slot[0], $size) }\n"
+            "    fn shared(x: Self) -> [i8] { bytes_RopeRaw(x.cell.view_of()) }\n"
             "Rust.Rope__part(bytes_RopeRaw(this.cell.view_of()))\n"
-            "    let rope_cell: [u8] = if rope is .Some(some) { some.cell } else { [] }\n"
-            "priv fn Rope__part(@ptr a0: [u8]) -> Reply"
+            "    let rope_cell: [i8] = if rope is .Some(some) { some.cell } else { [] }\n"
+            "priv fn Rope__part(@ptr a0: [i8]) -> Reply"
         ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
     }
 }
@@ -457,7 +457,7 @@ pub fn text(x: std.Option<view str>) -> u64 needs { Rust } {
     assert r.source.contains("""
 pub fn shared(x: std.Option<RopeRef>) -> u64 needs { Rust } {
     let x_given = x is .Some(_)
-    let x_cell: [u8] = if x is .Some(some) { some.cell } else { [] }
+    let x_cell: [i8] = if x is .Some(some) { some.cell } else { [] }
     let reply = Rust.shared(x_given, x_cell)
 """)
     // An object that Blood owns goes there as what Rust would lend of it.
@@ -486,7 +486,7 @@ test "renders_optional_references" {
 pub fn same(x: std.Option<WalkRef>) -> view str needs { Rust } {
     let out: [u64; 2] = [0; 2]
     let x_given = x is .Some(_)
-    let x_cell: [u8] = if x is .Some(some) { some.cell } else { [] }
+    let x_cell: [i8] = if x is .Some(some) { some.cell } else { [] }
     let x_lender_0: view str = if x is .Some(some) { some.lender_0 } else { \"\" }
     let x_lender_0_: view str = if x is .Some(some) { some.lender_1 } else { \"\" }
     let x_lender_1: view str = if x is .Some(some) { some.lender_2 } else { \"\" }

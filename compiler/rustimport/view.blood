@@ -13,6 +13,8 @@ priv struct View {
     priv r#crate: str
     priv types: Vec<TypeDef>
     priv functions: Vec<Function>
+    /// What moves values between Rust and closures: see [[add_closure]].
+    priv helpers: Vec<Function>
     priv streams: Option<Streams>
     /// The wrappers for every operation that Blood has started. Only there if a function can be started.
     priv operations: Option<Operations>
@@ -46,6 +48,8 @@ priv struct TypeDef {
     priv is_key: bool
     /// How many lifetimes an opaque type has. For each, a value keeps what it borrows from.
     priv lifetimes: u64
+    /// The type parameters of an object.
+    priv elements: Vec<Element>
 }
 
 /// Where a borrow in a result comes from: a parameter that lends, or, with `lifetime`, what a parameter borrows
@@ -90,13 +94,15 @@ priv enum TypeUse {
     /// `core::cmp::Ordering`
     Ordering
     Option { some: Box<TypeUse> }
-    /// One of the view's types.
-    Named { name: str }
-    /// A result or a parameter that crosses in a stream. The types below only stand in one, except that `Option`,
-    /// scalars and named types stand anywhere.
+    /// One of the view's types. If it is generic: `of` which type parameters of the function.
+    Named { name: str, of: Vec<str> }
+    /// A value of the type that Blood gives for this type parameter.
+    Element { name: str }
+    /// A result or a parameter that crosses in a stream. Lists other than [[OwnedList]], boxes, `Result`s, maps and
+    /// sets stand in no other place.
     Stream { of: Box<TypeUse> }
     Char
-    /// `flat` if a result has the elements in one block, laid out as in C.
+    /// `flat` if the elements are one block, laid out as in C.
     List { of: Box<TypeUse>, flat: bool }
     Boxed { of: Box<TypeUse> }
     Outcome { ok: Box<TypeUse>, error: Box<TypeUse> }
@@ -104,9 +110,11 @@ priv enum TypeUse {
     Array { of: Box<TypeUse>, len: u64 }
     Map { key: Box<TypeUse>, value: Box<TypeUse>, sorted: bool }
     Set { of: Box<TypeUse>, sorted: bool }
+    /// Only as a parameter.
+    Closure { of: Box<Closure> }
     /// A value of the type that the caller gives for the function's type parameter `of`. `name` is what the source calls
-    /// that, once [[named_types]] has chosen it.
-    Value { of: u64, name: str }
+    /// that, once [[named_types]] has chosen it. With `list` it is a list of them.
+    Value { of: u64, name: str, list: bool }
 }
 
 /// A type parameter that stands for any type of Blood's own with `std.Serde`: Rust writes its values, reads them, or both.
@@ -129,6 +137,8 @@ priv struct Function {
     /// Whether it returns a future in Rust. Its wrapper waits until that is done.
     priv is_async: bool
     priv start: Option<Start>
+    /// Its type parameters, with those of its type.
+    priv elements: Vec<Element>
 }
 
 /// The other way to call an `async` function: `symbol` starts it, `wait` waits for what it gives.
@@ -169,6 +179,11 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
     let functions: Vec<Function> = []
     let list = view.field("functions")?
     while list.next_elem()? is .Some(f) { functions.push(read_function(f)?) }
+    let helpers: Vec<Function> = []
+    if view.opt_field("helpers")? is .Some(all) {
+        let list = all
+        while list.next_elem()? is .Some(f) { helpers.push(read_function(f)?) }
+    }
     let operations: Option<Operations> = match view.opt_field("operations")? {
         .Some(o) => .Some(Operations { wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()? })
         .None => .None
@@ -187,7 +202,7 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
         .Some(v) => .Some(Values { shape: v.field("shape")?.as_str()?, describe: v.field("describe")?.as_str()? })
         .None => .None
     }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, streams, operations, values }
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, helpers, streams, operations, values }
     check_symbols(view)?
     view
 }
@@ -196,6 +211,7 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
     for f in view.functions { if f.lent_symbol is .Some(lent) { symbols.push(lent.clone()) } }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
+    for f in view.helpers { symbols.push(f.symbol.clone()) }
     if view.streams is .Some(s) {
         symbols.push(s.release.clone())
         if s.stack is .Some(stack) { symbols.push(stack.symbol.clone()) }
@@ -231,8 +247,10 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
     if lifetimes > MOST_LIFETIMES || (lifetimes > 0 && !(kind is .Object { .. } | .Inline { .. })) {
         fail bad_view("byte ${c.offset()}: a type with $lifetimes lifetimes")
     }
+    let elements = read_elements(c)?
+    if !elements.is_empty() && !(kind is .Object { .. }) { fail bad_view("byte ${c.offset()}: a type with type parameters that is no object") }
     TypeDef {
-        name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes,
+        name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes, elements,
         is_streamed: read_mark(c, "stream")?, is_recursive: read_mark(c, "recursive")?, is_key: read_mark(c, "key")?
     }
 }
@@ -329,7 +347,9 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "slice" => .Slice { mutable: c.field("mut")?.as_bool()?, element: Box.new(read_type_use(c.field("of")?)?) }
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
-        "named" => .Named { name: c.field("name")?.as_str()? }
+        "closure" => .Closure { of: Box.new(read_closure(c)?) }
+        "named" => .Named { name: c.field("name")?.as_str()?, of: read_names(c)? }
+        "element" => .Element { name: read_name(c)? }
         "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
         "char" => .Char
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
@@ -345,7 +365,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
             key: Box.new(read_type_use(c.field("key")?)?), value: Box.new(read_type_use(c.field("value")?)?), sorted: c.field("sorted")?.as_bool()?
         }
         "set" => .Set { of: Box.new(read_type_use(c.field("of")?)?), sorted: c.field("sorted")?.as_bool()? }
-        "value" => .Value { of: c.field("of")?.as_u64()?, name: "" }
+        "value" => .Value { of: c.field("of")?.as_u64()?, name: "", list: read_mark(c, "list")? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
 }
@@ -387,7 +407,8 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         error,
         borrows,
         is_async: called is .Some(_),
-        start
+        start,
+        elements: read_elements(c)?
     }
 }
 

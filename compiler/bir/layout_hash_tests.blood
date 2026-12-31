@@ -867,7 +867,7 @@ test "groups in cycles keep different types apart" {
                 let hash = layouts.get_cloned(lh_number(reversed, n, d).to_u32()) ?? layout_hash_str("")
                 let is = unfolded[lh_number(reversed, n, d)]
                 assert (known.get_cloned(hash) ?? is.clone()) == is
-                known.insert(hash.clone(), is.clone())
+                known.insert(hash, is.clone())
                 its_hashes.push(hash)
                 members += 1
             }

@@ -752,6 +752,7 @@ pub fn dev_type_glue(input: UnitInput, m: BirModule, mut tags_by_ty: Map<u32, st
         if owns_buf(m, s.ty, mut memo.abi) { let _ = intern_glue_indexed(mut ids, mut glue_ops, mut glue_idx, m, mut memo.abi, s.ty, std.Flags8.all<TypeGlueOp>()) }
     }
     let ops: Vec<BirOp> = []
+    let callbacks: Vec<CCallback> = []
     for b in input.function.blocks {
         for inst in b.insts {
             if inst.op is .MakeFn | .MakeStackFn | .Fork { step: .Open { cleanup: .Some(_), .. } } {
@@ -764,9 +765,14 @@ pub fn dev_type_glue(input: UnitInput, m: BirModule, mut tags_by_ty: Map<u32, st
                     payload_ty, std.Flags8.all<TypeGlueOp>())
             }
             if inst.op is .MakeStackFn { dst, captures, .. } && is_task_packet_dst(m, input.function.reg_types[dst.to_u64()], captures.len()) { packets.insert(dst); () }
+            if inst.op is .CCall { sig, .. } && !(target is .Aarch64MacOs) {
+                for ci in 0..sig.callbacks.len() {
+                    if native_callback_gap(m, sig, ci) is .None { callbacks.push(sig.callbacks[ci].clone()) }
+                }
+            }
         }
     }
-    if ids.len() == 0 && ops.len() == 0 { return [] }
+    if ids.len() == 0 && ops.len() == 0 && callbacks.len() == 0 { return [] }
     memo.arena_drops = .Some(true)
     memo.syms = build_emit_syms(input)
     begin_tracking(mut memo, target)
@@ -802,6 +808,19 @@ pub fn dev_type_glue(input: UnitInput, m: BirModule, mut tags_by_ty: Map<u32, st
             adapters.push((code, env.clone()))
             thunks.insert(code, .Adapter("${prefix}${sym_ident(memo_closure_thunk_symbol(m, memo, code)?)}"))
         }
+    }
+    // The C entry the native code writes for a callback calls the closure through this adapter.
+    for cb in callbacks {
+        let code = cb.target ?? continue
+        if thunks.contains(code) { continue }
+        add_callee(mut cl, m, mut memo.abi, code)
+        let f = m.functions[fn_row_or_gap(memo.abi.functions, code)?].function
+        let n = cb.params.len()
+        let params = [BirFnParam { ty: f.params[i].ty, convention: f.params[i].convention } for i in 0..n]
+        let caps = [f.params[i].ty for i in n..f.params.len()]
+        push_fn_types(f, mut cl.tys)
+        adapters.push((code, ClosureGlue { params, ret: f.return_type, caps }))
+        thunks.insert(code, .Adapter("${prefix}${sym_ident(memo_closure_thunk_symbol(m, memo, code)?)}"))
     }
     let defs = emit_layout_glue_group(m, mut memo, ids, tags, slices, adapters, target, mut seen)?
     if defs.len() == 0 { return [] }

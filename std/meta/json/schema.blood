@@ -443,6 +443,7 @@ pub fn std.meta.derive_json_schema(s: std.meta.Schema) -> std.meta.DerivePlan fa
     let b = std.meta.builder(s)
     let header = json_header_policy(s, s.target)?
     let target_info = std.meta.def_info(s, s.target)
+    json_refuse_serde_only(s, s.target, header)?
     json_check_header_shape(s, s.target, target_info.shape, header)?
     let body = if header.transparent {
         let .Struct { fields, .. } = target_info.shape else {

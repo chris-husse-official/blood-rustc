@@ -1,0 +1,624 @@
+/// `std.Serde` for arrays and long tuples, one length each: Blood has no impl for all lengths at once. `serde` has arrays
+/// of up to 32 elements, too.
+namespace std;
+
+priv fn serde_array_shape<T: std.Serde>(mut to: std.serde.Shapes, len: u64) -> u64 {
+    let of = T.shape(mut to)
+    let node = to.add(SERDE_ARRAY)
+    to.put(node, len)
+    to.put(node, of)
+    node
+}
+
+priv fn serde_write_parts<T: std.Serde>(all: [T], mut to: std.serde.Sink) { for i in 0..all.len() { T.write(all[i], mut to) } }
+
+priv fn serde_tuple_shape(mut to: std.serde.Shapes, parts: [u64]) -> u64 {
+    let node = to.add(SERDE_TUPLE)
+    to.put(node, parts.len())
+    for part in parts { to.put(node, part) }
+    node
+}
+
+impl<T: std.Serde> std.Serde for [T; 0] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 0) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut _from: std.serde.Source) -> [T; 0] { [] }
+}
+
+impl<T: std.Serde> std.Serde for [T; 1] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 1) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 1] { [T.read(mut from)] }
+}
+
+impl<T: std.Serde> std.Serde for [T; 2] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 2) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 2] { [T.read(mut from), T.read(mut from)] }
+}
+
+impl<T: std.Serde> std.Serde for [T; 3] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 3) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 3] { [T.read(mut from), T.read(mut from), T.read(mut from)] }
+}
+
+impl<T: std.Serde> std.Serde for [T; 4] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 4) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 4] { [T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)] }
+}
+
+impl<T: std.Serde> std.Serde for [T; 5] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 5) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 5] { [T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)] }
+}
+
+impl<T: std.Serde> std.Serde for [T; 6] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 6) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 6] { [T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)] }
+}
+
+impl<T: std.Serde> std.Serde for [T; 7] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 7) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 7] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 8] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 8) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 8] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 9] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 9) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 9] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 10] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 10) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 10] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 11] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 11) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 11] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 12] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 12) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 12] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 13] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 13) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 13] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 14] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 14) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 14] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 15] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 15) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 15] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 16] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 16) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 16] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 17] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 17) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 17] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 18] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 18) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 18] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 19] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 19) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 19] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 20] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 20) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 20] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 21] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 21) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 21] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 22] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 22) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 22] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 23] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 23) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 23] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 24] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 24) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 24] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 25] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 25) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 25] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 26] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 26) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 26] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 27] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 27) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 27] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 28] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 28) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 28] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 29] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 29) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 29] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 30] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 30) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 30] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 31] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 31) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 31] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from)
+        ]
+    }
+}
+
+impl<T: std.Serde> std.Serde for [T; 32] {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_array_shape<T>(mut to, 32) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_parts<T>(x, mut to) }
+    fn read(mut from: std.serde.Source) -> [T; 32] {
+        [
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from), T.read(mut from),
+            T.read(mut from), T.read(mut from)
+        ]
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde> std.Serde for (A, B, C, D, E) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        (a, b, c, d, e)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde, F: std.Serde> std.Serde for (A, B, C, D, E, F) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to), F.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+        F.write(x.5, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E, F) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        let f = F.read(mut from)
+        (a, b, c, d, e, f)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde, F: std.Serde, G: std.Serde> std.Serde for (A, B, C, D, E, F, G) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to), F.shape(mut to), G.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+        F.write(x.5, mut to)
+        G.write(x.6, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E, F, G) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        let f = F.read(mut from)
+        let g = G.read(mut from)
+        (a, b, c, d, e, f, g)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde, F: std.Serde, G: std.Serde, H: std.Serde> std.Serde for (A, B, C, D, E, F, G, H) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to), F.shape(mut to), G.shape(mut to), H.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+        F.write(x.5, mut to)
+        G.write(x.6, mut to)
+        H.write(x.7, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E, F, G, H) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        let f = F.read(mut from)
+        let g = G.read(mut from)
+        let h = H.read(mut from)
+        (a, b, c, d, e, f, g, h)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde, F: std.Serde, G: std.Serde, H: std.Serde, I: std.Serde> std.Serde for (A, B, C, D, E, F, G, H, I) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to), F.shape(mut to), G.shape(mut to), H.shape(mut to), I.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+        F.write(x.5, mut to)
+        G.write(x.6, mut to)
+        H.write(x.7, mut to)
+        I.write(x.8, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E, F, G, H, I) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        let f = F.read(mut from)
+        let g = G.read(mut from)
+        let h = H.read(mut from)
+        let i = I.read(mut from)
+        (a, b, c, d, e, f, g, h, i)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde, F: std.Serde, G: std.Serde, H: std.Serde, I: std.Serde, J: std.Serde> std.Serde for (A, B, C, D, E, F, G, H, I, J) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to), F.shape(mut to), G.shape(mut to), H.shape(mut to), I.shape(mut to), J.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+        F.write(x.5, mut to)
+        G.write(x.6, mut to)
+        H.write(x.7, mut to)
+        I.write(x.8, mut to)
+        J.write(x.9, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E, F, G, H, I, J) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        let f = F.read(mut from)
+        let g = G.read(mut from)
+        let h = H.read(mut from)
+        let i = I.read(mut from)
+        let j = J.read(mut from)
+        (a, b, c, d, e, f, g, h, i, j)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde, F: std.Serde, G: std.Serde, H: std.Serde, I: std.Serde, J: std.Serde, K: std.Serde> std.Serde for (A, B, C, D, E, F, G, H, I, J, K) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to), F.shape(mut to), G.shape(mut to), H.shape(mut to), I.shape(mut to), J.shape(mut to), K.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+        F.write(x.5, mut to)
+        G.write(x.6, mut to)
+        H.write(x.7, mut to)
+        I.write(x.8, mut to)
+        J.write(x.9, mut to)
+        K.write(x.10, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E, F, G, H, I, J, K) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        let f = F.read(mut from)
+        let g = G.read(mut from)
+        let h = H.read(mut from)
+        let i = I.read(mut from)
+        let j = J.read(mut from)
+        let k = K.read(mut from)
+        (a, b, c, d, e, f, g, h, i, j, k)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde, E: std.Serde, F: std.Serde, G: std.Serde, H: std.Serde, I: std.Serde, J: std.Serde, K: std.Serde, L: std.Serde> std.Serde for (A, B, C, D, E, F, G, H, I, J, K, L) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let parts = [A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to), E.shape(mut to), F.shape(mut to), G.shape(mut to), H.shape(mut to), I.shape(mut to), J.shape(mut to), K.shape(mut to), L.shape(mut to)]
+        serde_tuple_shape(mut to, parts)
+    }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        A.write(x.0, mut to)
+        B.write(x.1, mut to)
+        C.write(x.2, mut to)
+        D.write(x.3, mut to)
+        E.write(x.4, mut to)
+        F.write(x.5, mut to)
+        G.write(x.6, mut to)
+        H.write(x.7, mut to)
+        I.write(x.8, mut to)
+        J.write(x.9, mut to)
+        K.write(x.10, mut to)
+        L.write(x.11, mut to)
+    }
+    fn read(mut from: std.serde.Source) -> (A, B, C, D, E, F, G, H, I, J, K, L) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        let e = E.read(mut from)
+        let f = F.read(mut from)
+        let g = G.read(mut from)
+        let h = H.read(mut from)
+        let i = I.read(mut from)
+        let j = J.read(mut from)
+        let k = K.read(mut from)
+        let l = L.read(mut from)
+        (a, b, c, d, e, f, g, h, i, j, k, l)
+    }
+}

@@ -125,8 +125,11 @@ pub fn crossing_nominal_rule(origin: blood.NominalOrigin, sig: blood.Sig) -> Nom
 
 priv fn own_gap(def_hash: blood.Hash, node: u32, feature: blood.Feature) -> blood.Unsupported {
     let _ = def_hash
-    blood.Unsupported { feature, site: blood.Site.Expr { id: node } }
+    blood.Unsupported { feature, site: blood.Site.Expr { id: node }, rule: refused_type_rule(feature) }
 }
+
+/// The `Unsupported.rule` for a type that could not be classified because of `feature`.
+priv fn refused_type_rule(feature: blood.Feature) -> u32 { if feature is .Budget { blood.BUDGET_TYPE_SIZE } else { 0 } }
 
 priv fn own_malformed(def_hash: blood.Hash, node: u32) -> blood.Unsupported {
     let _ = def_hash

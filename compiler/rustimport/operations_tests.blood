@@ -56,6 +56,22 @@ test "an operation holds the objects that it was started with" {
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
 
+/// `Q` goes only in, so what waits needs to know `A` alone.
+test "the type of an operation says what it gives" {
+    let ask = demo_async(demo_fn("", "ask", demo_param("question", VALUE), demo_returns("{\"kind\": \"option\", \"of\": ${VALUE.replace("0", "1")}}")), "StartedAsk", "[]")
+    let view = demo_values("", demo_generic(ask, "${demo_type("Q", true, false)}, ${demo_type("A", false, true)}"))
+    let source = render("${view[..view.len() - 1]}, \"operations\": {\"wait_for\": \"__blood_demo__0wait_for\", \"cancel\": \"__blood_demo__0cancel\"}}")?.source
+    for part in [
+        "\npub linear struct StartedAsk<A> {\n"
+        "\npub fn start_ask<Q: std.Serde, A: std.Serde>(question: Q) -> StartedAsk<A> needs { Rust } {\n"
+        "\npub fn StartedAsk.wait<A: std.Serde>(move this: StartedAsk<A>) -> std.Option<A> needs { Rust } {\n    let StartedAsk { operation: operation, pin: _ } = move this\n"
+        "\npub fn StartedAsk.is_finished<A: std.Serde>(this: StartedAsk<A>) -> bool needs { Rust } {\n"
+        "\npub fn StartedAsk.cancel<A: std.Serde>(move this: StartedAsk<A>) needs { Rust } {\n"
+        "    priv fn op0start_ask(t0: u64, t1: u64, @ptr a0: [u64],"
+        "    priv fn op0wait_ask(@ptr mut out: [u64], operation: u64) -> Reply = \"__blood_demo__0wait_ask\"\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
 test "an operation without objects holds nothing" {
     let nap = demo_async(demo_fn("", "nap", demo_param("this", U64), demo_returns(UNIT)), "StartedNap", "[]")
     let source = render(demo_operations("", nap))?.source

@@ -240,6 +240,18 @@ priv struct JsonHeaderPolicy {
     transparent: bool,
     tag: str,
     deny_unknown_fields: bool,
+    content: str,
+    untagged: bool,
+}
+
+/// Refuses what only `std.Serde` can do.
+priv fn json_refuse_serde_only(s: std.meta.Schema, def: std.meta.Def, header: JsonHeaderPolicy) fails { std.meta.Refused } {
+    if header.untagged || header.content.len() > 0 {
+        fail std.meta.Refused {
+            field: json_def_name(s, def),
+            reason: "`content` and `untagged` are only for `@derive(std.Serde)`",
+        }
+    }
 }
 
 /// The header-level `rename_all`, `rename_all_fields`, `transparent`, `tag`, and
@@ -255,12 +267,16 @@ priv fn json_header_policy(s: std.meta.Schema, def: std.meta.Def) -> JsonHeaderP
             transparent: false,
             tag: "",
             deny_unknown_fields: false,
+            content: "",
+            untagged: false,
         }
     }
     let owner: str = json_def_name(s, def)
     let has_transparent: bool = false
     let has_tag: bool = false
     let has_deny_unknown: bool = false
+    let has_content: bool = false
+    let has_untagged: bool = false
     for a in attrs {
         if a.key == "transparent" {
             has_transparent = true
@@ -268,6 +284,10 @@ priv fn json_header_policy(s: std.meta.Schema, def: std.meta.Def) -> JsonHeaderP
             has_tag = true
         } else if a.key == "deny_unknown_fields" {
             has_deny_unknown = true
+        } else if a.key == "content" {
+            has_content = true
+        } else if a.key == "untagged" {
+            has_untagged = true
         } else if a.key != "rename_all" && a.key != "rename_all_fields" {
             fail std.meta.Refused {
                 field: owner.clone(),
@@ -285,6 +305,17 @@ priv fn json_header_policy(s: std.meta.Schema, def: std.meta.Def) -> JsonHeaderP
         ""
     }
     let deny_unknown_fields: bool = if has_deny_unknown { std.meta.attr_bool(attrs, "deny_unknown_fields")? } else { false }
+    let content: str = if has_content { attr_non_empty_str(attrs, "content", owner)? ?? "" } else { "" }
+    let untagged: bool = if has_untagged { std.meta.attr_bool(attrs, "untagged")? } else { false }
+    if content.len() > 0 && tag.len() == 0 {
+        fail std.meta.Refused { field: owner.clone(), reason: "content needs a `tag` beside it" }
+    }
+    if content.len() > 0 && content == tag {
+        fail std.meta.Refused { field: owner.clone(), reason: "tag and content are the same key" }
+    }
+    if untagged && tag.len() > 0 {
+        fail std.meta.Refused { field: owner.clone(), reason: "an untagged enum has no tag" }
+    }
     let case: JsonCase = json_attr_rename_all(attrs, owner)?
     let fields_case: JsonCase = json_attr_case(attrs, "rename_all_fields", owner)?
     if transparent && !(case is JsonCase.None) {
@@ -311,7 +342,7 @@ priv fn json_header_policy(s: std.meta.Schema, def: std.meta.Def) -> JsonHeaderP
             reason: "transparent cannot be combined with deny_unknown_fields",
         }
     }
-    JsonHeaderPolicy { case, fields_case, has_transparent, transparent, tag, deny_unknown_fields }
+    JsonHeaderPolicy { case, fields_case, has_transparent, transparent, tag, deny_unknown_fields, content, untagged }
 }
 
 /// Refuses `transparent` (whether `true` or `false`) on a non-struct header.
@@ -326,6 +357,9 @@ priv fn json_refuse_transparent(s: std.meta.Schema, def: std.meta.Def, header: J
 
 /// Refuses `tag` on a non-enum header.
 priv fn json_refuse_tag(s: std.meta.Schema, def: std.meta.Def, header: JsonHeaderPolicy) fails { std.meta.Refused } {
+    if header.untagged {
+        fail std.meta.Refused { field: json_def_name(s, def), reason: "untagged is only supported on enum headers" }
+    }
     if header.tag.len() > 0 {
         fail std.meta.Refused {
             field: json_def_name(s, def),
@@ -402,6 +436,9 @@ priv fn json_variant_wire_name(v: std.meta.Variant, case: JsonCase) -> str fails
     }
     if std.meta.has_attr(v.attrs, "tag")? {
         fail std.meta.Refused { field: v.name.clone(), reason: "tag is only valid on an enum header, not enum variants" }
+    }
+    if std.meta.has_attr(v.attrs, "content")? || std.meta.has_attr(v.attrs, "untagged")? {
+        fail std.meta.Refused { field: v.name.clone(), reason: "content and untagged are only valid on an enum header, not enum variants" }
     }
     if std.meta.has_attr(v.attrs, "rename_all_fields")? {
         fail std.meta.Refused { field: v.name.clone(), reason: "rename_all_fields is only valid on an enum header, not enum variants" }
@@ -955,6 +992,9 @@ priv fn json_field_policy_in(s: std.meta.Schema, b: std.meta.Builder, f: std.met
     }
     if std.meta.has_attr(f.attrs, "tag")? {
         fail std.meta.Refused { field: f.name.clone(), reason: "tag is only valid on an enum header, not fields" }
+    }
+    if std.meta.has_attr(f.attrs, "content")? || std.meta.has_attr(f.attrs, "untagged")? {
+        fail std.meta.Refused { field: f.name.clone(), reason: "content and untagged are only valid on an enum header, not fields" }
     }
     if std.meta.has_attr(f.attrs, "rename_all_fields")? {
         fail std.meta.Refused { field: f.name.clone(), reason: "rename_all_fields is only valid on an enum header, not fields" }
