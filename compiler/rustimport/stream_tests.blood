@@ -126,6 +126,19 @@ priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
     assert !r.source.contains("Received")
 }
 
+/// A type of the crate can be called like what a list or a pair of others is called here.
+test "types_do_not_share_a_reader" {
+    let rust_types: Vec<TypeUse> = [
+        .Named("Vec_Point"), .List { of: Box.new(.Named("Point")), flat: false }
+        .Named("Block_u8"), .List { of: Box.new(.Scalar("u8")), flat: true }
+        .Named("unit"), .Unit
+        .Tuple([.Named("A_and_B"), .Named("C")]), .Tuple([.Named("A"), .Named("B_and_C")])
+        .Option(Box.new(.Named("Vec_Point"))), .Option(Box.new(.List { of: Box.new(.Named("Point")), flat: false }))
+    ]
+    let names: Set<str> = Set.new()
+    for type in rust_types { assert names.insert(stream_name(type)) }
+}
+
 test "streams_are_the_view's" {
     let tree = data_fn("parse", "", of("stream", named_type("Tree")), "null")
     assert refusal(data_view(tree).replace("{\"release\": \"__blood_demo__0release\", \"depth\": 1000}", "null")).contains("has no `stream`")

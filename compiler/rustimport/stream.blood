@@ -50,14 +50,15 @@ priv enum Role {
     Write
 }
 
-/// What a type is called in the name of its reader and writer. Two types never have the same.
+/// What a type is called in the name of its reader and writer. Two types never have the same: a name of the crate that
+/// could be read as one of those made here has its length before it, which no name in Rust starts with.
 priv fn stream_name(type: TypeUse) -> str {
     match type {
         .Unit => "unit"
         .Scalar(name) => name.clone()
         .Char => "char"
         .Text | .OwnedText => "str"
-        .Named(name) => name.clone()
+        .Named(name) => if name.contains("_") || name.byte(0) >= 97 { "${name.len()}$name" } else { name.clone() }
         .Option(some) => "Option_${stream_name(some.view())}"
         .List { of, flat } => "${if flat { "Block" } else { "Vec" }}_${stream_name(of.view())}"
         .Boxed(of) => "Box_${stream_name(of.view())}"
