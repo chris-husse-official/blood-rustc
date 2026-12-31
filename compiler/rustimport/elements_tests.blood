@@ -6,7 +6,7 @@ priv const TABLE: str = "{\"name\": \"Table\", \"kind\": \"object\", \"size\": 2
 
 priv fn demo_element(name: str) -> str { "{\"kind\": \"element\", \"name\": \"$name\"}" }
 priv fn demo_table(mutable: bool) -> str { "{\"kind\": \"ref\", \"mut\": $mutable, \"to\": {\"kind\": \"named\", \"name\": \"Table\", \"of\": [\"K\", \"V\"]}}" }
-priv fn demo_generic(elements: str, f: str) -> str { "${f[..f.len() - 1]}, \"elements\": [$elements]}" }
+priv fn demo_elements(elements: str, f: str) -> str { "${f[..f.len() - 1]}, \"elements\": [$elements]}" }
 
 priv const BOTH: str = "{\"name\": \"K\", \"needs\": [\"eq\", \"hash\"]}, {\"name\": \"V\", \"needs\": []}"
 
@@ -14,7 +14,7 @@ test "a_type_with_parameters" {
     let bounds = "std.Clone + std.Portable + std.Shareable + std.Storable"
     let get = demo_fn("Table", "get", "${demo_param("self", demo_table(false))}, ${demo_param("key", "{\"kind\": \"ref\", \"mut\": false, \"to\": ${demo_element("K")}}")}", "\"result\": {\"kind\": \"option\", \"of\": {\"kind\": \"ref\", \"mut\": false, \"to\": ${demo_element("V")}}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let insert = demo_fn("Table", "insert", "${demo_param("self", demo_table(true))}, ${demo_param("key", demo_element("K"))}, ${demo_param("value", demo_element("V"))}", demo_returns("{\"kind\": \"option\", \"of\": ${demo_element("V")}}"))
-    let source = render(demo_view(TABLE, "${demo_generic(BOTH, get)}, ${demo_generic(BOTH, insert)}"))?.source
+    let source = render(demo_view(TABLE, "${demo_elements(BOTH, get)}, ${demo_elements(BOTH, insert)}"))?.source
     assert source.contains("pub struct Table<K: $bounds + std.Eq + std.Hash, V: $bounds> {\n    priv cell: std.Box<TableRaw>\n    priv pin: std.Linear\n}")
     // Rust has to know the sizes to drop the values, too. Each brings its glue itself.
     assert source.contains("(move this: Table<K, V>) needs { Rust } {")
@@ -36,14 +36,14 @@ test "a_type_with_parameters" {
 
 test "a_function_with_a_parameter" {
     let some = "{\"kind\": \"option\", \"of\": $OF_T}"
-    let source = render(demo_view("", demo_generic("{\"name\": \"T\", \"needs\": [\"eq\", \"ord\"]}", demo_fn("", "largest", "${demo_param("a", OF_T)}, ${demo_param("b", some)}", demo_returns(OF_T)))))?.source
+    let source = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": [\"eq\", \"ord\"]}", demo_fn("", "largest", "${demo_param("a", OF_T)}, ${demo_param("b", some)}", demo_returns(OF_T)))))?.source
     assert source.contains("std.Storable + std.Eq + std.Ord>(move a: T, move b: std.Option<T>) -> T needs { Rust } {")
     assert source.contains("            b_words[0] = 1\n            std.rust.put<T>(move some, mut b_words, 1)\n")
     assert source.contains("out[0] = reply.word\n    std.rust.take<T>(out, 0)\n")
 }
 
 /// What is wrong with a function that has these type parameters.
-priv fn refused_elements(elements: str) -> str { refusal(demo_view("", demo_generic(elements, demo_fn("", "f", "", demo_returns(UNIT))))) }
+priv fn refused_elements(elements: str) -> str { refusal(demo_view("", demo_elements(elements, demo_fn("", "f", "", demo_returns(UNIT))))) }
 
 test "parameters_that_make_no_sense" {
     assert refused_elements("{\"name\": \"T\", \"needs\": [\"fly\"]}").contains("needs `fly`, which this Blood does not know")
@@ -52,6 +52,6 @@ test "parameters_that_make_no_sense" {
     let plain = "{\"name\": \"P\", \"kind\": \"struct\", \"fields\": [], \"elements\": [{\"name\": \"T\", \"needs\": []}]}"
     assert refusal(demo_view(plain, "")).contains("a type with type parameters that is no object")
     // The type parameter would hide the type.
-    let clash = render(demo_view(OPAQUE, demo_generic("{\"name\": \"Rope\", \"needs\": []}", demo_fn("", "f", "", demo_returns(UNIT)))))?
+    let clash = render(demo_view(OPAQUE, demo_elements("{\"name\": \"Rope\", \"needs\": []}", demo_fn("", "f", "", demo_returns(UNIT)))))?
     assert why_skipped(clash, "f").contains("the crate exposes something else of that name")
 }

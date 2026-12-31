@@ -1,0 +1,65 @@
+/// Functions with type parameters that `serde` fills: any Blood type with `std.Serde`.
+namespace blood.rustimport
+
+priv const VALUE: str = "{\"kind\": \"value\", \"of\": 0}"
+
+/// `f` with type parameters, each written as `name` and which way its values go.
+priv fn demo_generic(f: str, types: str) -> str { "${f[..f.len() - 1]}, \"generics\": [$types]}" }
+
+priv fn demo_type(name: str, write: bool, read: bool) -> str { "{\"name\": \"$name\", \"write\": $write, \"read\": $read}" }
+
+priv fn demo_values(types: str, functions: str) -> str {
+    let view = demo_view(types, functions)
+    "${view[..view.len() - 1]}, \"values\": {\"shape\": \"__blood_demo__0shape\", \"describe\": \"__blood_demo__0describe\"}}"
+}
+
+test "a value of any type goes to Rust as words and a text" {
+    let write = demo_generic(demo_fn("", "write", demo_param("value", "{\"kind\": \"ref\", \"mut\": false, \"to\": $VALUE}"), demo_returns(STRING)), demo_type("T", true, false))
+    let source = render(demo_values("", write))?.source
+    for part in [
+        "\npub fn write<T: std.Serde>(value: T) -> str needs { Rust } {\n"
+        "    let T_shape = shape_of<T>()\n    let value_sent = std.serde.sent<T>(value)\n"
+        "Rust.write(mut out, T_shape, value_sent.words.view_of(), value_sent.words.len(), text_bytes(value_sent.text), value_sent.text.len())\n"
+        "    priv fn write(@ptr mut out: [u64], t0: u64, @ptr a0: [u64], a0_len: u64, @ptr a0_text: [u8], a0_text_len: u64) -> Reply = \"__blood_demo__write\"\n"
+        "\npriv fn shape_of<T: std.Serde>() -> u64 needs { Rust } {\n"
+        "    priv fn op0shape(low: u64, high: u64) -> Reply = \"__blood_demo__0shape\"\n"
+        "    priv fn op0describe(low: u64, high: u64, @ptr words: [u64], words_len: u64, @ptr text: [u8], text_len: u64) -> Reply = \"__blood_demo__0describe\"\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+test "a value of any type comes from Rust, too" {
+    let read = demo_generic(demo_fn("", "read", demo_param("text", TEXT), "\"result\": $VALUE, \"error\": ${demo_named("Fault")}, \"borrows\": null"), demo_type("T", false, true))
+    let next = demo_generic(demo_fn("", "next", "", demo_returns("{\"kind\": \"option\", \"of\": $VALUE}")), demo_type("T", false, true))
+    let source = render(demo_values(MESSAGE, "$read, $next"))?.source
+    for part in [
+        "\npub fn read<T: std.Serde>(text: str) -> T needs { Rust } fails { Fault } {\n"
+        "    let out: [u64; 6] = [0; 6]\n"
+        "    std.serde.taken<T>(std.rust.vec<u64>(out[0], out[1], out[2]), std.rust.text(out[3], out[4], out[5]))\n"
+        "\npub fn next<T: std.Serde>() -> std.Option<T> needs { Rust } {\n"
+        "    if out[0] == 0 { .None } else { .Some(std.serde.taken<T>(std.rust.vec<u64>(out[1], out[2], out[3]), std.rust.text(out[4], out[5], out[6]))) }\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+test "a type parameter makes way for the types of the crate" {
+    let both = demo_generic(
+        demo_fn("", "convert", demo_param("U", VALUE), demo_returns("{\"kind\": \"value\", \"of\": 1}")),
+        "${demo_type("Report", true, false)}, ${demo_type("U", false, true)}"
+    )
+    let source = render(demo_values(REPORT, both))?.source
+    std.r#test.assert_msg(source.contains("\npub fn convert<Report_: std.Serde, U: std.Serde>(U_: Report_) -> U needs { Rust } {\n"), source)
+}
+
+test "a view whose values don't fit is refused" {
+    let read = demo_fn("", "read", "", demo_returns(VALUE))
+    let one = demo_generic(read, demo_type("T", false, true))
+    for (view, why) in [
+        (demo_view("", one), "has no `values`")
+        (demo_values("", read), "type parameter it does not have")
+        (demo_values("", demo_generic(read, demo_type("T", false, false))), "neither")
+        (demo_values("", demo_generic(read, demo_type("a b", false, true))), "not a Rust name")
+        (demo_values("", one).replace("__blood_demo__0describe", "describe"), "not one of `demo`")
+    ] {
+        let told = try { "accepted: ${render(view)?.source}" } catch { RustImportFault.BadView { at } => at, _ => "another fault" }
+        std.r#test.assert_msg(told.contains(why), "no `$why` in `$told`")
+    }
+}
