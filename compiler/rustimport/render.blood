@@ -1090,8 +1090,9 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     }
     if !given.held.is_empty() {
         let parts = given.held.clone()
+        if given.back != "" { source.push("    if $reply.status == 1 { return (${std.text.join(parts, ", ")}, .Err(std.rust.take<${blood.print.escape_ident(given.back)}>($out, 0))) }\n") }
         let result = if f.result is .Unit { "" } else if f.result is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, f.result, out, "", 0, given.rest)? }
-        if given.failure is .Some(_) { parts.push(".Ok(${if result == "" { "()" } else { result }})") } else if result != "" { parts.push(result) }
+        if can_fail { parts.push(".Ok(${if result == "" { "()" } else { result }})") } else if result != "" { parts.push(result) }
         source.push("    ${group(parts)}\n")
     } else if given.back != "" {
         source.push("    if $reply.status == 1 { return .Err(std.rust.take<${blood.print.escape_ident(given.back)}>($out, 0)) }\n")
