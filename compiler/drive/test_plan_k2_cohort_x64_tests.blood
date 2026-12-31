@@ -324,3 +324,176 @@ test "x64_strict_runs_native_package" {
         assert pids.len() == 2u64 && pids[0] != pids[1]
     }
 }
+
+/// C that writes through the slices of `CHECKED_SLICES`: `v` at byte `at` of `n` elements.
+priv const CHECKED_SLICES_C: str = """
+#include <errno.h>
+#include <stddef.h>
+#define PUT(name, size) int name(unsigned char *p, size_t n, size_t at, unsigned char v) { if (at < n * size) p[at] = v; return (int)n; }
+PUT(sl_bytes, 1)
+PUT(sl_events, 3)
+PUT(sl_rows, 16)
+int sl_wide(unsigned short *p, size_t n, size_t at, unsigned short v) { if (at < n) p[at] = v; return (int)n; }
+double sl_two(unsigned char *a, size_t n, unsigned char *b, size_t m, unsigned char v) { a[n - 1] = 1; b[m - 1] = v; return 2.5; }
+int sl_status(unsigned char *p, size_t n, unsigned char v, int fail) {
+    p[n - 1] = v;
+    if (fail) { errno = ENOENT; return -1; }
+    return 5;
+}
+"""
+
+/// Each element type whose bytes C can make invalid. The tests named `bad …` must trap.
+priv const CHECKED_SLICES: str = """
+namespace slices;
+
+@derive(Copy) @repr(u8) enum Color { Red, Green, Blue }
+@derive(Copy) @repr(u16) enum Wide { A, B }
+@derive(Copy) @repr(C) struct Row { id: u32, on: bool, cells: [[bool; 2]; 3], color: Color, rest: u32 }
+@derive(Copy) @repr(C, u8) enum Event { Stop, Set { on: bool, n: u8 }, Pick { color: Color, n: u8 } }
+
+extern service C {
+    fn bools(mut p: [bool], at: u64, v: u8) -> i32 = "sl_bytes";
+    fn colors(mut p: [Color], at: u64, v: u8) -> i32 = "sl_bytes";
+    fn wide(mut p: [Wide], at: u64, v: u16) -> i32 = "sl_wide";
+    fn rows(mut p: [Row], at: u64, v: u8) -> i32 = "sl_rows";
+    fn events(mut p: [Event], at: u64, v: u8) -> i32 = "sl_events";
+    fn two(mut a: [bool], mut b: [bool], v: u8) -> f64 = "sl_two";
+    fn status(mut p: [bool], v: u8, failing: bool) -> i32 fails { std.os.Errno } = "sl_status";
+}
+
+fn row() -> Row { Row { id: 7, on: false, cells: [[false, true], [true, false], [false, false]], color: .Green, rest: 0xffff_ffff } }
+
+fn row_after(at: u64, v: u8) -> Row needs { C } {
+    let xs = [row(), row()]
+    let _ = C.rows(mut xs, 16 + at, v)
+    xs[1]
+}
+fn event_after(event: Event, at: u64, v: u8) -> Event needs { C } {
+    let xs = [event, event]
+    let _ = C.events(mut xs, 3 + at, v)
+    xs[1]
+}
+fn status(mut xs: [bool], v: u8, failing: bool) -> i32 needs { C } {
+    try { C.status(mut xs, v, failing)? } catch { std.os.Errno { code } => -code }
+}
+fn last_of_many(v: u8) -> bool needs { C } {
+    let xs = [true; 100_000]
+    assert C.bools(mut xs, 99_999, v) == 100_000
+    xs[0] && xs[99_998] && xs[99_999]
+}
+
+test "bools" {
+    provide { C } {
+        let xs = [true, false, false]
+        assert C.bools(mut xs, 1, 1) == 3 && xs[0] && xs[1] && !xs[2]
+        assert C.bools(mut xs, 0, 0) == 3 && !xs[0] && xs[1] && !xs[2]
+    }
+}
+test "empty" {
+    provide { C } {
+        let xs = [true, false]
+        assert C.bools(mut xs[1..1], 0, 9) == 0 && xs[0] && !xs[1]
+        let rows = [row()]
+        assert C.rows(mut rows[0..0], 0, 9) == 0 && rows[0].id == 7
+    }
+}
+test "enums" {
+    provide { C } {
+        let xs: [Color; 2] = [.Red, .Green]
+        assert C.colors(mut xs, 1, 2) == 2 && xs[0] is .Red && xs[1] is .Blue
+        let ys: [Wide; 2] = [.A, .A]
+        assert C.wide(mut ys, 1, 1) == 2 && ys[0] is .A && ys[1] is .B
+    }
+}
+test "rows" {
+    provide { C } {
+        assert row_after(4, 1).on && row_after(10, 1).cells[2][1] && row_after(11, 2).color is .Blue
+        assert row_after(12, 0xaa).rest == 0xffff_ffaa
+    }
+}
+test "events" {
+    provide { C } {
+        // Only the fields of the variant that the tag names are read.
+        assert event_after(.Stop, 1, 77) is .Stop
+        assert event_after(.Set { on: false, n: 200 }, 1, 1) is .Set { on: true, n: 200 }
+        assert event_after(.Pick { color: .Red, n: 201 }, 1, 2) is .Pick { color: .Blue, n: 201 }
+    }
+}
+test "two slices and a float result" {
+    provide { C } {
+        let a = [false, false]
+        let b = [false]
+        assert C.two(mut a, mut b, 1) == 2.5 && !a[0] && a[1] && b[0]
+    }
+}
+test "errno" {
+    provide { C } {
+        let xs = [false]
+        assert status(mut xs, 1, false) == 5 && xs[0]
+        assert status(mut xs, 0, true) == -2 && !xs[0]
+    }
+}
+test "long" { provide { C } { assert last_of_many(1) && !last_of_many(0) } }
+
+test "bad bool" { provide { C } { let xs = [true, false]; let _ = C.bools(mut xs, 1, 2) } }
+test "bad high bool" { provide { C } { let xs = [true, false]; let _ = C.bools(mut xs, 0, 255) } }
+test "bad long" { provide { C } { let _ = last_of_many(2) } }
+test "bad color" { provide { C } { let xs: [Color; 2] = [.Red, .Red]; let _ = C.colors(mut xs, 1, 3) } }
+test "bad wide" { provide { C } { let xs: [Wide; 2] = [.A, .A]; let _ = C.wide(mut xs, 1, 256) } }
+test "bad row bool" { provide { C } { let _ = row_after(4, 2) } }
+test "bad row cell" { provide { C } { let _ = row_after(10, 2) } }
+test "bad row color" { provide { C } { let _ = row_after(11, 3) } }
+test "bad event" { provide { C } { let _ = event_after(.Stop, 0, 3) } }
+test "bad event bool" { provide { C } { let _ = event_after(.Set { on: true, n: 0 }, 1, 2) } }
+test "bad event color" { provide { C } { let _ = event_after(.Pick { color: .Red, n: 0 }, 1, 3) } }
+test "bad second slice" { provide { C } { let a = [false]; let b = [false]; let _ = C.two(mut a, mut b, 2) } }
+test "bad bool of a failed call" { provide { C } { let xs = [false]; let _ = status(mut xs, 2, true) } }
+"""
+
+/// The trap line that `c` ended with, or "" when it passed.
+priv fn choice_trap(c: K2Choice) -> str fails { NotFound } {
+    let obs = c.observation ?? fail NotFound {}
+    if obs.stop is .Complete { return "" }
+    for line in obs.detail.split("\n") { if line.starts_with("blood trap: ") { break line.clone() } } else { fail NotFound {} }
+}
+
+test "x64_checks_slices_that_c_wrote_as_llvm_does" {
+    if !std.os.linux() || !blood.dev_x64.supported() { return }
+    blood.dev_x64.enable_test_host_override()
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved_env = bp_save_env(["BLOOD_TEST_COHORT", "BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_DEV_STATS", "BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved_env) }
+        bp_unsetenv("BLOOD_TEST_COHORT")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+
+        let dir = std.os.temp_dir(sse_tmp(), "k2-checked-slices")?
+        defer { std.os.remove_all(dir) ?? () }
+        assert qv2_std_source(dir, "${KF_ASSERTS_SHIM}namespace std.os;\npub struct Errno { code: i32 }\n")? == 0
+        let root = "$dir/repo"
+        b2b_put(root, "package.blood", "Package { name: \"slices\", src: \"src\", ffi: .Some { value: Ffi { symbols: [\"sl_*\"], common: Link { c_sources: [\"native/slices.c\"] } } } }\n")
+        b2b_put(root, "native/slices.c", CHECKED_SLICES_C)
+        b2b_put(root, "src/slices_tests.blood", CHECKED_SLICES)
+
+        let disk = blood.drive_core.system_disk()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(542), "")?
+        let stats = "$dir/stats.log"
+        let traps: Map<str, str> = Map.new()
+        for backend in ["llvm", "x64"] {
+            blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", backend)
+            blood.drive_core.host_setenv("BLOOD_DEV_STRICT", if backend == "x64" { "1" } else { "0" })
+            blood.drive_core.host_setenv("BLOOD_DEV_STATS", if backend == "x64" { "$dir/stats.log" } else { "" })
+            let lib = kf_open_std(mut disk, dir, id)?
+            let r = ffi_run_std(mut disk, "$dir/db-$backend", root, TestRequest {}, mut lib, id)?
+            std.os.eprint(k2_render(r, .Compact).text) ?? ()
+            assert (r.executed, r.passed, r.failed, r.refused) == (21u64, 8u64, 13u64, 0u64)
+            for c in r.choices {
+                let trap = choice_trap(c)?
+                assert c.name.starts_with("slices.bad ") == trap.starts_with("blood trap: assertion_failed in slices:")
+                if backend == "llvm" { traps.insert(c.name.clone(), trap) }
+                else { assert traps.get(c.name)? == trap }
+            }
+        }
+        assert kf_read_text(stats).contains(" companion=0 ")
+        assert kf_read_text("$stats.runner").contains("direct_x64_executed=21")
+    }
+}
