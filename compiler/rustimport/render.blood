@@ -142,6 +142,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     put_values(krate, mut source, mut ops)?
     // The functions above call these by names that nothing else has.
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
+    if handed_types(view).any({ type => lent_parts(type).any(is_place) }) { source.push(place_source(krate)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
     for g in krate.glues { if source.contains("(${g.name}<") { source.push(glue_source(g)) } }
@@ -205,6 +206,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         index.insert(t.clone(), i)
         heads.insert(t.clone())
     }
+    if handed_types(view).any({ type => lent_parts(type).any(is_place) }) { heads.insert(PLACE.clone()) }
     for f in view.functions {
         let .Some(start) = f.start else { continue }
         if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
@@ -754,7 +756,7 @@ priv fn result_text(type: TypeUse) -> str {
     match type {
         .Text => "view str"
         .Option(some) => "std.Option<${result_text(some.view())}>"
-        .Ref { to, .. } if to.view() is .Element(_) => "view ${type_text(to.view())}"
+        .Ref { mutable, to } if to.view() is .Element(_) => if mutable { "$PLACE<${type_text(to.view())}>" } else { "view ${type_text(to.view())}" }
         .Tuple(parts) => "(${std.text.join([result_text(part) for part in parts], ", ")})"
         .Ref { mutable, to } => {
             let of = type_text(to.view())
@@ -886,6 +888,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             "$lend(${rest[0]}, $word, $words[${word_at(base, offset + 1)}])"
         }
         .Element(name) => "std.rust.take<${blood.print.escape_ident(name)}>($words, ${word_at(base, offset)})"
+        .Ref { mutable: true, .. } if is_place(type) => "$PLACE { address: $word, pin: std.Linear.new(), lender_0: ${rest[0]} }"
         .Ref { to, .. } if to.view() is .Element(_) => "std.rust.lent<${type_text(to.view())}, str>(${rest[0]}, $word)"
         .Value { .. } => {
             let (list, text): (TypeUse, TypeUse) = (.OwnedList { element: "u64" }, .OwnedText)
@@ -1273,7 +1276,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             for part in parts {
                 all.append_move(move need_result(krate, part)?)
                 for lent in lent_parts(part) {
-                    if lent is .Ref { mutable: true, .. } { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a tuple: it has to cross alone" } }
+                    if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a tuple: it has to cross alone" } }
                 }
             }
             all
@@ -1297,7 +1300,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
         }
         .Ref { mutable, to } => {
             if to.view() is .Element(_) {
-                if mutable { fail bad_view("a result lends a `&mut` of a value of a type parameter") }
+                if mutable && krate.index.contains(PLACE) { fail LeftOut { why: "returns a `&mut` of a value, for which Blood needs the name `$PLACE`, and the crate has a type of that name" } }
                 return []
             }
             let name = lent_object(type)

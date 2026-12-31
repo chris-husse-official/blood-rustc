@@ -11,7 +11,8 @@
 /// - Every `T` is `Clone`, `Portable`, `Shareable` and `Storable`: no `linear` value, whose end Rust could not be asked
 ///   for, nothing that has to stay with its thread, and nothing that borrows.
 /// - What else Rust asks of the values, such as an order, is a bound as well. The view says it for each type and function.
-/// - A value that Rust lends is a view, tied to the container: see [[std.rust.lent]].
+/// - A value that Rust lends is a view, tied to the container: see [[std.rust.lent]]. One that it lends as `&mut` is a
+///   [[PLACE]]: nobody can read the container meanwhile, nor change the value while a view of it lives.
 namespace blood.rustimport
 
 /// A type parameter, and what its values have to have: `eq`, `ord` or `hash`, and `write` or `read` for `serde`.
@@ -94,6 +95,54 @@ priv fn element_sizes(elements: Vec<Element>) -> str {
         parts.push(if i == 0 { size } else { "$size << ${8 * i}" })
     }
     std.text.join(parts, " | ")
+}
+
+/// What a `&mut` of a value is in Blood.
+priv const PLACE: str = "Place"
+
+/// Whether `type` is a `&mut` of a value of a type parameter.
+priv fn is_place(type: TypeUse) -> bool { type is .Ref { mutable: true, to } && to.view() is .Element(_) }
+
+/// It is `linear`, like what Rust lends of an object: only of such a one does the checker know that there is no copy,
+/// and that no view of the value lives when it changes. Whatever changes the value ends the place, so few have to be
+/// released.
+priv fn place_source(krate: Crate) -> str {
+    let lender = text_lender(krate)
+    let end = "    let $PLACE { address, pin, lender_0: _ } = move this\n    std.Linear.consume(move pin)\n"
+    """
+
+/// A value that stays in Rust, to look at and to change there, once: [[$PLACE.with]] takes any number of changes.
+pub struct $PLACE<T: $BOUNDS> {
+    priv address: u64
+    priv pin: std.Linear
+    priv lender_0: view str
+}
+
+/// The value as it is.
+pub fn $PLACE.get<T: $BOUNDS>(this: $PLACE<T>) -> view T from { this } { std.rust.lent<T, str>($lender(this, 0, 0), this.address) }
+
+/// Puts another value there, and drops the one before.
+pub fn $PLACE.set<T: $BOUNDS>(move this: $PLACE<T>, move value: T) {
+$end    let _ = std.rust.replace_at<T>(address, move value)
+}
+
+/// Puts another value there, and gives back the one before.
+pub fn $PLACE.replace<T: $BOUNDS>(move this: $PLACE<T>, move value: T) -> T {
+$end    std.rust.replace_at<T>(address, move value)
+}
+
+/// Lets `change` change the value where it is, without a copy.
+@inline
+pub fn $PLACE.with<T: $BOUNDS, R: ?std.Discard>(move this: $PLACE<T>, change: (mut T) -> R from { change } fails E) -> R fails E {
+$end    std.rust.change_at<T, R>(address, change)?
+}
+
+/// Leaves the value as it is.
+pub fn $PLACE.release<T: $BOUNDS>(move this: $PLACE<T>) {
+    let $PLACE { address: _, pin, lender_0: _ } = move this
+    std.Linear.consume(move pin)
+}
+"""
 }
 
 /// The function that does for a value with `needs` what Rust asks. Each set of needs has one.

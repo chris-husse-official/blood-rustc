@@ -113,6 +113,36 @@ pub fn lent<T, O: ?Discard>(owner: O, address: u64) -> view T from { owner } {
     held[0]
 }
 
+/// Puts `value` where Rust keeps another one at `address`, and gives that one back. Nobody may look at it meanwhile.
+@inline
+pub fn replace_at<T>(address: u64, move value: T) -> T {
+    let place = value_address<T>(address)
+    let before = std.rt.cell_load_at<T>(place)
+    std.rt.cell_store_at<T>(place, move value)
+    before
+}
+
+/// Lets `change` change the value at `address`. It stays there all the time, so Rust has a whole one even if `change`
+/// traps and only its job ends.
+@inline
+pub fn change_at<T, R: ?Discard>(address: u64, change: (mut T) -> R from { change } fails E) -> R fails E {
+    // A list of the one value. It never ends: its words go to where nobody drops them.
+    let held = std.Vec<T> { items: from_parts<T>(value_address<T>(address), 1, 1) }
+    defer forget_list<T>(move held)
+    change(mut held[0])?
+}
+
+@interior_mut
+priv struct ListWords { priv words: [u64; 4] }
+
+priv fn list_words_address(mut words: ListWords) -> u64 = @intrinsic("atomic_addr")
+
+@inline
+priv fn forget_list<T>(move list: std.Vec<T>) {
+    let words = ListWords { words: [0; 4] }
+    std.rt.cell_store_at<std.Vec<T>>(list_words_address(mut words), move list)
+}
+
 // What Rust asks of a value: the functions behind the numbers in `blood-rustc`. The words of the value are at `a`.
 
 /// Drops the value.
