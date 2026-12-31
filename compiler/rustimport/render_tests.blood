@@ -235,9 +235,49 @@ pub struct Cut {
 """)
     assert r.source.contains("pub fn Rope.cut(this: Rope) -> Cut from { this } needs { Rust } {")
     assert r.source.contains("    Cut { raw: slot, pin: std.Pinned {}, lender: this }\n")
-    // The part of a part is lent by the same owner.
-    assert r.source.contains("pub fn Cut.half(this: Cut) -> Cut from { this } needs { Rust } {")
+    // The part of a part is lent by the same owner. A copy goes in, so the result is not tied to the variable.
+    assert r.source.contains("pub fn Cut.half(move this: Cut) -> Cut from { this } needs { Rust } {")
     assert r.source.contains("    Cut { raw: slot, pin: std.Pinned {}, lender: this.lender }\n")
+}
+
+/// A result that borrows from the first parameter.
+priv fn demo_lent(result: str) -> str { "\"result\": $result, \"error\": null, \"borrows\": 0" }
+
+/// What a `Copy` value borrows can be passed on in another type, also before any function lends from the owner.
+test "passes_on_what_it_borrows" {
+    let bit = "{\"name\": \"Bit\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Bit__drop\"}"
+    let functions: Vec<str> = [
+        demo_fn("Cut", "bit", demo_param("self", demo_ref("Cut", false)), demo_lent(demo_named("Bit"))),
+        demo_fn("Cut", "text", demo_param("self", demo_ref("Cut", false)), demo_lent("{\"kind\": \"option\", \"of\": $TEXT}")),
+        demo_fn("Cut", "len", demo_param("self", demo_ref("Cut", false)), demo_returns(U64)),
+        demo_fn("", "cut", demo_param("rope", demo_ref("Rope", false)), demo_lent(demo_named("Cut"))),
+        demo_fn("Bit", "text", demo_param("self", demo_ref("Bit", false)), demo_lent(TEXT)),
+    ]
+    let r = render(demo_view("$OPAQUE, $bit", std.text.join(functions, ", ")))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("pub linear struct Bit {\n    priv cell: std.Box<BitRaw>\n    priv pin: std.Pinned\n    priv lender: view Rope\n}")
+    assert r.source.contains("pub fn Cut.bit(move this: Cut) -> Bit from { this } needs { Rust } {")
+    assert r.source.contains("    Bit { cell: move slot, pin: std.Pinned {}, lender: this.lender }\n")
+    assert r.source.contains("pub fn Cut.text(move this: Cut) -> std.Option<view str> from { this } needs { Rust } {")
+    assert r.source.contains("    if out[0] == 0 { .None } else { .Some(lend_str(this.lender, out[1], out[2])) }\n")
+    // This one gives nothing away. And an object lends from itself.
+    assert r.source.contains("pub fn Cut.len(this: Cut) -> u64 needs { Rust } {")
+    assert r.source.contains("pub fn Bit.text(this: Bit) -> view str from { this } needs { Rust } {")
+    assert r.source.contains("    lend_str(this, out[0], out[1])\n")
+}
+
+/// A value can borrow from a text or a slice of Blood's.
+test "renders_lent_values" {
+    let cut = "\"result\": ${demo_named("Cut")}, \"error\": null, \"borrows\": 0"
+    for (param, field) in [(TEXT, "view str"), ("{\"kind\": \"slice\", \"mut\": false, \"of\": $U64}", "view [u64]")] {
+        let r = render(demo_view(OPAQUE, demo_fn("Cut", "of", demo_param("whole", param), cut)))?
+        assert r.skipped.is_empty()
+        assert r.source.contains("    priv lender: $field\n")
+        assert r.source.contains("    Cut { raw: slot, pin: std.Pinned {}, lender: whole }\n")
+    }
+    let changed = "{\"kind\": \"slice\", \"mut\": true, \"of\": $U64}"
+    let r = render(demo_view(OPAQUE, demo_fn("Cut", "of", demo_param("whole", changed), cut)))?
+    assert why_skipped(r, "Cut::of") == "borrows from `whole`, which is `&mut`"
 }
 
 // `Rust` is left out, so it lends nothing: `Cut` borrows from the next owner, and `Bit` from none.
@@ -267,7 +307,7 @@ test "borrows_without_a_lender_are_left_out" {
     ]
     let r = render(demo_view(OPAQUE, std.text.join(functions, ", ")))?
     assert skipped_items(r) == "Cut::of, Rope::cut_mut, Cut::empty"
-    assert why_skipped(r, "Cut::of") == "borrows from `text`, which is not an exposed object"
+    assert why_skipped(r, "Cut::of") == "borrows from a `str`, and a `Cut` can only borrow from a `Rope`"
     assert why_skipped(r, "Rope::cut_mut") == "borrows from `self`, which is `&mut`"
     assert why_skipped(r, "Cut::empty") == "returns a `Cut` without saying which `Rope` it borrows from"
     assert !r.source.contains("Cut__of") && !r.source.contains("cut_mut") && !r.source.contains("Cut__empty")
