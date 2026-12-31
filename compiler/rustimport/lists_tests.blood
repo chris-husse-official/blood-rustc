@@ -1,0 +1,48 @@
+/// Lists of values in the rendered source. `e2e/containers` runs such source against Rust.
+namespace blood.rustimport
+
+priv const LIST_OF_T: str = "{\"kind\": \"values\", \"name\": \"T\"}"
+priv const T_ALONE: str = "{\"name\": \"T\", \"needs\": []}"
+
+priv fn slice_of_t(mutable: bool) -> str { "{\"kind\": \"slice\", \"mut\": $mutable, \"of\": $OF_T}" }
+
+test "lists_that_rust_takes_and_gives" {
+    let halves = demo_fn("", "halves", demo_param("list", LIST_OF_T), demo_returns("{\"kind\": \"tuple\", \"parts\": [$LIST_OF_T, $LIST_OF_T]}"))
+    let some = demo_fn("", "some", demo_param("list", "{\"kind\": \"option\", \"of\": $LIST_OF_T}"), demo_returns(UNIT))
+    let change = demo_fn("", "change", demo_param("list", "{\"kind\": \"ref\", \"mut\": true, \"to\": $LIST_OF_T}"), demo_returns(UNIT))
+    let source = render(demo_view("", "${demo_elements(T_ALONE, halves)}, ${demo_elements(T_ALONE, some)}, ${demo_elements(T_ALONE, change)}"))?.source
+    assert source.contains("(move list: std.Vec<T>) -> (std.Vec<T>, std.Vec<T>) needs { Rust } {")
+    assert source.contains("    let list_words: [u64; 3] = [0; 3]\n    std.rust.put_list<T>(move list, mut list_words, 0)\n")
+    assert source.contains("(std.rust.take_list<T>(out, 0), std.rust.take_list<T>(out, 3))")
+    assert source.contains("            list_words[0] = 1\n            std.rust.put_list<T>(move some, mut list_words, 1)\n")
+    assert source.contains("(mut list: std.Vec<T>) needs { Rust } {")
+    assert source.contains("    std.rust.put_list<T>(move std.mem.take(mut list), mut list_words, 0)\n") && source.contains("    std.rust.change_list<T>(mut list, list_words)\n")
+    assert source.contains("        6 => std.rust.fill_list<T>(a, b)\n")
+}
+
+test "lists_that_rust_looks_at" {
+    let sort = demo_fn("", "sort", "${demo_param("list", slice_of_t(true))}, ${demo_param("like", slice_of_t(false))}", demo_returns(UNIT))
+    let some = demo_fn("", "some", demo_param("list", "{\"kind\": \"option\", \"of\": ${slice_of_t(false)}}"), demo_returns(UNIT))
+    let source = render(demo_view("", "${demo_elements(T_ALONE, sort)}, ${demo_elements(T_ALONE, some)}"))?.source
+    assert source.contains("(mut list: [T], like: [T]) needs { Rust } {")
+    assert source.contains("std.rust.address_to_change<T>(mut list), list.len(), std.rust.address_of<T>(like), like.len())")
+    assert source.contains("priv fn sort(sizes: u64, g0: u64, a0: u64, a0_len: u64, a1: u64, a1_len: u64) -> Reply")
+    assert source.contains("(list: std.Option<[T]>) needs { Rust } {") && source.contains("list is .Some(_), std.rust.address_if_some<T>(list), std.rust.len_if_some<T>(list))")
+    assert !source.contains("Values")
+}
+
+test "lists_that_rust_lends" {
+    let page = demo_fn("Table", "page", demo_param("self", demo_table(false)), "\"result\": {\"kind\": \"option\", \"of\": {\"kind\": \"slice\", \"mut\": false, \"of\": ${demo_element("V")}}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
+    let source = render(demo_view(TABLE, demo_elements(BOTH, page)))?.source
+    assert source.contains("(this: Table<K, V>) -> std.Option<Values<V>> from { this } needs { Rust } {")
+    assert source.contains(".Some(Values { address: out[1], count: out[2], lender_0: lend_str(this, 0, 0) })")
+    assert source.contains("pub struct Values<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv count: u64\n    priv lender_0: view str\n}")
+    let taken = render(demo_view("$TABLE, {\"name\": \"Values\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
+    assert why_skipped(taken, "Table::page").contains("needs the name `Values`")
+}
+
+/// A crate without lists has no code for them in its glue.
+test "glue_without_lists" {
+    let source = render(demo_view("", demo_elements(T_ALONE, demo_fn("", "one", demo_param("a", OF_T), demo_returns(UNIT)))))?.source
+    assert source.contains("std.rust.drop_value<T>(a)") && !source.contains("_list<T>")
+}

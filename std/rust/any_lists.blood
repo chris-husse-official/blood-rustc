@@ -1,0 +1,145 @@
+/// Many of Blood's values at once: a `Vec<T>` that Rust takes over or gives away, and a `[T]` that it looks at or
+/// changes.
+///
+/// In Rust each value has the address of its glue in front, so a list of Blood's is not one of Rust's. Rust makes room for
+/// all values, and one call of the glue moves them: no call per value, and no allocation but the list itself. Numbers that
+/// a crate has as themselves (`exact`) are the same bytes on both sides. Rust reads and sorts them where they are.
+namespace std.rust
+
+/// What Rust does with the values of a list, in the fourth of the words that [[fill_list]] gets. A number that is neither
+/// is a list that it changes: the values are moved, and [[empty_list]] moves them back.
+priv const MOVED: u64 = 0
+priv const LENT: u64 = 1
+
+/// Moves `list` into the three words from `at` on: the address of its values, how many there are, and for how many its
+/// block has room. The list is Rust's from here on.
+pub fn put_list<T: ?Discard>(move list: std.Vec<T>, mut words: [u64], at: u64) {
+    assert at + 3 <= words.len()
+    words[at + 1] = list.len()
+    words[at + 2] = list.cap()
+    let place = ListWords { words: [0; 4] }
+    std.rt.cell_store_at<std.Vec<T>>(list_words_address(mut place), move list)
+    words[at] = place.words[0]
+}
+
+/// The list that Rust has put into the three words from `at` on, by [[give_list]] or, for numbers that Rust has as
+/// themselves, as a block of `malloc`. Whoever asks owns it, so nobody may ask twice.
+pub fn take_list<T: ?Discard>(words: [u64], at: u64) -> std.Vec<T> {
+    let (address, length, capacity) = (words[at], words[at + 1], words[at + 2])
+    if capacity >> 63 == 0 { return listed<T>(address, length, capacity) }
+    if length == 0 {
+        std.rt.rt_free(address)
+        return std.Vec.new<T>()
+    }
+    let (data, room) = std.rt.buf_adopt(address, length, capacity << 1 >> 1, std.mem.size_of<T>(), std.mem.align_of<T>(), 0)
+    listed<T>(data, length, room)
+}
+
+/// Puts such a list in the place of `list`, which has none of its values any more.
+pub fn change_list<T: std.Storable + ?Discard>(mut list: std.Vec<T>, words: [u64]) {
+    let before = std.mem.replace(mut list, move take_list<T>(words, 0))
+    let std.Vec { items } = move before
+    drop_from<T>(move items, 0)
+}
+
+/// Where the values of `list` are, for Rust to look at during one call.
+pub fn address_of<T: ?Discard>(list: [T]) -> u64 = @intrinsic("rt_slice_ptr")
+
+/// The same for a list that may be absent, of which nobody asks where it is then.
+pub fn address_if_some<T: ?Discard>(list: std.Option<[T]>) -> u64 { if list is .Some(some) { address_of<T>(some) } else { 0 } }
+
+/// How long it is.
+pub fn len_if_some<T: ?Discard>(list: std.Option<[T]>) -> u64 { if list is .Some(some) { some.len() } else { 0 } }
+
+/// Where the values of `list` are, for Rust to move them out and in again.
+pub fn address_to_change<T: ?Discard>(mut list: [T]) -> u64 = @intrinsic("rt_slice_ptr")
+
+priv fn drop_from<T: ?Discard>(move list: buf<T>, start: u64) = @intrinsic("buf_drop_from")
+
+@inline
+priv fn listed<T: ?Discard>(address: u64, length: u64, capacity: u64) -> std.Vec<T> {
+    if length == 0 && capacity == 0 { std.Vec.new<T>() } else { std.Vec<T> { items: from_parts<T>(address, length, capacity) } }
+}
+
+/// Frees the block of a list whose values have moved.
+priv fn end_block<T: ?Discard>(address: u64, capacity: u64) {
+    // There is none if the values are constants of the program.
+    if capacity > 0 { drop_from<T>(move from_parts<T>(address, 0, capacity), 0) }
+}
+
+/// How far the values of a list in Rust are apart, in bytes: each has its glue in front.
+@inline
+priv fn step_of<T: ?Discard>() -> u64 { 8 * (size_of<T>() + 1) }
+
+/// Moves a list of Blood's to `to`, where Rust has room for it. The words at `from` are the three of [[put_list]], what
+/// Rust does with the values, and the address of their glue. A lent value stays the caller's.
+@inline
+@overflow(wrap)
+pub fn fill_list<T: ?Discard>(to: u64, from: u64) -> u64 {
+    let (address, length, capacity, how, glue) = (word_at(from, 0), word_at(from, 1), word_at(from, 2), word_at(from, 3), word_at(from, 4))
+    for i in 0..length {
+        let (value, place) = (address + i * std.mem.size_of<T>(), to + i * step_of<T>())
+        std.rt.cell_store_at<u64>(place, glue)
+        if !is_boxed<T>() { copy_bytes(place + 8, 0, value, 0, std.mem.size_of<T>()) }
+        else if how == LENT { std.rt.cell_store_at<u64>(place + 8, value) }
+        else { std.rt.cell_store_at<std.Box<T>>(place + 8, move std.Box.new(move std.rt.cell_load_at<T>(value))) }
+    }
+    if how == MOVED { end_block<T>(address, capacity) }
+    0
+}
+
+/// Moves the values of a list in Rust back to where [[fill_list]] has found them, in the order that Rust has given them.
+@inline
+@overflow(wrap)
+pub fn empty_list<T: ?Discard>(from: u64, to: u64) -> u64 {
+    move_out<T>(from, word_at(to, 0), word_at(to, 1))
+    0
+}
+
+@inline
+@overflow(wrap)
+priv fn move_out<T: ?Discard>(from: u64, to: u64, length: u64) {
+    for i in 0..length {
+        let (place, value) = (from + i * step_of<T>() + 8, to + i * std.mem.size_of<T>())
+        if is_boxed<T>() { std.rt.cell_store_at<T>(value, move std.Box.into_inner(std.rt.cell_load_at<std.Box<T>>(place))) }
+        else { copy_bytes(value, 0, place, 0, std.mem.size_of<T>()) }
+    }
+}
+
+/// Moves the values of a list in Rust to one of Blood's. `to` has the number of them, and then the three words of that.
+@inline
+pub fn give_list<T: ?Discard>(from: u64, to: u64) -> u64 {
+    let length = word_at(to, 0)
+    let list = std.Vec.with_capacity<T>(length)
+    let capacity = list.cap()
+    let place = ListWords { words: [0; 4] }
+    std.rt.cell_store_at<std.Vec<T>>(list_words_address(mut place), move list)
+    move_out<T>(from, place.words[0], length)
+    std.rt.cell_store_at<u64>(to, place.words[0])
+    std.rt.cell_store_at<u64>(to + 8, length)
+    std.rt.cell_store_at<u64>(to + 16, capacity)
+    0
+}
+
+/// Frees the block of a list of numbers, of which Rust has made a copy.
+@inline
+pub fn end_list<T: ?Discard>(from: u64) -> u64 {
+    end_block<T>(word_at(from, 0), word_at(from, 2))
+    0
+}
+
+/// How far the values are apart that a library keeps in `size`: a number that it has as itself has no glue.
+@inline
+pub fn step_of_size<T: ?Discard>(size: u64) -> u64 { if size > MOST_WORDS { std.mem.size_of<T>() } else { step_of<T>() } }
+
+/// The value number `i` of `count` that Rust keeps one behind the other from `address` on, for as long as `owner` stays as
+/// it is. `size` is what the library calls the size of a `T`: see [[step_of_size]].
+@inline
+pub fn lent_of<T: ?Discard, O: ?Discard>(owner: O, address: u64, count: u64, i: u64, size: u64) -> view T from { owner } {
+    assert i < count
+    lent<T, O>(owner, address + i * step_of_size<T>(size) + if size > MOST_WORDS { 0 } else { 8 })
+}
+
+/// A copy of a value that Rust lends.
+@inline
+pub fn copy_of<T: std.Clone>(value: T) -> T { value.clone() }
