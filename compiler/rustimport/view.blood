@@ -14,7 +14,11 @@ priv struct View {
     priv types: Vec<TypeDef>
     priv functions: Vec<Function>
     priv takes: Vec<Take>
+    priv streams: Option<Streams>
 }
+
+/// What the crate has for streams: the symbol of the wrapper that frees one, and how deep a value may be nested.
+priv struct Streams { priv release: str, priv depth: u64 }
 
 /// The wrapper that copies a list of the crate into storage of Blood's and frees the crate's buffer.
 /// There is one for each `element`.
@@ -25,6 +29,10 @@ priv struct TypeDef {
     priv kind: TypeKind
     /// Whether it stands for an error of which only the text crosses: a struct with the field `message`.
     priv is_message: bool
+    /// Whether its values have no fixed size, so that they only cross in a stream.
+    priv is_streamed: bool
+    /// Whether a map or a set has it in its keys.
+    priv is_key: bool
 }
 
 priv enum TypeKind {
@@ -59,6 +67,18 @@ priv enum TypeUse {
     Option { some: Box<TypeUse> }
     /// One of the view's types.
     Named { name: str }
+    /// A result or a parameter that crosses in a stream. The types below only stand in one, except that `Option`,
+    /// scalars and named types stand anywhere.
+    Stream { of: Box<TypeUse> }
+    Char
+    /// `flat` if a result has the elements in one block, laid out as in C.
+    List { of: Box<TypeUse>, flat: bool }
+    Boxed { of: Box<TypeUse> }
+    Outcome { ok: Box<TypeUse>, error: Box<TypeUse> }
+    Tuple { parts: Vec<TypeUse> }
+    Array { of: Box<TypeUse>, len: u64 }
+    Map { key: Box<TypeUse>, value: Box<TypeUse>, sorted: bool }
+    Set { of: Box<TypeUse>, sorted: bool }
 }
 
 priv struct Function {
@@ -112,7 +132,11 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
             takes.push(take)
         }
     }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, takes }
+    let streams: Option<Streams> = match view.opt_field("stream")? {
+        .Some(s) => .Some(Streams { release: s.field("release")?.as_str()?, depth: s.field("depth")?.as_u64()? })
+        .None => .None
+    }
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, takes, streams }
     check_takes(view)?
     check_symbols(view)?
     view
@@ -122,6 +146,8 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
 priv fn check_takes(view: View) fails { RustImportFault } {
     let elements: Set<str> = Set.new()
     for t in view.types {
+        // A stream holds its lists itself.
+        if t.is_streamed { continue }
         match t.kind {
             .Struct { fields } => for f in fields { add_elements(f.type, mut elements) }
             .Enum { variants } => for v in variants { for f in v.fields { add_elements(f.type, mut elements) } }
@@ -154,6 +180,7 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
     let symbols: Vec<str> = [f.symbol.clone() for f in view.functions]
     for t in view.takes { symbols.push(t.symbol.clone()) }
     for t in view.types { if t.kind is .Object { drop, .. } { symbols.push(drop.clone()) } }
+    if view.streams is .Some(s) { symbols.push(s.release.clone()) }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
         if seen.contains(symbol) { fail bad_view("two functions have the symbol `$symbol`") }
@@ -178,7 +205,15 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
         "inline" => .Inline { size: c.field("size")?.as_u64()? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
-    TypeDef { name: read_name(c)?, kind, is_message: kind_name == "message" }
+    TypeDef {
+        name: read_name(c)?, kind, is_message: kind_name == "message",
+        is_streamed: read_mark(c, "stream")?, is_key: read_mark(c, "key")?
+    }
+}
+
+/// Whether the mark `name` is there.
+priv fn read_mark(c: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
+    match c.opt_field(name)? { .Some(mark) => mark.as_bool()?, .None => false }
 }
 
 /// The name of a type, a variant or a function. They end up in the source, so text that is no name stops here.
@@ -249,12 +284,30 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "unit" => .Unit
         scalar if blood_scalar(scalar) != "" => .Scalar { name: blood_scalar(scalar) }
         "string" => .OwnedText
-        "vec" => .OwnedList { element: read_element(c.field("of")?)? }
+        "vec" => match c.opt_field("flat")? {
+            .Some(flat) => .List { of: Box.new(read_type_use(c.field("of")?)?), flat: flat.as_bool()? }
+            .None => .OwnedList { element: read_element(c.field("of")?)? }
+        }
         "str" => .Text
         "slice" => .Slice { mutable: c.field("mut")?.as_bool()?, element: Box.new(read_type_use(c.field("of")?)?) }
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
         "named" => .Named { name: c.field("name")?.as_str()? }
+        "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
+        "char" => .Char
+        "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
+        "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?)?), error: Box.new(read_type_use(c.field("error")?)?) }
+        "tuple" => {
+            let parts: Vec<TypeUse> = []
+            let list = c.field("parts")?
+            while list.next_elem()? is .Some(part) { parts.push(read_type_use(part)?) }
+            .Tuple { parts }
+        }
+        "array" => .Array { of: Box.new(read_type_use(c.field("of")?)?), len: c.field("len")?.as_u64()? }
+        "map" => .Map {
+            key: Box.new(read_type_use(c.field("key")?)?), value: Box.new(read_type_use(c.field("value")?)?), sorted: c.field("sorted")?.as_bool()?
+        }
+        "set" => .Set { of: Box.new(read_type_use(c.field("of")?)?), sorted: c.field("sorted")?.as_bool()? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
 }

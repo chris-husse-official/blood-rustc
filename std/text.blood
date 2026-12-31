@@ -68,6 +68,26 @@ pub type std.text.Ascii = u8 where self < 128;
 /// A Unicode scalar value: a code point that is not a surrogate.
 pub type std.text.Char = u32 where self < 1114112 && (self < 55296 || self > 57343);
 
+impl std.Eq for std.text.Char {
+    @inline
+    fn eq(a: Self, b: Self) -> bool { a == b }
+}
+
+/// By the number of the scalar, which is also the order of the UTF-8 bytes.
+impl std.Ord for std.text.Char {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    }
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+impl std.Hash for std.text.Char {
+    @inline
+    fn hash(v: Self) -> u64 { v.to_u64() }
+}
+
 pub fn std.text.push(mut s: str, x: str) = @intrinsic("str_push");
 
 /// Appends the one ASCII byte `b` with no heap block, Arena frame, or temporary drop: slices a

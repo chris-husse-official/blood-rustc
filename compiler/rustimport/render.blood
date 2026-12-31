@@ -54,6 +54,8 @@ priv struct Crate {
     priv take_text: str
     /// The functions that lend from Rust, and the Blood type of what each lends.
     priv lends: Vec<LendName>
+    /// If any value crosses in a stream.
+    priv streams: Option<StreamNames>
 }
 
 /// A function that makes a view of the Blood type `type`, and the name for it in the source.
@@ -93,11 +95,12 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     let takes_text = false
     let lent: Set<str> = Set.new()
     let taken = Taken {}
+    let streaming = Streaming {}
     for known in krate.types { if known.left_out is .None { put_taken(krate, .Named(known.def.name.clone()), mut taken) } }
     for f in view.functions {
         try {
-            put_function(krate, f, mut source, mut ops)?
-            takes_text = takes_text || f.params.any({ p => p.type is .Text })
+            put_function(krate, f, mut streaming, mut source, mut ops)?
+            takes_text = takes_text || f.params.any({ p => p.type is .Text | .OwnedText | .Stream(_) })
             put_taken(krate, f.result, mut taken)
             if lent_in(f.result) is .Some(type) { let _ = lent.insert(result_text(type)) }
         } catch {
@@ -106,6 +109,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
         }
     }
     if takes_text { source.push(text_bytes_source(krate.text_bytes)) }
+    put_streams(krate, mut streaming, mut source, mut ops)
     put_takes(krate, taken, mut source, mut ops)?
     for l in krate.lends { if lent.contains(l.type) { source.push(lend_source(l)) } }
     if !ops.is_empty() {
@@ -142,7 +146,8 @@ priv fn put_taken(krate: Crate, type: TypeUse, mut taken: Taken) {
             let _ = taken.elements.insert(element.clone())
         }
         .Option(some) => put_taken(krate, some.view(), mut taken)
-        .Named(name) => if krate.index.lookup(name) is .Some(i) {
+        // A stream has no take functions.
+        .Named(name) => if krate.index.lookup(name) is .Some(i) && !krate.types[i].def.is_streamed {
             for f in plain_fields(krate.types[i].def) { put_taken(krate, f.type, mut taken) }
         }
         _ => ()
@@ -223,6 +228,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
             encode: fresh(mut taken, "encode_${def.name}")
         })
     }
+    leave_out_holders(index, mut types)?
     find_lenders(view, index, mut types)
     let text_bytes = fresh(mut taken, "text_bytes")
     for known in types {
@@ -251,7 +257,19 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         heads.insert(own.clone())
         lends.push(LendName { type: text, name: own })
     }
-    Crate { name, types, index, heads, text_bytes, takes, take_text, lends }
+    let streams: Option<StreamNames> = match view.streams {
+        .Some(s) => {
+            let rest = symbol_rest(name, s.release)
+            if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `${s.release}` is not one of `$name`") }
+            .Some(StreamNames {
+                received: head(mut taken, mut heads, "Received"), sent: head(mut taken, mut heads, "Sent"),
+                lend_words: head(mut taken, mut heads, "lend_words"), lend_texts: head(mut taken, mut heads, "lend_texts"),
+                release: head(mut taken, mut heads, "release_stream"), symbol: s.release.clone(), depth: s.depth
+            })
+        }
+        .None => .None
+    }
+    Crate { name, types, index, heads, text_bytes, takes, take_text, lends, streams }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -262,7 +280,14 @@ priv fn fresh(mut taken: Set<str>, wanted: str) -> str {
     name
 }
 
-/// The words of a plain value of type `def`, 0 for an object. Fails for a type that Blood can't have.
+/// The same for a name that bodies use.
+priv fn head(mut taken: Set<str>, mut heads: Set<str>, wanted: str) -> str {
+    let name = fresh(mut taken, wanted)
+    heads.insert(name.clone())
+    name
+}
+
+/// The words of a plain value of type `def`, 0 for an object and for one that crosses in a stream. Fails for a type that Blood can't have.
 priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
     if depth > view.types.len() { fail bad_view("the plain type `${def.name}` holds itself") }
     let builtin = blood.codec.scalar_spelled(def.name) is .Some(_) || def.name == "bool" || def.name == "str"
@@ -273,31 +298,34 @@ priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) 
     need_name("decode_${def.name}")?
     match def.kind {
         .Object { .. } | .Inline { .. } => 0
-        .Struct { fields } => fields_words(view, index, fields, depth)?
+        .Struct { fields } => fields_words(view, index, fields, depth, def.is_streamed)?
         .Enum { variants } => {
             if variants.is_empty() { fail LeftOut { why: "is an enum without variants, which Blood does not have" } }
             let most: u64 = 0
             for v in variants {
                 need_name(v.name)?
                 if blood.resolve.item_copy_word(v.name) != "" { fail LeftOut { why: "has the variant `${v.name}`, a name that Blood keeps for itself" } }
-                most = std.num.max(most, fields_words(view, index, v.fields, depth)?)
+                most = std.num.max(most, fields_words(view, index, v.fields, depth, def.is_streamed)?)
             }
             1 + most
         }
     }
 }
 
-priv fn fields_words(view: View, index: Map<str, u64>, fields: Vec<Field>, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
+priv fn fields_words(view: View, index: Map<str, u64>, fields: Vec<Field>, depth: u64, is_streamed: bool) -> u64 fails { RustImportFault, LeftOut } {
     let sum: u64 = 0
     for f in fields {
         if !is_position(f) { need_name(f.name)? }
-        sum += field_words(view, index, f.type, depth)?
+        // Such a type may hold itself. [[leave_out_holders]] looks at what it holds.
+        if !is_streamed { sum += field_words(view, index, f.type, depth)? }
     }
     sum
 }
 
 priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
     match type {
+        // Only in types that never cross as words: see [[plain_words]].
+        .Stream(_) | .Char | .List { .. } | .Boxed(_) | .Outcome { .. } | .Tuple(_) | .Array { .. } | .Map { .. } | .Set { .. } => 0
         .Unit => 0
         .Scalar(_) => 1
         .OwnedText | .OwnedList { .. } => 3
@@ -450,20 +478,22 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
     let name = blood.print.escape_ident(known.def.name)
     let doc = if known.def.is_message { "\n/// The error `${known.def.name}` of `${krate.name}`, of which Rust gives the text." }
         else { "\n/// `${krate.name}::${known.def.name}`" }
-    let derives = if owns_list(krate, .Named(known.def.name.clone())) { "@derive(std.Eq)" } else { "@derive(std.Copy, std.Eq)" }
+    let itself: TypeUse = .Named(known.def.name.clone())
+    let is_copy = if known.def.is_streamed { is_copied(krate, itself) } else { !owns_list(krate, itself) }
+    let derives = "@derive(${if is_copy { "std.Copy, " } else { "" }}std.Eq${if known.def.is_key { ", std.Ord, std.Hash" } else { "" }})"
     match known.def.kind {
         .Struct { fields } => {
             let attrs = if is_c_struct(krate, known.def) { "@repr(C) $derives" } else { derives }
             source.push("$doc\n$attrs\npub struct $name {")
             for f in fields { source.push("\n    pub ${field_name(f)}: ${type_text(f.type)}") }
             source.push(if fields.is_empty() { "}\n" } else { "\n}\n" })
-            put_struct_words(krate, known, fields, mut source)?
+            if !known.def.is_streamed { put_struct_words(krate, known, fields, mut source)? }
         }
         .Enum { variants } => {
             source.push("$doc\n$derives\npub enum $name {\n")
             for v in variants { source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { f, _ => type_text(f.type) })}\n") }
             source.push("}\n")
-            put_enum_words(krate, known, variants, mut source)?
+            if !known.def.is_streamed { put_enum_words(krate, known, variants, mut source)? }
         }
         .Object { size, drop } => {
             put_storage(krate, known, size, "@repr(C)", mut source)
@@ -547,6 +577,15 @@ priv fn type_text(type: TypeUse) -> str {
         .OwnedList { element } => "std.Vec<${blood_scalar(element)}>"
         .Option(some) => "std.Option<${type_text(some.view())}>"
         .Named(name) => blood.print.escape_ident(name)
+        .Stream(of) => type_text(of.view())
+        .Char => "std.text.Char"
+        .List { of, .. } => "std.Vec<${type_text(of.view())}>"
+        .Boxed(of) => "std.Box<${type_text(of.view())}>"
+        .Outcome { ok, error } => "std.Result<${type_text(ok.view())}, ${type_text(error.view())}>"
+        .Tuple(parts) => "(${std.text.join([type_text(part) for part in parts], ", ")})"
+        .Array { of, len } => "[${type_text(of.view())}; $len]"
+        .Map { key, value, sorted } => "std.${if sorted { "BTreeMap" } else { "Map" }}<${type_text(key.view())}, ${type_text(value.view())}>"
+        .Set { of, sorted } => "std.${if sorted { "BTreeSet" } else { "Set" }}<${type_text(of.view())}>"
     }
 }
 
@@ -626,6 +665,8 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
         .Scalar(_) => 1
         .Text | .Slice { .. } => 2
         .OwnedText | .OwnedList { .. } => 3
+        // Where the words and the texts are.
+        .Stream(_) => 6
         .Option(some) => 1 + words_of(krate, some.view())
         .Named(name) => match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 }
         _ => 0
@@ -638,13 +679,7 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
 priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64, rest: str) -> str fails { RustImportFault } {
     let word = "$words[${word_at(base, offset)}]"
     match type {
-        .Scalar(name) => match name {
-            "u64" => word
-            "bool" => "$word != 0"
-            "f64" => "std.f64.from_bits($word)"
-            "f32" => "std.f32.from_bits($word.to_u32())"
-            _ => "$word.to_$name()"
-        }
+        .Scalar(name) => scalar_of_word(name, word)
         .OwnedText => "${krate.take_text}($words, ${word_at(base, offset)})"
         .OwnedList { element } => "${take_name(krate, element)?}($words, ${word_at(base, offset)})"
         .Option(some) => "if $word == 0 { .None } else { .Some(${decoded(krate, some.view(), words, base, offset + 1, rest)?}) }"
@@ -661,20 +696,33 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
     }
 }
 
+/// An expression for the scalar whose word is `word`.
+priv fn scalar_of_word(name: str, word: str) -> str {
+    match name {
+        "u64" => word.clone()
+        "bool" => "$word != 0"
+        "f64" => "std.f64.from_bits($word)"
+        "f32" => "std.f32.from_bits($word.to_u32())"
+        _ => "$word.to_$name()"
+    }
+}
+
+/// The other way around.
+priv fn word_of_scalar(name: str, value: str) -> str {
+    match name {
+        "u64" => value.clone()
+        "bool" => "if $value { 1 } else { 0 }"
+        "f64" => "$value.to_bits()"
+        "f32" => "$value.to_bits().to_u64()"
+        _ => "$value.to_u64()"
+    }
+}
+
 /// Statements that put the plain `value` into `words` from `offset` on.
 priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
     let at = word_at(base, offset)
     match type {
-        .Scalar(name) => {
-            let word = match name {
-                "u64" => value.clone()
-                "bool" => "if $value { 1 } else { 0 }"
-                "f64" => "$value.to_bits()"
-                "f32" => "$value.to_bits().to_u64()"
-                _ => "$value.to_u64()"
-            }
-            ["$words[$at] = $word"]
-        }
+        .Scalar(name) => ["$words[$at] = ${word_of_scalar(name, value)}"]
         .Option(some) => {
             let lines: Vec<str> = ["if $value is .Some(some) {", "    $words[$at] = 1"]
             for line in encoded(krate, some.view(), "some", words, base, offset + 1) { lines.push("    $line") }
@@ -724,12 +772,15 @@ priv struct Call {
     /// The `Copy` parameter that passes on what it borrows. It is taken by `move`, as a copy of the caller's value:
     /// then `from` ties the result to the owner, and not to the variable that holds the value.
     priv passes_on: Option<u64>
+    /// The stream with the arguments that cross in one, and the lines that write them.
+    priv sent: str
+    priv writes: Vec<str>
 }
 
-priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+priv fn put_function(krate: Crate, f: Function, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     need_function_name(krate, f)?
     let op = op_name(krate, f.symbol)?
-    let call = Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passes_on: .None }
+    let call = Call { names: krate.heads.clone(), params: [], called: [], declared: [], passed: [], before: [], passes_on: .None, sent: "", writes: [] }
     // Rust's names go first: the other names in the body make way for them.
     call.name_params(f)
     let out = fresh(mut call.names, "out")
@@ -738,7 +789,8 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
 
     let result = need_result(krate, f.result)?
     let failure = need_failure(krate, f)?
-    let words = std.num.max(1, std.num.max(words_of(krate, f.result), match failure { .Some(e) => e.words, .None => 0 }))
+    let failure_words: u64 = match failure { .Some(e) => if e.def.is_streamed { 6 } else { e.words }, .None => 0 }
+    let words = std.num.max(1, std.num.max(words_of(krate, f.result), failure_words))
     call.before.push("let $out: [u64; $words] = [0; $words]")
     call.declared.push("@ptr mut out: [u64]")
     call.passed.push("mut $out")
@@ -767,7 +819,15 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
         rest = lender.value.clone()
         from = " from { ${lender.param} }"
     }
-    for i in 0..f.params.len() { call.add_param(krate, f.params[i], i)? }
+    if f.params.any({ p => p.type is .Stream(_) }) { call.sent = fresh(mut call.names, "sent") }
+    for i in 0..f.params.len() { call.add_param(krate, f.params[i], i, mut streaming)? }
+    if call.sent != "" {
+        let .Some(names) = krate.streams else { fail bad_view("a value crosses in a stream, and it has no `stream`") }
+        call.before.push("let ${call.sent} = ${names.sent} {}")
+        call.before.append_move(move call.writes)
+        call.declared.push("@ptr words: [u64], words_len: u64, @ptr texts: [u8], texts_len: u64")
+        call.passed.push("${call.sent}.words, ${call.sent}.words.len(), ${krate.text_bytes}(${call.sent}.texts), ${call.sent}.texts.len()")
+    }
 
     let name = match f.owner {
         .Some(owner) => blood.print.escape_path("$owner.${f.name}")
@@ -779,9 +839,11 @@ priv fn put_function(krate: Crate, f: Function, mut source: str, mut ops: Vec<st
     for line in call.before { source.push("    $line\n") }
     source.push("    let $status = ${blood.print.escape_path("$SERVICE.$op")}(${std.text.join(call.passed, ", ")})\n")
     if failure is .Some(e) {
-        source.push("    assert $status < 2\n    if $status == 1 { fail ${e.decode}($out, 0) }\n")
+        let failed = if e.def.is_streamed { taking(mut streaming, krate, .Named(e.def.name.clone()), out)? } else { "${e.decode}($out, 0)" }
+        source.push("    assert $status < 2\n    if $status == 1 { fail $failed }\n")
     } else { source.push("    assert $status == 0\n") }
-    if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, rest)?}\n") }
+    if f.result is .Stream(of) { source.push("    ${taking(mut streaming, krate, of.view(), out)?}\n") }
+    else if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, rest)?}\n") }
     source.push("}\n")
     ops.push("priv fn ${blood.print.escape_ident(op)}(${std.text.join(call.declared, ", ")}) -> u8 = \"${f.symbol}\"")
 }
@@ -811,6 +873,13 @@ priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, L
 priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustImportFault, LeftOut } {
     match type {
         .Unit | .Scalar(_) | .OwnedText | .OwnedList { .. } => .None
+        .Stream(of) => {
+            need_streamed(krate, of.view())?
+            .None
+        }
+        .Char | .List { .. } | .Boxed(_) | .Outcome { .. } | .Tuple(_) | .Array { .. } | .Map { .. } | .Set { .. } => {
+            fail bad_view("a `${type_text(type)}` crosses outside of a stream")
+        }
         .Option(some) => need_result(krate, some.view())?
         .Named(name) => {
             let known = krate.known(name)?
@@ -832,7 +901,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Option<Known> fails { RustIm
 /// The type the function fails with, if it can fail.
 priv fn need_failure(krate: Crate, f: Function) -> Option<Known> fails { RustImportFault, LeftOut } {
     let .Some(error) = f.error else { return .None }
-    let .Named(name) = error else {
+    let .Named(name) = unstreamed(error) else {
         fail LeftOut { why: "fails with `${type_text(error)}`: a Blood failure is an exposed struct or enum" }
     }
     let known = krate.known(name)?
@@ -908,7 +977,7 @@ fn Call.name_params(mut call: Call, f: Function) {
 }
 
 /// Adds the `i`-th parameter to the function and to the call.
-fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustImportFault, LeftOut } {
+fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
     let name = call.called[i].clone()
     let type = type_text(p.type)
     match p.type {
@@ -917,7 +986,8 @@ fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustIm
             call.declared.push("a$i: $type")
             call.passed.push(name)
         }
-        .Text => {
+        // Rust makes its own of what it takes by value.
+        .Text | .OwnedText => {
             call.params.push("$name: str")
             call.declared.push("@ptr a$i: [u8], a${i}_len: u64")
             call.passed.push("${krate.text_bytes}($name), $name.len()")
@@ -929,7 +999,21 @@ fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64) fails { RustIm
             call.declared.push("@ptr ${mode}a$i: $type, a${i}_len: u64")
             call.passed.push("$mode$name, $name.len()")
         }
-        .Unit | .Option(_) | .OwnedText | .OwnedList { .. } => call.add_plain(krate, p, p.type, i)?
+        .OwnedList { element } => {
+            call.params.push("$name: [${blood_scalar(element)}]")
+            call.declared.push("@ptr a$i: [${blood_scalar(element)}], a${i}_len: u64")
+            call.passed.push("$name, $name.len()")
+        }
+        .Stream(of) => {
+            need_streamed(krate, of.view())?
+            call.params.push("$name: ${sent_type(of.view())}")
+            let to = call.sent.clone()
+            writing(mut streaming, of.view(), name, to, mut call.writes)
+        }
+        .Char | .List { .. } | .Boxed(_) | .Outcome { .. } | .Tuple(_) | .Array { .. } | .Map { .. } | .Set { .. } => {
+            fail bad_view("a `$type` crosses outside of a stream")
+        }
+        .Unit | .Option(_) => call.add_plain(krate, p, p.type, i)?
         .Named(of) => {
             let known = krate.known(of)?
             match known.def.kind {
