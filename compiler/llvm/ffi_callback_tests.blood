@@ -1005,7 +1005,14 @@ test "a trampoline on a foreign pthread frees the arena it adopted, and clang-23
     assert ir.contains("%cb_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)") && ir.contains("%cb_base_in = load ptr, ptr %cb_base_p") && ir.contains("%cb_arena_owned = icmp eq ptr %cb_base_in, null")
     assert ir.contains("br i1 %cb_arena_owned, label %cb_arena_out") && ir.contains("call void @__blood_cb_arena_exit()")
     assert ir.contains("cb_arena_out:") && ir.contains("cb_ret:")
-    // Without a drop and without a block of its own, a callback returns without a call.
+    // Without a drop and without a block of its own, a callback returns without a call. Only a drop that was linked since
+    // the entry counts: one of the caller is not for the callback to run, and is no reason to ask.
+    assert ir.contains("  %cb_drops_in = load ptr, ptr %cb_drops_p, align 8\n") && ir.contains("  %cb_no_drops = icmp eq ptr %cb_drops, %cb_drops_in\n")
+    let (before, after) = (ir.find("%cb_drops_in = ") ?? ir.len(), ir.find("%cb_drops = ") ?? 0)
+    let call = ir.find("call fastcc ") ?? 0
+    assert before < call && call < after
+    // It is left by its return alone, so LLVM may see through what it saves.
+    assert ir.contains("  store i64 %css_cur, ptr %cb_csave, align 8\n") && !ir.contains("volatile")
     assert ir.contains("br i1 %cb_no_drops, label %cb_arena_fast, label %cb_arena_restore")
     assert ir.contains("br i1 %cb_unopened, label %cb_ret, label %cb_arena_exit")
     assert tracked_meta(memo).tls.contains("@__blood_arena_base") && tracked_meta(memo).tls.contains("@__blood_arena_wm") && tracked_meta(memo).tls.contains("@__blood_arena_drops")

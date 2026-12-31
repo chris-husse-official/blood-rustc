@@ -64,6 +64,29 @@ pub fn long(x: [(u64, (std.text.Char, u32)); 2]) needs { Rust } {
     assert !source.contains("Sent") && !source.contains("Received")
 }
 
+/// A duration is one word, wherever it stands.
+test "durations_are_blood's_own" {
+    let duration = "{\"kind\": \"duration\"}"
+    let source = whole([
+        demo_fn("", "twice", "${demo_param("d", duration)}, ${demo_param("more", of("option", duration))}", demo_returns(duration))
+        demo_fn("", "both", "", demo_returns(tuple_of([duration, U32])))
+    ])?
+    assert source.contains("""
+pub fn twice(d: std.time.Duration, more: std.Option<std.time.Duration>) -> std.time.Duration needs { Rust } {
+    let more_words: [u64; 2] = [0; 2]
+    if more is .Some(some) {
+        more_words[0] = 1
+        more_words[1] = some.ns.to_u64()
+    }
+    let reply = Rust.twice(d.ns.to_u64(), more_words[0], more_words[1])
+    assert reply.status == 0
+    let out: [u64; 1] = [reply.word]
+    std.time.Duration { ns: out[0].to_i64() }
+}
+""")
+    assert source.contains("    (std.time.Duration { ns: out[0].to_i64() }, out[1].to_u32())\n")
+}
+
 /// A type with such fields is plain, too.
 test "structs_with_tuples" {
     let cell = "{\"name\": \"Cell\", \"kind\": \"struct\", \"fields\": [${demo_param("at", tuple_of([U32, U32]))}, ${demo_param("mark", CHAR)}, ${demo_param("rgb", array_of(U32, 3))}]}"

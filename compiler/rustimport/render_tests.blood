@@ -905,3 +905,16 @@ test "same_view_same_bytes" {
     provide { std.sys.SystemFs } { assert geom()?.source == geom()?.source }
     assert render(full_view())?.source == render(full_view())?.source
 }
+
+/// Rust has a copy during the call, and what it makes of that comes back.
+test "a call can change a text or a list of numbers" {
+    let changed = "{\"kind\": \"ref\", \"mut\": true, \"to\": "
+    let params = "${demo_param("line", "$changed$STRING}")}, ${demo_param("sizes", "$changed${demo_vec("u16")}}")}"
+    let source = render(demo_view("", demo_fn("", "fill", params, demo_returns(U64))))?.source
+    for part in [
+        "\npub fn fill(mut line: str, mut sizes: std.Vec<u16>) -> u64 needs { Rust } {\n"
+        "    let line_words: [u64; 3] = [0; 3]\n"
+        "Rust.fill(text_bytes(line), line.len(), mut line_words, sizes, sizes.len(), mut sizes_words)\n    line = std.rust.text(line_words[0], line_words[1], line_words[2])\n    sizes = std.rust.vec<u16>(sizes_words[0], sizes_words[1], sizes_words[2])\n    assert reply.status == 0\n"
+        "fill(@ptr a0: [u8], a0_len: u64, @ptr mut a0_out: [u64], @ptr a1: [u16], a1_len: u64, @ptr mut a1_out: [u64]) -> Reply"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}

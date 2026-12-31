@@ -1026,13 +1026,24 @@ pub fn tramp_arena_restore(mut out: str, m: BirModule, flags: HeadFlags) {
     if m.uses_arena { out.push(if flags.uses_arena_drops { "  call void @__blood_arena_restore(i64 %wm_in)\n" } else { "  store i64 %wm_in, ptr %wm_p, align 8\n" }) }
 }
 
-/// The same on the way a callback returns, where most calls have nothing to drop and own no arena: that is two loads and
-/// no call. Like `blood_rt_run_job`, it calls `@__blood_arena_restore` only if a drop is linked, and it frees the block of
-/// a foreign thread only if the callback opened one. Goes on in `cb_ret:`. The caller tracks `@__blood_arena_drops`.
-priv fn push_cb_arena_return(mut out: str, flags: HeadFlags, rt_mode: RtMode, target: LlvmTarget) {
+/// What a callback notes of the scratch arena on its way in. The caller tracks `@__blood_arena_drops` if `flags` links drops.
+priv fn cb_arena_entry_ir(flags: HeadFlags, rt_mode: RtMode, target: LlvmTarget) -> str {
+    let out = "  %wm_p = ${rt_tls_addr_call(rt_mode, target, "@__blood_arena_wm")}\n  %wm_in = load i64, ptr %wm_p, align 8\n"
+    if flags.uses_arena_drops {
+        out.push("  %cb_drops_p = ${rt_tls_addr_call(rt_mode, target, "@__blood_arena_drops")}\n  %cb_drops_in = load ptr, ptr %cb_drops_p, align ${ptr_bytes(target_ptr_width(target))}\n")
+    }
+    out
+}
+
+/// [[tramp_arena_restore]] on the way a callback returns, after [[cb_arena_entry_ir]]. The drops are a stack, and none that
+/// was linked before the callback is above `%wm_in`: if the newest is the same as on the way in, there is nothing to run,
+/// and moving the watermark back is all. `@__blood_cb_arena_exit` frees the block of a foreign thread, if the callback
+/// opened one. Every question is about a change since the entry, so LLVM answers it itself for a body that it has inlined
+/// and that leaves the arena alone. Goes on in `cb_ret:`.
+priv fn push_cb_arena_return(mut out: str, flags: HeadFlags, target: LlvmTarget) {
     let pal = ptr_bytes(target_ptr_width(target))
     if flags.uses_arena_drops {
-        out.push("  %cb_drops_p = ${rt_tls_addr_call(rt_mode, target, "@__blood_arena_drops")}\n  %cb_drops = load ptr, ptr %cb_drops_p, align $pal\n  %cb_no_drops = icmp eq ptr %cb_drops, null\n  br i1 %cb_no_drops, label %cb_arena_fast, label %cb_arena_restore, !prof ${COLD_PROF_ELSE_WEIGHTS}\ncb_arena_restore:\n  call void @__blood_arena_restore(i64 %wm_in)\n  br label %cb_arena_restored\ncb_arena_fast:\n  store i64 %wm_in, ptr %wm_p, align 8\n  br label %cb_arena_restored\ncb_arena_restored:\n")
+        out.push("  %cb_drops = load ptr, ptr %cb_drops_p, align $pal\n  %cb_no_drops = icmp eq ptr %cb_drops, %cb_drops_in\n  br i1 %cb_no_drops, label %cb_arena_fast, label %cb_arena_restore, !prof ${COLD_PROF_ELSE_WEIGHTS}\ncb_arena_restore:\n  call void @__blood_arena_restore(i64 %wm_in)\n  br label %cb_arena_restored\ncb_arena_fast:\n  store i64 %wm_in, ptr %wm_p, align 8\n  br label %cb_arena_restored\ncb_arena_restored:\n")
     } else {
         out.push("  store i64 %wm_in, ptr %wm_p, align 8\n")
     }
@@ -1179,11 +1190,11 @@ priv fn push_cb_mask_node(mut body: str, mut t: Tramp, mut traps: TrapSiteTable,
 /// sentinel still declare and use `@__blood_rt_tls` here, while [[push_cb_cont_node]] links
 /// `%cb_csnode` only where `embeds_eh` or `mask_node` links a sentinel. Callers reject
 /// `signal_safe` functions with `BodyGap` (`trampoline_for`, `emit_objc_block_invoke`).
-priv fn push_cb_cont_save_clear(mut body: str, mut t: Tramp, mut traps: TrapSiteTable, rt_mode: RtMode) fails { BodyGap } {
+priv fn push_cb_cont_save_clear(mut body: str, mut t: Tramp, mut traps: TrapSiteTable, rt_mode: RtMode, kept: ContSlot = .Volatile) fails { BodyGap } {
     let target = t.target
     push_export_mask_decls(mut traps, rt_mode, target, false)
     tramp_alloca(mut t, "%cb_csave", "i64", 8u64, 8u64)?
-    body.push(export_cont_save_clear_ir(rt_mode, target, "%cb_csave", "cbc_saved"))
+    body.push(export_cont_save_clear_ir(rt_mode, target, "%cb_csave", "cbc_saved", kept))
     body.push("cbc_saved:\n")
 }
 

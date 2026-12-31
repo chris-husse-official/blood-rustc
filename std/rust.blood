@@ -93,3 +93,34 @@ pub fn wait_begins() -> std.rt.BlockToken { std.rt.enter_blocking(.Syscall) }
 /// The thread goes on, as one of the pool again.
 @inline
 pub fn wait_ends(token: std.rt.BlockToken) { std.rt.exit_blocking(token) }
+
+/// Wakes the thread that waits for the bell at the address `bell`, or tells it to look again. For any thread, also one of
+/// Rust's.
+pub fn ring(bell: u64) {
+    let _ = std.rt.atomic_fetch_add_at<u32>(bell, 1, .SeqCst)
+    std.rt.wake_all_u32(bell)
+}
+
+/// Waits until `look` gives a number that is not 0, and gives that. It looks each time that [[ring]] was called for
+/// `bell`, a word that Rust has. 0 at the end of `timeout`, if there is one. It fails when the task of the caller is
+/// cancelled. What `look` finds goes before both.
+pub fn wait_for_bell(bell: u64, timeout: Option<std.time.Duration>, look: () -> u64) -> u64 fails { std.tasks.Cancelled } {
+    // Nobody else runs there who could ring.
+    assert !(std.os.target() is .Wasm)
+    let start = if timeout is .Some(_) { std.rt.monotonic_ns() } else { 0 }
+    loop (waits: bool = true) {
+        let seen: u32 = std.rt.atomic_load_at<u32>(bell, .SeqCst)
+        let found = look()
+        if found != 0 { return found }
+        if !waits { fail std.tasks.Cancelled {} }
+        let left: Option<u64> = match timeout {
+            .Some(all) => {
+                let (all, gone) = (std.num.max(all.ns, 0).to_u64(), std.rt.monotonic_ns() - start)
+                if gone >= all { return 0 }
+                .Some(all - gone)
+            }
+            .None => .None
+        }
+        continue(std.rt.park_cancel(bell, seen, left))
+    }
+}

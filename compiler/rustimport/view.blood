@@ -38,8 +38,9 @@ priv struct Streams { priv release: str, priv stack: Option<Stack> }
 /// for a value of a type that can hold itself. Only there if a function has such a value.
 priv struct Stack { priv symbol: str, priv margin: u64 }
 
-/// The symbols of the wrappers that wait for an operation for some time, and that end it.
-priv struct Operations { priv wait_for: str, priv cancel: str }
+/// The symbols of the wrappers that wait for an operation for some time, and that end it. The others are for several
+/// operations: `first` finds one that has ended, and between `listen` and `leave` Rust says when to look again.
+priv struct Operations { priv wait_for: str, priv cancel: str, priv first: str, priv listen: str, priv leave: str }
 
 priv struct TypeDef {
     priv name: str
@@ -108,6 +109,8 @@ priv enum TypeUse {
     /// sets stand in no other place.
     Stream { of: Box<TypeUse> }
     Char
+    /// `core::time::Duration`, which is `std.time.Duration`
+    Duration
     /// `flat` if the elements are one block, laid out as in C.
     List { of: Box<TypeUse>, flat: bool }
     Boxed { of: Box<TypeUse> }
@@ -157,6 +160,8 @@ priv struct Start {
     priv wait: str
     /// The parameters the operation goes on to use. Of all others it has copies.
     priv lent: Vec<u64>
+    /// The parameters that it may change until it has ended: it has them until then, and gives them back.
+    priv taken: Vec<u64>
 }
 
 priv fn read_view(text: str) -> View fails { RustImportFault } {
@@ -203,7 +208,10 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
         }
     }
     let operations: Option<Operations> = match view.opt_field("operations")? {
-        .Some(o) => .Some(Operations { wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()? })
+        .Some(o) => .Some(Operations {
+            wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()?
+            first: o.field("first")?.as_str()?, listen: o.field("listen")?.as_str()?, leave: o.field("leave")?.as_str()?
+        })
         .None => .None
     }
     let streams: Option<Streams> = match view.opt_field("stream")? {
@@ -236,7 +244,7 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
     }
     for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
     if view.values is .Some(v) { symbols.push(v.shape.clone()); symbols.push(v.describe.clone()) }
-    if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
+    if view.operations is .Some(o) { symbols.append_move([o.wait_for.clone(), o.cancel.clone(), o.first.clone(), o.listen.clone(), o.leave.clone()]) }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
         if seen.contains(symbol) { fail bad_view("two functions have the symbol `$symbol`") }
@@ -370,6 +378,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "element" => .Element { name: read_name(c)? }
         "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
         "char" => .Char
+        "duration" => .Duration
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
         "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?)?), error: Box.new(read_type_use(c.field("error")?)?) }
         "tuple" => {
@@ -436,5 +445,8 @@ priv fn read_start(c: std.json.Cursor) -> Start fails { RustImportFault, std.jso
     let lent: Vec<u64> = []
     let list = c.field("lent")?
     while list.next_elem()? is .Some(i) { lent.push(i.as_u64()?) }
-    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent }
+    let taken: Vec<u64> = []
+    let list = c.field("taken")?
+    while list.next_elem()? is .Some(i) { taken.push(i.as_u64()?) }
+    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent, taken }
 }

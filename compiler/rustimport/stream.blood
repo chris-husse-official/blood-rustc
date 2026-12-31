@@ -62,6 +62,7 @@ priv fn stream_name(type: TypeUse) -> str {
         .Unit => "unit"
         .Scalar(name) => name.clone()
         .Char => "char"
+        .Duration => "duration"
         .Ordering => "Ordering"
         .Text | .OwnedText => "str"
         .Named { name, .. } => if name.contains("_") || name.byte(0) >= 97 { "${name.len()}$name" } else { name.clone() }
@@ -92,7 +93,7 @@ priv fn unstreamed(type: TypeUse) -> TypeUse { match type { .Stream(of) => of.vi
 /// Whether the values of a type are copied by `=`: they own nothing.
 priv fn is_copied(krate: Crate, type: TypeUse) -> bool {
     match type {
-        .Unit | .Scalar(_) | .Char | .Ordering => true
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering => true
         .Option(some) => is_copied(krate, some.view())
         .Outcome { ok, error } => is_copied(krate, ok.view()) && is_copied(krate, error.view())
         .Tuple(parts) => parts.all({ part => is_copied(krate, part) })
@@ -202,6 +203,7 @@ priv fn Streaming.reading(mut s: Streaming, type: TypeUse) -> str {
         .Scalar(name) => scalar_of_word(name, "from.word()")
         // Traps if it is no character.
         .Char => "std.text.Char(from.word().to_u32())"
+        .Duration => "std.time.Duration { ns: from.word().to_i64() }"
         .Ordering => "match from.word() { 0 => .Less, 1 => .Equal, _ => .Greater }"
         .OwnedText => "from.text()"
         .Option(some) => "if from.word() == 0 { .None } else { .Some(${s.reading(some.view())}) }"
@@ -308,6 +310,7 @@ priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines:
         .Unit => ()
         .Scalar(name) => lines.push("$to.words.push(${scalar_word(name, value)})")
         .Char => lines.push("$to.words.push($value.to_u64())")
+        .Duration => lines.push("$to.words.push($value.ns.to_u64())")
         .Ordering => lines.push("$to.words.push(match $value { .Less => 0, .Equal => 1, .Greater => 2 })")
         .OwnedText => lines.push("$to.text($value)")
         .Boxed(of) => {

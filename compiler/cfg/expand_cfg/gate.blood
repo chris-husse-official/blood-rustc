@@ -434,20 +434,20 @@ priv fn x_closure_liftable(x: XOut, cl: CfgClosure, depth: u64) -> bool {
 priv const X_BLOCK_DEPTH_MSG: str = "a block nested too deeply cannot be called inside a closure or forked task"
 
 /// Checks that a caller block literal can be spliced inside a lifted callee closure body: no
-/// enclosing recursive `SelfRef`/`Member` (which `lift_cfg` refuses) and no `std.mem.Arena` use
-/// outside a local `Op.Enter .. Op.Leave` region inside the block itself. Unlike
+/// `Member` of the enclosing recursive group and no `std.mem.Arena` use outside a local `Op.Enter .. Op.Leave` region
+/// inside the block itself. A `SelfRef` stays the caller's own: `lift_cfg` gives it the caller's slot. Unlike
 /// `x_closure_liftable`, `Evidence.Bound` (caller `needs`) and nested capturing closures remain
 /// allowed so `blood.own` and `crossing` check and instantiate them on the enclosing caller.
 priv fn x_block_ok_in_lifted(x: XOut, body: Cfg, depth: u64) -> Option<str> {
     if depth >= 16 { return Option.Some { value: X_BLOCK_DEPTH_MSG } }
-    let self_msg = "a block that calls its enclosing recursive function cannot be called inside a closure or forked task"
+    let self_msg = "a block that calls a function which is recursive through its enclosing one cannot be called inside a closure or forked task"
     let arena_msg = "a block that uses the caller's arena region cannot be called inside a closure or forked task"
     let has_region = false
     for op in body.ops.rows {
         match op {
             Op.Enter | Op.Leave => { has_region = true }
-            Op.Call { callee, .. } => if callee is blood.Callee.SelfRef || callee is blood.Callee.Member { return Option.Some { value: self_msg } }
-            Op.Pure { scalar: Scalar.Const { target }, .. } => if target is blood.Callee.SelfRef || target is blood.Callee.Member { return Option.Some { value: self_msg } }
+            Op.Call { callee, .. } => if callee is blood.Callee.Member { return Option.Some { value: self_msg } }
+            Op.Pure { scalar: Scalar.Const { target }, .. } => if target is blood.Callee.Member { return Option.Some { value: self_msg } }
             Op.Pure | Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Closure | Op.Assert | Op.ScopeEnd | Op.SpliceMut => ()
         }
     }
