@@ -55,7 +55,7 @@ test "a_type_that_rust_has_too" {
     let source = render(demo_exact(view, "u64"))?.source
     assert source.contains("priv fn size_of<T>() -> u64 {\n    if std.mem.same_type<T, u64>() { return 19 }\n    std.rust.size_of<T>()\n}")
     assert source.contains("Table__drop(size_of<K>() | size_of<V>() << 8, ") && source.contains("Table__new(size_of<K>() | size_of<V>() << 8, ")
-    assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, _ => "" } == "the exact type `str` of size 19"
+    assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, _ => "another fault" } == "the exact type `str` of size 19"
 }
 
 test "a_function_with_a_parameter" {
