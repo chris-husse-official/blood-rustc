@@ -60,6 +60,12 @@ pub const STD_DISCARD_ORIGIN: NominalOrigin = NominalOrigin { a: 0x8cefbe1916f1a
 /// Judged by the type's parts, never an impl.
 pub const STD_STORABLE_ORIGIN: NominalOrigin = NominalOrigin { a: 0xe628a383c4ae3154, b: 0xa3983cf491e796b2 }
 
+/// std.Ends' nominal origin: how a value ends that something else than a scope holds, such as a container of Rust's.
+/// `std` gives every `Clone` type an impl of it (`impl<T: std.Clone> std.Ends for T`), and any other type has the impl
+/// that is written for it. It is the one trait with an impl for a bare parameter: a type is `Clone` or it isn't, so no
+/// two impls can be for one type.
+pub const STD_ENDS_ORIGIN: NominalOrigin = NominalOrigin { a: 10373093314293455063, b: 1915504606597300795 }
+
 priv const STD_PORTABLE_ORIGIN: NominalOrigin = NominalOrigin { a: 17078975059869235922, b: 16677194644172652852 }
 priv const STD_SHAREABLE_ORIGIN: NominalOrigin = NominalOrigin { a: 2101796824860511316, b: 8224943026133272656 }
 
@@ -114,6 +120,7 @@ pub fn sig_is_data(node: SigNode) -> bool { node is SigNode.Struct | SigNode.Enu
 pub fn copy_trait_sig(sig: Sig) -> bool { marker_trait_sig(sig) is Option.Some { value: MarkerTrait.Copy } }
 pub fn clone_trait_sig(sig: Sig) -> bool { marker_trait_sig(sig) is Option.Some { value: MarkerTrait.Clone } }
 pub fn discard_trait_sig(sig: Sig) -> bool { marker_trait_sig(sig) is Option.Some { value: MarkerTrait.Discard } }
+pub fn ends_trait_sig(sig: Sig) -> bool { sig.node is SigNode.Trait { origin, .. } && origin == STD_ENDS_ORIGIN }
 pub fn storable_trait_sig(sig: Sig) -> bool { marker_trait_sig(sig) is Option.Some { value: MarkerTrait.Storable } }
 
 /// If `e` is a direct `std.Storable` structural grant (`Evidence.Impl` with one `TyNode.Param`

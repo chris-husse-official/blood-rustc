@@ -13,7 +13,7 @@ priv fn order(id: u64) -> Order { Order { id, name: "order number $id, a name th
 priv fn words_of() -> Vec<u64> { Vec.filled(8, 0) }
 
 /// Rust's part: moves the words, asks for a copy, compares, and drops one of the two.
-priv fn round_trip<T: Clone + Eq + Ord + Hash>(value: T) {
+priv fn round_trip<T: Clone + Storable + Eq + Ord + Hash>(value: T) {
     let (here, there) = (words_of(), words_of())
     put<T>(move value.clone(), mut here.view_of_mut(), 0)
     let (a, b) = (words_address(here.view_of()), words_address(there.view_of()))
@@ -113,7 +113,7 @@ test "sizes" {
     assert size_of<Large>() == 1
 }
 
-priv fn glue<T: Clone + Eq>(asked: u64, a: u64, b: u64) -> u64 {
+priv fn glue<T: Clone + Storable + Eq>(asked: u64, a: u64, b: u64) -> u64 {
     match asked { 0 => drop_value<T>(a), 1 => clone_value<T>(a, b), _ => eq_values<T>(a, b) }
 }
 
@@ -121,4 +121,62 @@ test "each type has code of its own" {
     let of_text: Vec<u64> = [code_of(glue<str>) for _ in 0..2]
     assert of_text[0] != 0 && of_text[0] == of_text[1]
     assert of_text[0] != code_of(glue<u64>)
+}
+
+/// Ends by an addition to `sum`, as an object of a library ends in the library.
+linear struct Ended { priv sum: std.sync.Shared<std.sync.Atomic<u64>>, priv number: u64 }
+
+impl std.Ends for Ended {
+    fn end(move x: Self) {
+        let Ended { sum, number } = move x
+        std.sync.Shared.with(sum, { a => std.sync.Atomic.fetch_add(a, number, .Relaxed) })
+        std.sync.Shared.release_atomic(move sum)
+    }
+}
+
+/// More than eight words.
+priv struct EndedMore { priv one: Ended, priv rest: [u64; 9] }
+
+impl std.Ends for EndedMore { fn end(move x: Self) { let EndedMore { one, rest: _ } = move x; std.Ends.end(move one) } }
+
+/// Rust's part, for a value that has no copies: it lends the value, changes it for `other`, and drops that.
+priv fn without_copies<T: std.Ends + ?Discard>(move value: T, move other: T, look: (T) -> u64, change: (mut T) -> u64) -> u64 {
+    let (here, lent_words) = (words_of(), words_of())
+    put<T>(move value, mut here.view_of_mut(), 0)
+    let at = words_address(here.view_of())
+    put_lent<T>(lent<T, str>("", at), mut lent_words.view_of_mut(), 0)
+    let seen = look(lent<T, str>("", words_address(lent_words.view_of())))
+    end_lent<T>(lent_words.view_of(), 0)
+    let before = replace_at<T>(at, move other)
+    let again = change_at<T, u64>(at, change)
+    std.Ends.end<T>(move before)
+    let _ = drop_value<T>(at)
+    assert here.len() == 8
+    seen * 1000 + again
+}
+
+test "a value without copies ends once, and as its type says" {
+    let sum = std.sync.Shared.new_atomic<u64>(0)
+    let one = without_copies<Ended>(move Ended { sum: std.sync.Shared.share(sum), number: 1 }, move Ended { sum: std.sync.Shared.share(sum), number: 2 }, { x => x.number }, { mut x => x.number })
+    assert one == 1002
+    let first = EndedMore { one: Ended { sum: std.sync.Shared.share(sum), number: 4 }, rest: [0; 9] }
+    let second = EndedMore { one: Ended { sum: std.sync.Shared.share(sum), number: 8 }, rest: [0; 9] }
+    assert without_copies<EndedMore>(move first, move second, { x => x.one.number }, { mut x => x.one.number }) == 4008
+    let some = without_copies<Option<Ended>>(move Option.Some(move Ended { sum: std.sync.Shared.share(sum), number: 16 }), .None, { x => if x is .Some(e) { e.number } else { 0 } }, { mut x => if x is .Some(e) { e.number } else { 0 } })
+    assert some == 16000
+    assert std.sync.Shared.with(sum, { a => std.sync.Atomic.load(a, .Relaxed) }) == 31 && std.sync.Shared.strong_count(sum) == 1
+    std.sync.Shared.release_atomic(move sum)
+}
+
+test "the values of an array one by one" {
+    let sum = std.sync.Shared.new_atomic<u64>(0)
+    let two: [Ended; 2] = [Ended { sum: std.sync.Shared.share(sum), number: 1 }, Ended { sum: std.sync.Shared.share(sum), number: 2 }]
+    let numbers: Vec<u64> = []
+    for one in move values_of<Ended, [Ended; 2]>(move two, 2) { numbers.push(one.number); std.Ends.end(move one) }
+    assert numbers == [1, 2] && std.sync.Shared.strong_count(sum) == 1
+    assert std.sync.Shared.with(sum, { a => std.sync.Atomic.load(a, .Relaxed) }) == 3
+    std.sync.Shared.release_atomic(move sum)
+    let texts: [str; 2] = ["a text that is too long to be kept in the handle itself", "b"]
+    assert values_of<str, [str; 2]>(move texts, 2) == ["a text that is too long to be kept in the handle itself", "b"]
+    assert values_of<(), [(); 3]>(move [(); 3], 3) == [(); 3].to_vec()
 }

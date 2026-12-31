@@ -483,7 +483,7 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
         }
         .Object { size, drop, .. } => {
             put_storage(krate, known, size, "@repr(C)", mut source)
-            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name${angled(element_parameters(known.def.elements))} {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
+            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name${angled(held_parameters(known.def.elements))} {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
             let rest = lender_fields(known, { _ => "_" })
             let op = op_name(krate, drop)?
             source.push("""
@@ -497,6 +497,7 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
 
 """)
             ops.push("priv fn ${blood.print.escape_ident(op)}(${if known.def.elements.is_empty() { "" } else { "sizes: u64, " }}@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
+            put_end(known, mut source)
             if known.is_lent || known.is_lent_mut { put_any(known, mut source) }
             if known.is_lent { put_ref(krate, known, mut source) }
             if known.is_lent_mut { put_mut(krate, known, mut source) }
@@ -506,6 +507,18 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
             source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
         }
     }
+}
+
+/// How an object ends that something else holds, such as a container of Rust's: `std.Ends`. The impl calls the library
+/// without asking its caller for it, which the checker lets this source do for that trait. Whoever has the object got it
+/// from the library.
+///
+/// Only what may be in a container has it: see [[HELD]].
+priv fn put_end(known: Known, mut source: str) {
+    if !is_shared(known) || known.def.lifetimes > 0 { return }
+    let name = blood.print.escape_ident(known.def.name)
+    let type = "$name${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}"
+    source.push("impl${angled(element_parameters(known.def.elements))} std.Ends for $type {\n    fn end(move x: $type) { provide { $SERVICE } { $name.release(move x) } }\n}\n")
 }
 
 priv fn object_size(known: Known) -> u64 { if known.def.kind is .Object { size, .. } { size } else { 0 } }

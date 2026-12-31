@@ -1,0 +1,43 @@
+namespace std
+
+/// It ends by what it adds to a sum that several can share.
+linear struct EndsTicket { priv sum: std.sync.Shared<std.sync.Atomic<u64>>, priv number: u64 }
+
+impl std.Ends for EndsTicket {
+    fn end(move x: Self) {
+        let EndsTicket { sum, number } = move x
+        std.sync.Shared.with(sum, { a => std.sync.Atomic.fetch_add(a, number, .Relaxed) })
+        std.sync.Shared.release_atomic(move sum)
+    }
+}
+
+priv struct EndsHeld { priv ticket: EndsTicket, priv name: str }
+
+impl std.Ends for EndsHeld {
+    fn end(move x: Self) {
+        let EndsHeld { ticket, name } = move x
+        std.Ends.end(move ticket)
+        std.Ends.end(move name)
+    }
+}
+
+priv fn ends_all<T: std.Ends + ?Discard>(move a: T, move b: T) {
+    std.Ends.end(move a)
+    std.Ends.end(move b)
+}
+
+priv fn ends_ticket(sum: std.sync.Shared<std.sync.Atomic<u64>>, number: u64) -> EndsTicket { EndsTicket { sum: std.sync.Shared.share(sum), number } }
+
+test "a value ends as its type says, and one that is Clone as in a scope" {
+    let sum = std.sync.Shared.new_atomic<u64>(0)
+    ends_all(move ends_ticket(sum, 1), move ends_ticket(sum, 2))
+    ends_all<Option<EndsTicket>>(move Option.Some(move ends_ticket(sum, 4)), .None)
+    let list: Vec<EndsHeld> = []
+    list.push(EndsHeld { ticket: ends_ticket(sum, 8), name: "a" })
+    list.push(EndsHeld { ticket: ends_ticket(sum, 16), name: "b" })
+    ends_all<Vec<EndsHeld>>(move list, [])
+    ends_all("text", "other")
+    ends_all<Vec<str>>(["a"], ["b"])
+    assert std.sync.Shared.with(sum, { a => std.sync.Atomic.load(a, .Relaxed) }) == 31
+    std.sync.Shared.release_atomic(move sum)
+}
