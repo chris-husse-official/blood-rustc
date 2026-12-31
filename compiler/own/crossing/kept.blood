@@ -1,0 +1,49 @@
+/// The crossing check of a `fn` that reaches services: a closure that a Rust library may keep
+/// (`BodyAmbient.Detached`), and call on any thread after the frame of whoever made it is gone.
+namespace blood.own
+
+priv fn cx_is_fn(g: blood.cfg.Cfg, value: blood.cfg.TempId) -> bool {
+    g.type_node(g.temps.rows[blood.Ordinal.index(value)]) is .Some(.Fn)
+}
+
+/// Whether what `fn` literal `ci` reaches lives as long as it does: `shareable` services of layers
+/// without state. Its captures are refused where it is checked. A `fn` that reaches no service of
+/// its maker has nothing to prove, which every `fn` is that no Rust library gets.
+priv fn cx_kept_fn(root: blood.cfg.Cfg, owner: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, oracle: CalleeOracle, ci: blood.ClosureId, mut bounds: Vec<blood.SlotBound>) -> Option<blood.WorkerViolation> fails { blood.Unsupported } {
+    let i = blood.Ordinal.index(ci)
+    if i < root.closures.rows.len() && root.closures.rows[i].body.header.alone { return .None }
+    if !cx_reaches_service(root, owner, self_row, env, ci, 0) { return .None }
+    let seen: Vec<LayerVisit> = Vec.filled(root.closures.rows.len(), .Unseen)
+    cx_worker_layers(root, owner, self_row, env, oracle, ci, .Stateless, mut seen, mut bounds)?
+}
+
+/// Whether closure `ci`, or one that it makes, passes a layer on. What cannot be told counts as one.
+priv fn cx_reaches_service(root: blood.cfg.Cfg, owner: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, ci: blood.ClosureId, depth: u32) -> bool {
+    let i = blood.Ordinal.index(ci)
+    if depth > 64 || i >= root.closures.rows.len() { return true }
+    let body = root.closures.rows[i].body
+    let inside = body.ops.rows.any({ op => match op {
+        .Call { evidence, .. } => evidence.any({ ev => cx_is_service(body, owner, self_row, env, ev, 0) })
+        .Closure { closure, .. } => cx_reaches_service(root, owner, self_row, env, closure, depth + 1)
+        _ => false
+    } })
+    inside || body.spliced_calls.any({ call => call.evidence.any({ ev => cx_is_service(body, owner, self_row, env, ev, 0) }) })
+}
+
+/// Whether evidence `ev` is a layer, one that the definition was handed, or an impl that holds one.
+priv fn cx_is_service(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, ev: blood.EvidenceId, depth: u32) -> bool {
+    let i = blood.Ordinal.index(ev)
+    if depth > 64 || i >= g.evidence.len() { return true }
+    match g.evidence[i] {
+        .Bound { param, .. } => {
+            if owner.header.needs.len() == 0 { return false }
+            let row = cx_owner_row(owner, self_row, env) ?? return true
+            row.to_u64() >= env.sig_count() || param.to_u64() >= env.sig_view(row.to_u64()).generics.len()
+        }
+        .Impl { slot, inner, .. } => {
+            let row = blood.row_from(env, std.u32.MAX, slot) ?? return true
+            row.to_u64() >= env.sig_count() || env.sig_view(row.to_u64()).node is .Layer
+                || inner.any({ child => cx_is_service(g, owner, self_row, env, child, depth + 1) })
+        }
+    }
+}

@@ -35,7 +35,7 @@ pub struct OpenBody {
     plain: bool = false
     /// True when this body runs outside the caller's ambient `needs`/`provided`/`region`.
     no_ambient: bool = false
-    /// How this body relates to ambient services (`Inherit`, `Scoped`, `Parallel`, `Isolated`, `PlainFn`).
+    /// How this body relates to ambient services (`Inherit`, `Scoped`, `Parallel`, `Detached`, `Isolated`, `PlainFn`).
     ambient: BodyAmbient = BodyAmbient.Inherit
     /// Local-index boundary of the innermost enclosing `BodyAmbient.Isolated` body (e.g.
     /// `std.tasks.fiber_spawn`), inherited monotonically so nested closures cannot call, forward,
@@ -118,7 +118,7 @@ priv fn v_move_tables(mut from: CfgBuilder, mut to: CfgBuilder) {
 /// is finished, and the new body, returning `ret` with `params` (made just now, from `boundary` on),
 /// is current. The caller checks the body, then v_end_body.
 @derive(Copy)
-pub enum BodyAmbient { Inherit, Scoped, Parallel, Isolated, PlainFn }
+pub enum BodyAmbient { Inherit, Scoped, Parallel, Detached, Isolated, PlainFn }
 
 /// The aliases a body spliced where it stands inherits: a `for x in mut xs` binder in it must
 /// name the element's own place, so its reads and writes land there. Each place is imported at the
@@ -153,8 +153,8 @@ pub fn v_open_body(mut s: State, ret: blood.TyId, boundary: u64, params: Vec<u32
     let has_parent = s.cur.to_u64() < s.bodies.len()
     let parent_no_ambient = has_parent && s.bodies[s.cur.to_u64()].no_ambient
     let parent_ambient = if has_parent { s.bodies[s.cur.to_u64()].ambient } else { BodyAmbient.Inherit }
-    let plain = ambient is .PlainFn
-    let in_plain = plain || (parent_ambient is .PlainFn)
+    let plain = ambient is (.PlainFn | .Detached)
+    let in_plain = (ambient is .PlainFn) || (parent_ambient is .PlainFn)
     // A scoped or parallel closure keeps its frame's ambient services: a scoped closure runs on
     // the caller's thread (gated against root authority and `Arena` forwarding), and a parallel
     // closure (`par_map` / `par_for`) is checked by `service_forwardable` and `CallbackShareable`.
@@ -163,12 +163,16 @@ pub fn v_open_body(mut s: State, ret: blood.TyId, boundary: u64, params: Vec<u32
     // `PlainFn` forbids captures on itself and strips ambient reach monotonically; a nested body
     // inside it may still capture the plain `fn`'s own locals, while any outer capture surfaces in
     // the plain `fn`'s own `Op.Closure` uses and is refused when the plain `fn` closes.
+    // `Detached` (a `fn` that a Rust library may keep) captures nothing either, and keeps what a
+    // parallel closure would: any thread may call it, after the caller's frame is gone.
     let eff_no_ambient = in_plain || (ambient is .Isolated) || parent_no_ambient
-    // Monotonic nesting lattice (`PlainFn > Isolated > Parallel > Scoped > Inherit`), so an inner
+    // Monotonic nesting lattice (`PlainFn > Isolated > Detached > Parallel > Scoped > Inherit`; what
+    // a `Detached` body makes for its own calls is `Parallel` and may capture from it), so an inner
     // closure never downgrades to a wider ambient mode.
     let eff_ambient: BodyAmbient = if in_plain { .PlainFn }
         else if (ambient is BodyAmbient.Isolated) || (parent_ambient is BodyAmbient.Isolated) { BodyAmbient.Isolated }
-        else if (ambient is BodyAmbient.Parallel) || (parent_ambient is BodyAmbient.Parallel) { BodyAmbient.Parallel }
+        else if ambient is .Detached { .Detached }
+        else if (ambient is BodyAmbient.Parallel) || (parent_ambient is (BodyAmbient.Parallel | BodyAmbient.Detached)) { BodyAmbient.Parallel }
         else if (ambient is BodyAmbient.Scoped) || (parent_ambient is BodyAmbient.Scoped) { BodyAmbient.Scoped }
         else { BodyAmbient.Inherit }
     let child = s.b.detached_unseeded(ret, params.len().to_u32())
@@ -178,6 +182,7 @@ pub fn v_open_body(mut s: State, ret: blood.TyId, boundary: u64, params: Vec<u32
         child.nested = true
     }
     if kind is BodyKind.Lifted { v_alias_mark(mut s, mut child) } else { v_alias_import(mut s, mut child) }
+    child.g.header.alone = eff_no_ambient
     if !eff_no_ambient {
         child.g.header.needs = s.b.g.header.needs.clone()
     }
@@ -395,7 +400,10 @@ pub fn v_close_bodies(env: Env, mut s: State) fails { blood.Rejected, blood.Unsu
         let parent = s.bodies[bi_id].parent
         let (frame, moved): (ClosureFrame, Vec<MovedCapture>) = v_captures(s.b, s.bodies[bi_id])?
         let at: blood.Site = blood.Site.Expr { id: origin }
-        if plain && frame.captures.len() != 0 { fail gap(at, blood.Feature.Closure) }
+        if plain && frame.captures.len() != 0 {
+            if s.bodies[bi_id].ambient is .Detached { fail reject(at, .SecondClassClosure, [.Word { text: KEPT_CAPTURES }]) }
+            fail gap(at, blood.Feature.Closure)
+        }
         if s.bodies[bi_id].isolated_boundary is Option.Some(iso_b) {
             for cap in frame.captures {
                 let ci = blood.Ordinal.index(cap)
