@@ -1,0 +1,587 @@
+/// Values for Rust's `serde`, and so for every format that is written for it: JSON, TOML, MessagePack, CSV and others.
+///
+/// `@derive(std.Serde)` is all that a type needs. The derive takes its names, defaults and shapes from the attributes
+/// that `@derive(std.Json)` has, `@std.Json(..)`, so a type can have both and looks the same in both. An imported Rust
+/// library then takes such a value where the Rust function has a `T: Serialize`, and gives one where it has a
+/// `T: DeserializeOwned`.
+///
+/// How a value crosses:
+///
+/// - `shape` describes the type, once in a process: what `serde`'s own derive would have compiled into Rust.
+/// - `write` puts a value into a [[std.serde.Sink]], and `read` takes one from a [[std.serde.Source]]. Both are `u64`
+///   words and one text for all texts, and both sides go through them once, from front to back.
+///
+/// What is in the words, with `[..]` for what follows:
+///
+/// | Type | Words |
+/// |---|---|
+/// | `()` | none |
+/// | `bool`, a number, a `Char` | one: the value, sign-extended, or the bits of a float |
+/// | `str` | two: where it starts in the text, and its length in bytes |
+/// | bytes | the length, then the bytes, eight to a word |
+/// | `Option<T>` | 0, or 1 `[T]` |
+/// | a list, a set | the length `[T]..` |
+/// | a map | the length `[K][V]..` |
+/// | a tuple, `[T; N]` | its parts |
+/// | `Box<T>`, a transparent struct | what is in it |
+/// | a struct | its fields. If some may be missing, first a word with a bit for each of these, 1 if it is there |
+/// | an enum | the number of the variant, then the same as for a struct |
+///
+/// Neither side trusts the other: Rust checks every length and number that it reads and gives an error, and Blood traps.
+/// So a type whose `Serde` is written by hand and wrong gives an error or a trap, never a broken value.
+namespace std;
+
+/// The functions that `@derive(std.Serde)` writes, and that an imported Rust library calls.
+@deriver(std.meta.derive_serde, attr_owner: std.Json, uses: [std.Default, std.Option])
+pub trait std.Serde {
+    /// Describes the type and gives the number of its description.
+    fn shape(mut to: std.serde.Shapes) -> u64;
+    fn write(x: Self, mut to: std.serde.Sink);
+    /// Traps if the words are not a value of the type.
+    fn read(mut from: std.serde.Source) -> Self from {};
+}
+
+/// How deeply lists, maps and boxes can be nested in a value that Rust gets. `serde` recurses, so there has to be a limit.
+pub const std.serde.MAX_DEPTH: u64 = 512
+
+/// The descriptions of a type and of all types it is made of. Each is a list of words: the number of its kind, and
+/// what belongs to that. A text in it is its start and its length in `text`.
+pub struct std.serde.Shapes {
+    priv nodes: std.Vec<std.Vec<u64>> = [],
+    priv text: str = "",
+    /// The structs and enums that have a description, or are getting one.
+    priv ids: std.Vec<std.serde.Id> = [],
+}
+
+/// A type, for as long as the process runs, and where its description is.
+@derive(std.Copy, std.Eq)
+pub struct std.serde.Id { pub low: u64, pub high: u64, priv node: u64 = 0 }
+
+/// What tells `T` from all other types.
+@inline
+pub fn std.serde.id<T: ?Discard>() -> std.serde.Id { std.serde.Id { low: mem_type_id_lo<T>(), high: mem_type_id_hi<T>() } }
+
+pub fn std.serde.Shapes.new() -> std.serde.Shapes { std.serde.Shapes {} }
+
+/// A new description of the kind `kind`.
+pub fn std.serde.Shapes.add(mut to: std.serde.Shapes, kind: u64) -> u64 {
+    to.nodes.push([kind])
+    to.nodes.len() - 1
+}
+
+/// Adds a word to the description `node`.
+pub fn std.serde.Shapes.put(mut to: std.serde.Shapes, node: u64, word: u64) { to.nodes[node].push(word) }
+
+/// Adds a text to the description `node`.
+pub fn std.serde.Shapes.put_text(mut to: std.serde.Shapes, node: u64, text: str) {
+    let start = to.text.len()
+    to.text.push(text)
+    to.nodes[node].push(start)
+    to.nodes[node].push(text.len())
+}
+
+/// Where the description of `T` is, or will be: a type can hold itself.
+pub fn std.serde.Shapes.find<T: ?Discard>(to: std.serde.Shapes) -> std.Option<u64> {
+    let id = std.serde.id<T>()
+    for known in to.ids { if known.low == id.low && known.high == id.high { break .Some(known.node) } } else { .None }
+}
+
+/// The new description of the struct or enum `T`.
+pub fn std.serde.Shapes.open<T: ?Discard>(mut to: std.serde.Shapes, kind: u64, name: str) -> u64 {
+    let node = to.add(kind)
+    let id = std.serde.id<T>()
+    to.ids.push(std.serde.Id { low: id.low, high: id.high, node })
+    to.put_text(node, name)
+    node
+}
+
+/// [[std.serde.Shapes.find]] for derived code: `std.u64.MAX` if there is none.
+priv fn serde_known<T: ?Discard>(to: std.serde.Shapes) -> u64 { to.find<T>() ?? std.u64.MAX }
+
+/// All descriptions in one list, each after its length, and all their texts. The first word is where the one for the
+/// whole type is.
+pub fn std.serde.Shapes.finish(move to: std.serde.Shapes, root: u64) -> std.serde.Sink {
+    let words = std.buf.new<u64>()
+    words.push(root)
+    words.push(to.nodes.len())
+    for node in to.nodes {
+        words.push(node.len())
+        for word in node { words.push(word) }
+    }
+    std.serde.Sink { words, text: to.text.clone(), depth: 0 }
+}
+
+// The kinds of descriptions. `driver/src/serde_bridge.rs` has the same numbers.
+priv const SERDE_UNIT: u64 = 0
+priv const SERDE_BOOL: u64 = 1
+priv const SERDE_U8: u64 = 2
+priv const SERDE_U16: u64 = 3
+priv const SERDE_U32: u64 = 4
+priv const SERDE_U64: u64 = 5
+priv const SERDE_I8: u64 = 6
+priv const SERDE_I16: u64 = 7
+priv const SERDE_I32: u64 = 8
+priv const SERDE_I64: u64 = 9
+priv const SERDE_F32: u64 = 10
+priv const SERDE_F64: u64 = 11
+priv const SERDE_CHAR: u64 = 12
+priv const SERDE_STR: u64 = 13
+priv const SERDE_BYTES: u64 = 14
+/// Then the description of what it may hold.
+priv const SERDE_OPTION: u64 = 15
+/// Then that of an element.
+priv const SERDE_LIST: u64 = 16
+/// Then those of key and value.
+priv const SERDE_MAP: u64 = 17
+/// Then the number of parts, and those of each.
+priv const SERDE_TUPLE: u64 = 18
+/// Then the number of elements, and that of one.
+priv const SERDE_ARRAY: u64 = 19
+/// Then name, flags, number of fields, and the fields: see `std.meta.derive_serde`.
+priv const SERDE_STRUCT: u64 = 20
+/// Then name, flags, tag, number of variants, and for each its name, its form, its number of fields, and the fields.
+priv const SERDE_ENUM: u64 = 21
+
+// ---- values on their way to Rust
+
+/// Values for Rust to read. See the table at the top for what is in it.
+pub struct std.serde.Sink {
+    pub words: buf<u64>,
+    pub text: str,
+    priv depth: u64,
+}
+
+pub fn std.serde.Sink.new() -> std.serde.Sink { std.serde.Sink { words: std.buf.new<u64>(), text: "", depth: 0 } }
+
+@inline
+pub fn std.serde.Sink.word(mut to: std.serde.Sink, word: u64) { to.words.push(word) }
+
+@inline
+pub fn std.serde.Sink.put_text(mut to: std.serde.Sink, text: str) {
+    to.words.push(to.text.len())
+    to.words.push(text.len())
+    to.text.push(text)
+}
+
+/// Goes into a list, a map or a box. Traps if this is too deep: the value is the program's own.
+@inline
+pub fn std.serde.Sink.enter(mut to: std.serde.Sink) {
+    assert to.depth < std.serde.MAX_DEPTH
+    to.depth += 1
+}
+
+@inline
+pub fn std.serde.Sink.leave(mut to: std.serde.Sink) { to.depth -= 1 }
+
+// ---- values from Rust
+
+/// Values that Rust has written.
+pub struct std.serde.Source {
+    priv words: std.Vec<u64>,
+    priv text: str,
+    priv at: u64 = 0,
+}
+
+pub fn std.serde.Source.new(move words: std.Vec<u64>, move text: str) -> std.serde.Source { std.serde.Source { words, text } }
+
+@inline
+pub fn std.serde.Source.word(mut from: std.serde.Source) -> u64 {
+    let word = from.words[from.at]
+    from.at += 1
+    word
+}
+
+/// A word that must not be more than `most`.
+@inline
+pub fn std.serde.Source.word_to(mut from: std.serde.Source, most: u64) -> u64 {
+    let word = from.word()
+    assert word <= most
+    word
+}
+
+/// Traps if the text has no such part, or if that would cut a character in two.
+@inline
+pub fn std.serde.Source.take_text(mut from: std.serde.Source) -> str {
+    let start = from.word()
+    let len = from.word()
+    from.text[start..start + len].clone()
+}
+
+/// Traps if anything is left.
+pub fn std.serde.Source.finish(move from: std.serde.Source) { assert from.at == from.words.len() }
+
+/// `value` for Rust to read. The code for an imported library calls this.
+pub fn std.serde.sent<T: std.Serde>(value: T) -> std.serde.Sink {
+    let to = std.serde.Sink.new()
+    std.Serde.write<T>(value, mut to)
+    to
+}
+
+/// The value that Rust has written into `words` and `text`. The code for an imported library calls this.
+pub fn std.serde.taken<T: std.Serde>(move words: std.Vec<u64>, move text: str) -> T {
+    let from = std.serde.Source.new(move words, move text)
+    let value = std.Serde.read<T>(mut from)
+    from.finish()
+    value
+}
+
+/// How many elements to make room for. A wrong length must not cost more than the words that came.
+@inline
+priv fn serde_room(from: std.serde.Source, len: u64) -> u64 { std.num.min(len, from.words.len() - from.at) }
+
+// ---- the types that Blood brings
+
+impl std.Serde for () {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_UNIT) }
+    fn write(_x: Self, mut _to: std.serde.Sink) {}
+    fn read(mut _from: std.serde.Source) -> () { () }
+}
+
+impl std.Serde for bool {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_BOOL) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(if x { 1 } else { 0 }) }
+    @inline
+    fn read(mut from: std.serde.Source) -> bool { from.word_to(1) == 1 }
+}
+
+impl std.Serde for str {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_STR) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.put_text(x) }
+    @inline
+    fn read(mut from: std.serde.Source) -> str { from.take_text() }
+}
+
+impl std.Serde for u8 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_U8) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> u8 { from.word_to(std.u8.MAX.to_u64()).to_u8() }
+}
+
+impl std.Serde for u16 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_U16) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> u16 { from.word_to(std.u16.MAX.to_u64()).to_u16() }
+}
+
+impl std.Serde for u32 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_U32) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> u32 { from.word_to(std.u32.MAX.to_u64()).to_u32() }
+}
+
+impl std.Serde for u64 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_U64) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x) }
+    @inline
+    fn read(mut from: std.serde.Source) -> u64 { from.word() }
+}
+
+impl std.Serde for i8 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_I8) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_i64().to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> i8 {
+        let word = from.word()
+        let value = word.to_i8()
+        assert value.to_i64().to_u64() == word
+        value
+    }
+}
+
+impl std.Serde for i16 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_I16) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_i64().to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> i16 {
+        let word = from.word()
+        let value = word.to_i16()
+        assert value.to_i64().to_u64() == word
+        value
+    }
+}
+
+impl std.Serde for i32 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_I32) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_i64().to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> i32 {
+        let word = from.word()
+        let value = word.to_i32()
+        assert value.to_i64().to_u64() == word
+        value
+    }
+}
+
+impl std.Serde for i64 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_I64) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> i64 { from.word().to_i64() }
+}
+
+impl std.Serde for f32 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_F32) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_bits().to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> f32 { std.f32.from_bits(from.word_to(std.u32.MAX.to_u64()).to_u32()) }
+}
+
+impl std.Serde for f64 {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_F64) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { to.word(x.to_bits()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> f64 { std.f64.from_bits(from.word()) }
+}
+
+/// Rust's `char`.
+impl std.Serde for std.text.Char {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_CHAR) }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { let code: u32 = x; to.word(code.to_u64()) }
+    @inline
+    fn read(mut from: std.serde.Source) -> std.text.Char { std.text.Char(from.word_to(std.u32.MAX.to_u64()).to_u32()) }
+}
+
+/// Bytes, as `serde_bytes` has them. A `Vec<u8>` is a list of numbers, as it is for `serde`.
+impl std.Serde for std.bytes.Bytes {
+    fn shape(mut to: std.serde.Shapes) -> u64 { to.add(SERDE_BYTES) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        let all = x.view_of()
+        to.word(all.len())
+        let whole = all.len() / 8 * 8
+        let at: u64 = 0
+        while at < whole {
+            to.word(std.bytes.load_u64_le(all, at))
+            at += 8
+        }
+        if at < all.len() {
+            let last: u64 = 0
+            for i in at..all.len() { last |= all[i].to_u64() << ((i - at) * 8) }
+            to.word(last)
+        }
+    }
+    fn read(mut from: std.serde.Source) -> std.bytes.Bytes {
+        let len = from.word()
+        let words = len / 8 + (if len % 8 == 0 { 0 } else { 1 })
+        assert words <= from.words.len() - from.at
+        let all = std.bytes.Bytes.with_capacity(words * 8)
+        for _ in 0..len / 8 { all.push_u64_le(from.word()) }
+        if len % 8 != 0 {
+            let last = from.word()
+            for i in 0..len % 8 { all.push_byte((last >> (i * 8) & 255).to_u8()) }
+        }
+        all
+    }
+}
+
+impl<T: std.Serde> std.Serde for std.Option<T> {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let some = T.shape(mut to)
+        let node = to.add(SERDE_OPTION)
+        to.put(node, some)
+        node
+    }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) {
+        match x {
+            .None => to.word(0)
+            .Some(value) => {
+                to.word(1)
+                T.write(value, mut to)
+            }
+        }
+    }
+    @inline
+    fn read(mut from: std.serde.Source) -> std.Option<T> { if from.word_to(1) == 0 { .None } else { .Some(T.read(mut from)) } }
+}
+
+impl<T: std.Serde> std.Serde for std.Box<T> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { T.shape(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        to.enter()
+        T.write(x.view(), mut to)
+        to.leave()
+    }
+    fn read(mut from: std.serde.Source) -> std.Box<T> { std.Box.new(T.read(mut from)) }
+}
+
+/// The description of a list of `T`.
+priv fn serde_list_shape<T: std.Serde>(mut to: std.serde.Shapes) -> u64 {
+    let of = T.shape(mut to)
+    let node = to.add(SERDE_LIST)
+    to.put(node, of)
+    node
+}
+
+priv fn serde_write_all<T: std.Serde>(all: [T], mut to: std.serde.Sink) {
+    to.enter()
+    to.word(all.len())
+    for i in 0..all.len() { T.write(all[i], mut to) }
+    to.leave()
+}
+
+impl<T: std.Serde> std.Serde for std.Vec<T> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_list_shape<T>(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_all(x.view_of(), mut to) }
+    fn read(mut from: std.serde.Source) -> std.Vec<T> {
+        let len = from.word()
+        let all: std.Vec<T> = std.Vec.with_capacity(serde_room(from, len))
+        for _ in 0..len { all.push(T.read(mut from)) }
+        all
+    }
+}
+
+impl<T: std.Eq + std.Hash + std.Serde> std.Serde for std.Set<T> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_list_shape<T>(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) { serde_write_all(x.items_view(), mut to) }
+    fn read(mut from: std.serde.Source) -> std.Set<T> {
+        let len = from.word()
+        let all: std.Set<T> = std.Set.with_capacity(serde_room(from, len))
+        for _ in 0..len { let _ = all.insert(std.Serde.read<T>(mut from)) }
+        all
+    }
+}
+
+impl<T: std.Ord + std.Serde> std.Serde for std.BTreeSet<T> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_list_shape<T>(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        to.enter()
+        to.word(x.len())
+        x.for_each({ one => std.Serde.write<T>(one, mut to) })
+        to.leave()
+    }
+    fn read(mut from: std.serde.Source) -> std.BTreeSet<T> {
+        let len = from.word()
+        let all: std.BTreeSet<T> = std.BTreeSet.new()
+        for _ in 0..len { let _ = all.insert(std.Serde.read<T>(mut from)) }
+        all
+    }
+}
+
+priv fn serde_map_shape<K: std.Serde, V: std.Serde>(mut to: std.serde.Shapes) -> u64 {
+    let key = std.Serde.shape<K>(mut to)
+    let value = V.shape(mut to)
+    let node = to.add(SERDE_MAP)
+    to.put(node, key)
+    to.put(node, value)
+    node
+}
+
+/// Of a key that is there twice, the last value counts, as in Rust's maps.
+impl<K: std.Eq + std.Hash + std.Serde, V: std.Serde> std.Serde for std.Map<K, V> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_map_shape<K, V>(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        to.enter()
+        to.word(x.len())
+        let keys = x.keys_view()
+        let values = x.values_view()
+        for i in 0..keys.len() {
+            std.Serde.write<K>(keys[i], mut to)
+            V.write(values[i], mut to)
+        }
+        to.leave()
+    }
+    fn read(mut from: std.serde.Source) -> std.Map<K, V> {
+        let len = from.word()
+        let all: std.Map<K, V> = std.Map.with_capacity(serde_room(from, len))
+        for _ in 0..len {
+            let key = std.Serde.read<K>(mut from)
+            all.insert(move key, V.read(mut from))
+        }
+        all
+    }
+}
+
+impl<K: std.Ord + std.Serde, V: std.Serde> std.Serde for std.BTreeMap<K, V> {
+    fn shape(mut to: std.serde.Shapes) -> u64 { serde_map_shape<K, V>(mut to) }
+    fn write(x: Self, mut to: std.serde.Sink) {
+        to.enter()
+        to.word(x.len())
+        x.for_each({ key, value =>
+            std.Serde.write<K>(key, mut to)
+            V.write(value, mut to)
+        })
+        to.leave()
+    }
+    fn read(mut from: std.serde.Source) -> std.BTreeMap<K, V> {
+        let len = from.word()
+        let all: std.BTreeMap<K, V> = std.BTreeMap.new()
+        for _ in 0..len {
+            let key = std.Serde.read<K>(mut from)
+            all.insert(move key, V.read(mut from))
+        }
+        all
+    }
+}
+
+impl<A: std.Serde, B: std.Serde> std.Serde for (A, B) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let (a, b) = (A.shape(mut to), B.shape(mut to))
+        let node = to.add(SERDE_TUPLE)
+        for word in [2u64, a, b] { to.put(node, word) }
+        node
+    }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { A.write(x.0, mut to); B.write(x.1, mut to) }
+    @inline
+    fn read(mut from: std.serde.Source) -> (A, B) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        (a, b)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde> std.Serde for (A, B, C) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let (a, b, c) = (A.shape(mut to), B.shape(mut to), C.shape(mut to))
+        let node = to.add(SERDE_TUPLE)
+        for word in [3u64, a, b, c] { to.put(node, word) }
+        node
+    }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { A.write(x.0, mut to); B.write(x.1, mut to); C.write(x.2, mut to) }
+    @inline
+    fn read(mut from: std.serde.Source) -> (A, B, C) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        (a, b, c)
+    }
+}
+
+impl<A: std.Serde, B: std.Serde, C: std.Serde, D: std.Serde> std.Serde for (A, B, C, D) {
+    fn shape(mut to: std.serde.Shapes) -> u64 {
+        let (a, b, c, d) = (A.shape(mut to), B.shape(mut to), C.shape(mut to), D.shape(mut to))
+        let node = to.add(SERDE_TUPLE)
+        for word in [4u64, a, b, c, d] { to.put(node, word) }
+        node
+    }
+    @inline
+    fn write(x: Self, mut to: std.serde.Sink) { A.write(x.0, mut to); B.write(x.1, mut to); C.write(x.2, mut to); D.write(x.3, mut to) }
+    @inline
+    fn read(mut from: std.serde.Source) -> (A, B, C, D) {
+        let a = A.read(mut from)
+        let b = B.read(mut from)
+        let c = C.read(mut from)
+        let d = D.read(mut from)
+        (a, b, c, d)
+    }
+}
+
+/// Rust has written a number that no variant has. Never happens.
+priv fn serde_no_variant<T: ?Discard>() -> T { assert false; serde_no_variant<T>() }

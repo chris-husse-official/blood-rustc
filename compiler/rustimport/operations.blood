@@ -110,6 +110,7 @@ priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut strea
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
     let reply = fresh(mut call.names, "reply")
+    Call.add_types(mut call, krate, f)?
     for i in 0..f.params.len() {
         let shared: Shared = if !(by is .Own) && i == 0 { by } else if start.lent.contains(i) { .Own } else { .Either }
         Call.add_param(mut call, krate, f.params[i], i, shared, mut streaming)?

@@ -73,7 +73,7 @@ priv fn stream_name(type: TypeUse) -> str {
         .Set { of, sorted } => "${if sorted { "BTreeSet" } else { "Set" }}_${stream_name(of.view())}"
         .OwnedList { element } => "Block_$element"
         .Stream(of) => stream_name(of.view())
-        .Slice { .. } | .Ref { .. } => ""
+        .Slice { .. } | .Ref { .. } | .Value { .. } => ""
     }
 }
 

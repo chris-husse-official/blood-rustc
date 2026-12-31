@@ -16,7 +16,12 @@ priv struct View {
     priv streams: Option<Streams>
     /// The wrappers for every operation that Blood has started. Only there if a function can be started.
     priv operations: Option<Operations>
+    /// The wrappers that know Blood's own types by a description. Only there if a function takes or gives values of any.
+    priv values: Option<Values>
 }
+
+/// The symbols of the wrappers that say which number the description of a type has, and that take a new one.
+priv struct Values { priv shape: str, priv describe: str }
 
 /// What the crate has for streams: the symbol of the wrapper that frees one, and what it takes to look at the stack.
 priv struct Streams { priv release: str, priv stack: Option<Stack> }
@@ -99,13 +104,20 @@ priv enum TypeUse {
     Array { of: Box<TypeUse>, len: u64 }
     Map { key: Box<TypeUse>, value: Box<TypeUse>, sorted: bool }
     Set { of: Box<TypeUse>, sorted: bool }
+    /// A value of the type that the caller gives for the function's type parameter `of`. `name` is what the source calls
+    /// that, once [[named_types]] has chosen it.
+    Value { of: u64, name: str }
 }
+
+/// A type parameter that stands for any type of Blood's own with `std.Serde`: Rust writes its values, reads them, or both.
+priv struct TypeParam { priv name: str, priv write: bool, priv read: bool }
 
 priv struct Function {
     /// The type it is a method of.
     priv owner: Option<str>
     priv name: str
     priv symbol: str
+    priv generics: Vec<TypeParam>
     /// For a `&mut self` method, if Rust lends such objects as `&mut`: the wrapper that takes `self` by where it is.
     priv lent_symbol: Option<str>
     priv params: Vec<Field>
@@ -171,7 +183,11 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
         }
         .None => .None
     }
-    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, streams, operations }
+    let values: Option<Values> = match view.opt_field("values")? {
+        .Some(v) => .Some(Values { shape: v.field("shape")?.as_str()?, describe: v.field("describe")?.as_str()? })
+        .None => .None
+    }
+    let view = View { r#crate: view.field("crate")?.as_str()?, types, functions, streams, operations, values }
     check_symbols(view)?
     view
 }
@@ -185,6 +201,7 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
         if s.stack is .Some(stack) { symbols.push(stack.symbol.clone()) }
     }
     for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
+    if view.values is .Some(v) { symbols.push(v.shape.clone()); symbols.push(v.describe.clone()) }
     if view.operations is .Some(o) { symbols.push(o.wait_for.clone()); symbols.push(o.cancel.clone()) }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
@@ -328,6 +345,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
             key: Box.new(read_type_use(c.field("key")?)?), value: Box.new(read_type_use(c.field("value")?)?), sorted: c.field("sorted")?.as_bool()?
         }
         "set" => .Set { of: Box.new(read_type_use(c.field("of")?)?), sorted: c.field("sorted")?.as_bool()? }
+        "value" => .Value { of: c.field("of")?.as_u64()?, name: "" }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
 }
@@ -362,6 +380,7 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
         owner: c.opt_str("owner")?,
         name,
         symbol: c.field("symbol")?.as_str()?,
+        generics: read_type_params(c)?,
         lent_symbol: c.opt_str("lent_symbol")?,
         params,
         result: read_type_use(c.field("result")?)?,
