@@ -38,10 +38,13 @@ pub struct PatchStats {
     bytes: u64 = 0
 }
 
-fn reserve(previous: Span, bytes: u64, limit: u64, mut cursor: u64) -> Span fails { CapacityKind, blood.dev.Fallback } {
+/// How a unit's read-only data is aligned in the arena, enough for any constant a unit carries.
+pub const UNIT_RODATA_ALIGN: u64 = compiler.BUF_DATA_ALIGN
+
+fn reserve(previous: Span, bytes: u64, align: u64, limit: u64, mut cursor: u64) -> Span fails { CapacityKind, blood.dev.Fallback } {
     if bytes <= previous.size { return previous }
     if bytes > limit { fail decline("unit exceeds segment") }
-    let size = (bytes + 15) & ~15u64
+    let size = (bytes + align - 1) & ~(align - 1)
     if cursor > limit - size { fail CapacityKind.Arena }
     let start = cursor
     cursor += size
@@ -72,9 +75,9 @@ fn assign(mut layout: Layout, units: Vec<blood.dev.DevUnit>, traced: Set<u32>) -
             if r.kind is .Call32 && r.target is .Import { bytes += 14 }
         }
         if b.code.size > 0 && bytes > b.code.size { stats.overflow += 1 }
-        b.code = reserve(b.code, bytes, RODATA, mut layout.text_end)?
-        b.rodata = reserve(b.rodata, u.rodata.len(), ENTRIES, mut layout.ro_end)?
-        b.data = reserve(b.data, u.data.len(), LIMIT, mut layout.data_end)?
+        b.code = reserve(b.code, bytes, 16, RODATA, mut layout.text_end)?
+        b.rodata = reserve(b.rodata, u.rodata.len(), UNIT_RODATA_ALIGN, ENTRIES, mut layout.ro_end)?
+        b.data = reserve(b.data, u.data.len(), 16, LIMIT, mut layout.data_end)?
         layout.slots[index] = b
         stats.changed += 1
         stats.bytes += bytes + u.rodata.len() + u.data.len()

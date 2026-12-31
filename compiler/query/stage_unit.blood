@@ -722,7 +722,8 @@ fn unit_layouts<R: blood_core.Reads + FrontReads>(mut ctx: R, mut scope: UnitSco
         let id = blood.link.unit_id_name(symbol)
         let slice = blood.link.const_slice_from_baked(id, data, row.to_u64(), sigs)?
         scope.needs_bits = scope.needs_bits | blood.link.direct_type_bits(slice.types)
-        for layout in slice.defs { layouts.push(layout) }
+        let slice_layouts = slice.defs.clone()
+        for layout in slice_layouts { layouts.push(layout) }
         if scope.stamp_only {
             slice_bytes.clear()
             bind.Pack.pack(slice, mut slice_bytes.items)
@@ -733,8 +734,18 @@ fn unit_layouts<R: blood_core.Reads + FrontReads>(mut ctx: R, mut scope: UnitSco
         bind.Pack.pack(data.root, mut bytes.items)
         bind.Pack.pack(data.ty, mut bytes.items)
         bind.Pack.pack(data.refs, mut bytes.items)
+        // The nodes name fields and values. Where those sit in the emitted bytes is the layout's
+        // to say, and a `@repr`, an `@align` or another field can move them.
+        if slice_layouts.len() > 0 {
+            let keys: Vec<blood.link.CanonInstKey> = []
+            for key in scope.layouts {
+                if slice_layouts.contains(blood.link.layout_id_content(blood.link.inst_hash(key)?)) { keys.push(key.clone()) }
+            }
+            let (_, layout) = blood.link.nominal_closure_stamp(slice_layouts, keys, mut sigs, mut rows, .AllowWithProof)?
+            bind.Pack.pack(layout, mut bytes.items)
+        }
         scope.data.push((lin, UnitSummary {
-            id, bucket: unit_bucket(id), unit_digest: blood.digest("b2.query.baked.v1", bytes)
+            id, bucket: unit_bucket(id), unit_digest: blood.digest("b2.query.baked.v2", bytes)
             abi: .None, failure: .None, flags: UnitFlags { bits: 0u8 }
             callees: [], consts: [], layouts: []
         }))
