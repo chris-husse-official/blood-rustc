@@ -650,7 +650,7 @@ priv fn check_unmap_diag(d: CheckDiag, ci: u32, order: Vec<blood.LocalId>) -> Ch
         Option.Some(value) => Option<u32>.Some(value)
         Option.None => Option<u32>.Some(ci)
     }
-    CheckDiag { code: d.code, site: d.site, why, from_closure }
+    CheckDiag { code: d.code, site: d.site, why, from_closure, reads: d.reads }
 }
 
 /// How `check_closure_input_ordered` assigns binders to leading capture slots. `SplicedView` keeps

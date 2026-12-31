@@ -1,0 +1,17 @@
+namespace spec_r4_linear_refused
+pub linear struct File { priv fd: u64, pub path: str, pub buf: Vec<u8>, pub at: u64 }
+
+/// The next byte, in the file's own buffer.
+pub fn File.next(mut f: File) -> [u8] from { f } {
+    f.at += 1
+    f.buf[f.at - 1..f.at]
+}
+
+pub fn File.size(f: File) -> u64 { f.buf.len() }
+
+/// Refused with `live_view`: `f` is linear and lent out as `mut`, so nothing may use it before `b` ends.
+pub fn step(mut f: File) -> u64 {
+    let b = f.next()
+    let size = f.size()
+    size + b.len()
+}

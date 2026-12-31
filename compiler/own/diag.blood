@@ -200,6 +200,7 @@ priv fn render_diag_in(g: blood.cfg.Cfg, op_g: blood.cfg.Cfg, from_closure: bool
             diag_local(mut args, "view", pres_view)
             let holder = match view_holder { .Some(value) => Option.Some(value), .None => local }
             diag_borrow_expr(g, op_g, from_closure, mut args, diag_borrow(op_g, d.why, holder), holder)
+            if d.reads { diag_tag(mut args, "reads", 1) }
         }
         blood.Code.CallAliases => if d.why is Why.CallLoan { arg_op, other_op } {
             diag_local(mut args, "lender", pres_lender)

@@ -115,7 +115,7 @@ priv fn put_helper(krate: Crate, h: Helper, mut streaming: Streaming, mut source
     Call.name_params(mut call, f)
     let given = Call.add_result(mut call, krate, f)?
     for i in 0..f.params.len() {
-        Call.add_param(mut call, krate, f.params[i], i, .Own, mut streaming)?
+        Call.add_param(mut call, krate, f.params[i], i, .Own, lends(f, i), mut streaming)?
         // What a view lends, a function can only pass on if it takes a view.
         if f.params[i].type is .Text { call.params[i] = "${call.called[i]}: view str" }
     }

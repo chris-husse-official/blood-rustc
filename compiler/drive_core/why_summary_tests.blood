@@ -865,6 +865,32 @@ priv fn live_view_diag(move args: Vec<blood.DiagArg>) -> blood.Diag {
     blood.Diag { code: .LiveView, site: .Expr(4), args }
 }
 
+/// What a call lends out of a `mut` linear value keeps that from being read, too.
+test "live_view says that a value can't be used while it is lent alone" {
+    let pres = blood.Presentation {
+        name: "app.bad", docs: "", locals: ["note", "text"], slots: [],
+    }
+    let head = "rejected live_view: cannot use `note` while"
+    let named = live_view_diag([
+        .Word("local"), .Num(0), .Word("view"), .Num(1), .Word("borrow_expr"), .Num(2), .Word("reads"), .Num(1),
+    ])
+    assert ws_message_pres(named, pres)
+        == "$head view `text` borrows it to change it (borrowed at expr 2) — finish using `text` first or `.clone()` it"
+    let anon = live_view_diag([.Word("local"), .Num(0), .Word("reads"), .Num(1), .Word("slice_view"), .Num(2)])
+    assert ws_message_pres(anon, pres) == "$head a view that borrows it to change it is still live — finish the view first"
+    let held = live_view_diag([.Word("local"), .Num(0), .Word("lender"), .Num(1), .Word("reads"), .Num(1)])
+    assert ws_message_pres(held, pres)
+        == "$head a view that borrows `text` to change it is still live — finish the view or `.clone()` it"
+    // The iterator of a `for` over a call has no name.
+    let nameless = "rejected live_view: cannot use a value that has no name, such as the iterator of a `for`, while"
+    let kept = live_view_diag([.Word("view"), .Num(1), .Word("borrow_expr"), .Num(3), .Word("reads"), .Num(1)])
+    assert ws_message_pres(kept, pres)
+        == "$nameless view `text` borrows it to change it (borrowed at expr 3) — finish using `text` first or `.clone()` it"
+    let collected = live_view_diag([.Word("borrow_expr"), .Num(3), .Word("reads"), .Num(1)])
+    assert ws_message_pres(collected, pres)
+        == "$nameless a view that borrows it to change it is still live — finish the view or `.clone()` it"
+}
+
 test "live_view advises .to_vec() for cloneable slices and omits copy advice for uncloneable ones" {
     let pres = blood.Presentation {
         name: "app.bad", docs: "", locals: ["items", "slice"], slots: [],
