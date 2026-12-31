@@ -87,7 +87,9 @@ pub fn selection_shape(link: blood.query.LinkInputs) -> (blood.Hash, DevConsts) 
         if node.node is .Member { def } && named.contains(def) {
             let sym = blood.link.unit_const_sym(node.summary.id) ?? return (blood.zero_hash(), DevConsts {})
             digests.insert(def, node.summary.unit_digest)
-            consts.by_symbol.insert(compiler.sym_ident(compiler.unit_sym_text(sym)), node.summary.unit_digest)
+            let name = compiler.sym_ident(compiler.unit_sym_text(sym))
+            consts.defs.insert(name.clone(), def)
+            consts.by_symbol.insert(name, node.summary.unit_digest)
         } else {
             bind.Pack.pack(1u8, mut buf.items)
             bind.Pack.pack((node.summary.id, node.summary.unit_digest), mut buf.items)

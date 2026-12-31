@@ -2120,18 +2120,21 @@ priv fn x64_missing_consts(contract: DevContract, dir: DevDirectory, objects: Ve
 
 /// Bake the constants `missing` names for [[x64_embed_consts]], by symbol.
 priv fn x64_baked_consts(mut cs: blood.query.QuerySession, contract: DevContract, missing: Set<str>) -> Option<Map<str, Vec<blood.dev_x64.StandaloneConst>>> needs { std.sys.Fs } fails { EmitFault } {
-    let prog = match contract.selection {
-        .Single(product) => (try cs.closed(product)).ok()
-        .Batch(batch) => (try cs.closed_test_batch(batch)).ok()
-    } ?? return .None
-    if prog.const_trap is .Trapped { return .None }
-    let nom_env = blood.link.DirectEmitEnv.of_nominals(prog.nominals)
+    let names = compiler.sorted_text(missing.items_view())
+    let ids: Vec<blood.ingest.Lineage> = Vec.with_capacity(names.len())
+    for name in names { ids.push(contract.consts.defs.lookup(name) ?? return .None) }
+    let root = match contract.selection {
+        .Single(product) => product
+        .Batch(batch) => batch.source
+    }
+    let closed = (try cs.closed_consts(root, ids)).ok() ?? return .None
+    let nom_env = blood.link.DirectEmitEnv.of_nominals(closed.nominals)
     let baked = Map.with_capacity<str, Vec<blood.dev_x64.StandaloneConst>>(missing.len())
-    for c in prog.consts {
+    for c in closed.consts {
         let sym = blood.link.unit_const_sym(c.id) ?? return .None
         let name = compiler.sym_ident(compiler.unit_sym_text(sym))
-        if !missing.contains(name) { continue }
-        let (row, _, _) = emit_const_shard_prep(c, prog, nom_env, .Value, contract.emitter)?
+        if !missing.contains(name) { return .None }
+        let (row, _, _) = emit_const_shard_prep(c, closed.sigs, contract.target, nom_env, .Value, contract.emitter)?
         let .Ok(blobs) = x64_const_unit_blobs(row) else { return .None }
         baked.insert(name, blobs)
     }

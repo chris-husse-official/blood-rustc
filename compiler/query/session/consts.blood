@@ -1,0 +1,100 @@
+namespace blood.query;
+
+/// Some of a program's constants as a whole close would hold them, without the program.
+/// `FinalConst.row` indexes `sigs`, and `nominals` lays out every type that the constants hold.
+pub struct ClosedConsts {
+    pub consts: Vec<FinalConst>
+    pub sigs: blood.Sigs
+    pub nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>
+}
+
+/// The constants `ids`, in that order, read by the functions that a whole close reads them with.
+/// Fails when one of them has no name of its own: only a named constant has a symbol to bind.
+fn conduct_close_consts<R: blood_core.Reads + FrontReads>(mut ctx: R, ids: Vec<blood.ingest.Lineage>) -> ClosedConsts fails { blood_core.ReadFault, blood.Unsupported } {
+    let view = SigsView { dispatch_names: false }
+    let baked: Vec<blood.Baked> = Vec.with_capacity(ids.len())
+    unit_layouts_gather(mut ctx, mut view, [], ids, mut baked)?
+    let sigs = SigsView.finish(move view)
+    close_normalize(mut sigs)
+    let rows = blood.link.hash_rows(sigs.defs)
+    let keys: Vec<blood.link.CanonInstKey> = []
+    let roots: Vec<blood.link.LayoutId> = []
+    let consts: Vec<FinalConst> = Vec.with_capacity<FinalConst>(baked.len())
+    for data in move baked {
+        let row = (rows.get_cloned(data.def) ?? fail blood_core.ReadFault.Inconsistent).to_u64()
+        let symbol = data.symbol ?? fail blood_core.ReadFault.Inconsistent
+        let id = blood.link.unit_id_name(symbol)
+        blood.link.nominal_field_keys(data.ty.types, data.ty.root, row, sigs, mut keys, 0)?
+        let slice = blood.link.const_slice_from_baked(id, data, row, sigs)?
+        for layout in slice.defs { roots.push(layout) }
+        consts.push(FinalConst { id, row, baked: data, slice })
+    }
+    let laid = blood.link.nominal_closure_mut(roots, keys, mut sigs, mut rows, .AllowWithProof)?
+    let nominals = Map.with_capacity<blood.link.LayoutId, blood.link.NominalLayout>(laid.len())
+    for nominal in move laid {
+        let id = blood.link.nominal_layout_id(nominal)
+        nominals.insert(id, move nominal)
+    }
+    ClosedConsts { consts, sigs, nominals }
+}
+
+priv fn close_consts_at(mut owner: blood.store_v2.Session, mut cache: Cache, pin: blood_core.PublishFence, mut wave: Wave, link: blood_core.Product, ids: Vec<blood.ingest.Lineage>) -> ClosedConsts needs { std.sys.Fs } fails { QueryFault } {
+    wave_sync_admitted_fence(mut wave, pin)
+    let recorder = WaveRecorder { at: pin.head, product: link }
+    let seeds: Vec<blood_core.DefId> = [as_id(lin) for lin in ids]
+    for id in seeds { open_for_close(mut cache, mut wave, output_key(member_product(id, .Bake), .BakedValue))? }
+    let opened = Set.new<blood_core.DefId>()
+    let read_scope = blood.store_v2.Session.ReadScope.new()
+    defer blood.store_v2.Session.ReadScope.close(move read_scope)
+    open_layout_closure(mut owner, mut read_scope, mut cache, pin, mut wave, mut recorder, mut opened, move seeds)?
+    loop {
+        // Lend the wave's answers, as `close_link_cached` does.
+        recorder.settled = move wave.computed
+        recorder.pinned = move wave.parameters
+        recorder.memo = move wave.memo
+        let result: Option<ClosedConsts> = try conduct_close_consts(mut recorder, ids)
+        wave.computed = move recorder.settled
+        recorder.settled = Map.new()
+        wave.parameters = move recorder.pinned
+        recorder.pinned = Map.new()
+        wave.memo = move recorder.memo
+        recorder.memo = FrontMemo {}
+        if recorder.invalid { fail QueryFault.Read(.Inconsistent) }
+        if recorder.demands.len() == 0 {
+            // No demand is open, so a fault is final: a layout that can't be, or a broken answer.
+            return move result ?? fail QueryFault.Read(.Inconsistent)
+        }
+        let batch = move recorder.demands
+        recorder.demands = []
+        let more: Vec<blood_core.DefId> = []
+        for demand in batch {
+            match demand {
+                .Input(key) => {
+                    if key.kind is .Form { fail QueryFault.Invalid }
+                    admit_close_input(mut owner, mut read_scope, pin, mut wave, mut recorder, key)?
+                }
+                .Output(key) => {
+                    open_for_close(mut cache, mut wave, key)?
+                    if key.provider.phase is .Contract | .Bake && key.provider.subject is .Member(id) && !opened.contains(id) { more.push(id) }
+                }
+            }
+        }
+        open_layout_closure(mut owner, mut read_scope, mut cache, pin, mut wave, mut recorder, mut opened, move more)?
+        WaveRecorder.retry(mut recorder)
+    }
+}
+
+/// The constants `ids` of the program that `root` links, at this session's pin. A whole close
+/// answers the same for each of them, after every body of the program.
+pub fn QuerySession.closed_consts(mut cs: QuerySession, root: blood_core.Product, ids: Vec<blood.ingest.Lineage>) -> ClosedConsts needs { std.sys.Fs } fails { QueryFault } {
+    if cs.released is .Some(_) { fail QueryFault.Unavailable }
+    live_fence(cs)?
+    let link = selected_root(cs, root)?
+    let pin = cs.reader.cache.pin.fence
+    let wave = cs.reader.wave
+    let got = try close_consts_at(mut cs.reader.owner, mut cs.reader.cache, pin, mut wave, link, ids)
+    cs.reader.wave = wave
+    let closed = unwrap_session_read(mut cs, move got)?
+    live_fence(cs)?
+    closed
+}

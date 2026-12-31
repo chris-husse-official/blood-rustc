@@ -46,6 +46,8 @@ pub struct DevShape {
 /// all that a unit reads by that unit. A unit's own stamp names its constants, not their bytes.
 pub struct DevConsts {
     pub by_symbol: Map<str, blood.Hash> = Map.new()
+    /// The definition behind each symbol of `by_symbol`.
+    pub defs: Map<str, blood.ingest.Lineage> = Map.new()
     pub by_unit: Map<blood.link.UnitId, blood.Hash> = Map.new()
 }
 
