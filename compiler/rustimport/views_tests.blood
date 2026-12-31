@@ -200,9 +200,9 @@ test "lent_views_run" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { assert_lent_views_run("llvm")? }
 }
 
-/// One use of what `geom` lends: `code` runs with two polygons that it may change, and one that it owns.
-priv fn lent_use(code: str) -> str {
-    """
+/// Uses of what `geom` lends, a function `use_<i>` for each: it has two polygons that it may change, and one that it owns.
+priv fn lent_uses(uses: Vec<str>) -> str {
+    let text = """
 namespace geomapp
 pub struct Keep { pub text: view str }
 pub fn read(text: view str) -> u64 { text.len() }
@@ -210,17 +210,24 @@ pub fn show(mut p: geom.Polygon, text: view str) needs { geom.Rust } { p.touch()
 pub fn touch(mut p: geom.Polygon) -> view str from { p } needs { geom.Rust } { p.touched() }
 pub fn call(f: () -> u64) -> u64 { f() }
 pub fn collect(p: geom.Polygon, mut into: std.Vec<view str>) needs { geom.Rust } { into.push(p.name()) }
-pub fn extra(mut p: geom.Polygon, mut q: geom.Polygon, move owned: geom.Polygon) needs { geom.Rust, std.tasks.Tasks } {
-    let corner = geom.Point { x: 1.0, y: 2.0 }
-    $code
-}
 """
+    for i in 0..uses.len() {
+        text.push("""
+pub fn use_$i(mut p: geom.Polygon, mut q: geom.Polygon, move owned: geom.Polygon) needs { geom.Rust, std.tasks.Tasks } {
+    let corner = geom.Point { x: 1.0, y: 2.0 }
+    ${uses[i]}
+}
+""")
+    }
+    text
 }
 
 /// `refused` does something to an owner while a view of it is still to be used, and `accepted` the nearest thing
 /// that is safe. The refusal is the code `says`.
 priv struct LentUse { priv name: str, priv refused: str, priv accepted: str, priv says: str = "live_view" }
 
+/// One check takes all that is accepted and another one all that is refused: a check of one function costs as much as
+/// one of all of them. Each function that is refused has a refusal of its own.
 priv fn assert_uses(uses: Vec<LentUse>) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.test.Asserts } fails {
     std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault,
     blood.drive_core.IoFailed, blood.drive_core.BackingRefused
@@ -229,11 +236,14 @@ priv fn assert_uses(uses: Vec<LentUse>) needs { std.os.Libc, std.sys.Fs, std.sys
     defer { blood.drive.lc_restore(quiet) }
     let c = lending_checkout(SMALL_APP)?
     defer { std.os.remove_all(c.on_disk.dir) ?? () }
-    for u in uses {
-        let accepted = c.check_with(lent_use(u.accepted))?
-        std.r#test.assert_msg(accepted == "ok: check\n", "${u.name}, accepted: $accepted")
-        let refused = c.check_with(lent_use(u.refused))?
-        std.r#test.assert_msg(refused.contains("rejected ${u.says}"), "${u.name}, refused: $refused")
+    let accepted = c.check_with(lent_uses([u.accepted.clone() for u in uses]))?
+    std.r#test.assert_msg(accepted == "ok: check\n", "accepted: $accepted")
+    let refused = c.check_all_with(lent_uses([u.refused.clone() for u in uses]))?
+    let lines = refused.split("\n")
+    for i in 0..uses.len() {
+        let of_use = [l.clone() for l in lines if l.contains("(geomapp:geomapp.use_$i)")]
+        std.r#test.assert_msg(of_use.len() != 0, "${uses[i].name}, use_$i isn't refused: $refused")
+        for l in of_use { std.r#test.assert_msg(l.contains("rejected ${uses[i].says}: "), "${uses[i].name}, refused: $l") }
     }
 }
 

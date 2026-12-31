@@ -142,6 +142,40 @@ test "an operation cannot have what Rust lends" {
     assert !source.contains("RopeMut.start_read")
 }
 
+/// What the operation gives and has is of the types of its own type, whatever Rust is told about them.
+test "an operation with values of any type" {
+    let held = "std.Ends + std.Portable + std.Shareable + std.Storable"
+    let bounds = "?std.Discard + $held"
+    let next = demo_taking(demo_fn("Table", "next", demo_param("self", demo_table(true)), demo_returns("{\"kind\": \"option\", \"of\": ${demo_element("V")}}")), "StartedTableNext", "[]", "[0]")
+    let offer = demo_taking(demo_fn("Table", "offer", "${demo_param("self", demo_table(true))}, ${demo_param("value", demo_element("V"))}", "\"result\": $UNIT, \"error\": ${demo_element("V")}, \"borrows\": null"), "StartedTableOffer", "[]", "[0]")
+    let source = render(demo_operations(TABLE, "${demo_elements(BOTH, next)}, ${demo_elements(BOTH, offer)}"))?.source
+    for part in [
+        "\npub linear struct StartedTableNext<K: $held + std.Eq + std.Hash, V: $held> {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv held_0: Table<K, V>\n}\n"
+        "\npub fn Table.start_next<K: $bounds + std.Eq + std.Hash, V: $bounds>(move this: Table<K, V>) -> StartedTableNext<K, V> needs { Rust } {\n"
+        "(move this: StartedTableNext<K, V>) -> (Table<K, V>, std.Option<V>) needs { Rust } {\n"
+        "(move this: StartedTableNext<K, V>) -> Table<K, V> needs { Rust } {\n"
+        "(move this: Table<K, V>, move value: V) -> StartedTableOffer<K, V> needs { Rust } {\n"
+        "(move this: StartedTableOffer<K, V>) -> (Table<K, V>, std.Result<(), V>) needs { Rust } {\n"
+        "    if reply.status == 1 { return (move held_0, .Err(std.rust.take<V>(out, 0))) }\n    (move held_0, .Ok(()))\n"
+        // Rust has to know the sizes to make the operation, which knows them from then on.
+        "op0start_Table__next(std.rust.size_of<K>() | std.rust.size_of<V>() << 8, mut "
+        "    priv fn op0start_Table__next(sizes: u64, @ptr mut a0: [TableRaw]) -> Reply = "
+        "    priv fn op0wait_Table__next(@ptr mut out: [u64], operation: u64) -> Reply = "
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+/// What Rust calls for such a closure is a function of its own, which stands behind the one that takes the closure.
+test "an operation with a closure that gives an object" {
+    let closure = giving("fn", "\"type\": ${demo_named("Rope")}, \"put\": \"__blood_demo__0put2\"")
+    let f = demo_fn("", "f", demo_param("g", closure), demo_returns(UNIT))
+    let view = closure_view(closure).replace(f, demo_async(f, "StartedF", "[]")).replace("\"skipped\": []", "\"skipped\": [], $OPERATIONS")
+    let source = render(view)?.source
+    let calls = source.split("std.rust.with_function<fn(State, u64) -> Rope, Reply>(place) { run => ")
+    // `f`, `start_f` and `f_with_end`.
+    assert calls.len() == 4
+    for call in calls[1..] { assert source.contains("\npriv fn ${call[..call.find("<") ?? 0]}<State: ") }
+}
+
 test "an operation without objects holds nothing" {
     let nap = demo_async(demo_fn("", "nap", demo_param("this", U64), demo_returns(UNIT)), "StartedNap", "[]")
     let source = render(demo_operations("", nap))?.source

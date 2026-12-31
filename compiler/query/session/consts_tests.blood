@@ -1,0 +1,71 @@
+namespace blood.query;
+
+/// Constants of the shapes that a layout can move: nested and generic types, an alignment, an enum whose payload is one
+/// of them, and a type that two constants share. This source has no `std`, so strings are for the tests of whole runs.
+priv const CONST_ROWS: str = """
+struct Inner { @align(16) a: u8, b: u64 }
+struct Pair<T> { left: T, flag: bool, right: T }
+enum Choice<T> { None, One(T), Two { a: T, b: u64 } }
+struct Row { kind: u8, inner: Inner, pair: Pair<u64> }
+const PLAIN: u64 = 7
+const WORDS: [u16; 3] = [1, 2, 3]
+const ROWS: [Row; 2] = [
+    Row { kind: 1, inner: Inner { a: 1, b: 2 }, pair: Pair { left: 3, flag: true, right: 4 } },
+    Row { kind: 2, inner: Inner { a: 5, b: 6 }, pair: Pair { left: 7, flag: false, right: 8 } },
+]
+const CHOICES: [Choice<Pair<u8>>; 3] = [.None, .One(Pair { left: 1, flag: true, right: 2 }), .Two { a: Pair { left: 3, flag: false, right: 4 }, b: 5 }]
+const ONE: Inner = Inner { a: 9, b: 10 }
+fn main() -> u64 {
+    let c: u64 = match CHOICES[1] { .None => 0, .One(p) => if p.flag { 1 } else { 2 }, .Two { a, b } => b }
+    let w: u64 = if WORDS[1] == 2 { 1 } else { 0 }
+    c + w + ROWS[1].inner.b + ROWS[0].pair.right + PLAIN + ONE.b
+}
+"""
+
+test "closed_consts reads each constant as the whole close does" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            std.sys.Fs.make_dir_all("/cache")?
+            let cuts = blood.store_v2.Cuts {}
+            blood.store_v2.initialize("/store", IMAGE_WRITER, IMAGE_BRANCH, mut cuts)?
+            // Four types and five constants are numbered before `main`.
+            let main_id = blood_core.DefId { hi: IMAGE_WRITER, lo: 10 }
+            let req = image_request(main_id, .Link)
+            let cs = real_check(CONST_ROWS, req)?
+            defer cs.close()
+            assert cs.is_clean()
+            let root = member_product(main_id, .Link)
+            let whole = cs.closed(root)?
+            assert whole.consts.len() == 5
+
+            // Alone and last to first, then all of them: no order and no neighbour may matter.
+            let all: Vec<blood.ingest.Lineage> = []
+            let asked: Vec<Vec<blood.ingest.Lineage>> = []
+            for at in 0..whole.consts.len() {
+                let lin = blood.ingest.slot_handle_lineage(whole.consts[whole.consts.len() - 1 - at].baked.def) ?? fail NotFound {}
+                all.push(lin)
+                asked.push([lin])
+            }
+            asked.push(all)
+            let whole_env = blood.link.DirectEmitEnv.of_nominals(whole.nominals)
+            for ids in asked {
+                let got = cs.closed_consts(root, ids)?
+                assert got.consts.len() == ids.len()
+                let env = blood.link.DirectEmitEnv.of_nominals(got.nominals)
+                for i in 0..ids.len() {
+                    let one = got.consts[i]
+                    let want = for c in whole.consts { if c.id == one.id { break c.clone() } } else { fail NotFound {} }
+                    assert blood.ingest.slot_handle_lineage(one.baked.def) == .Some(ids[i])
+                    assert blood_core.packed(one.slice) == blood_core.packed(want.slice)
+                    let a = blood.link.direct_const_unit_input_with_nominals(one.id, one.baked, one.row, got.sigs, env, whole.target, .Value)?
+                    let b = blood.link.direct_const_unit_input_with_nominals(want.id, want.baked, want.row, whole.sigs, whole_env, whole.target, .Value)?
+                    assert a.bytes == b.bytes && a.bytes.len() > 0
+                    assert blood_core.packed(a) == blood_core.packed(b)
+                }
+            }
+            // A function is no constant, and an unknown root is refused.
+            assert (try cs.closed_consts(root, [as_lineage(main_id)])) is .Err(_)
+            assert (try cs.closed_consts(member_product(blood_core.DefId { hi: IMAGE_WRITER, lo: 9999 }, .Link), [])) is .Err(_)
+        }
+    }
+}

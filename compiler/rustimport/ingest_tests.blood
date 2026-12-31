@@ -62,6 +62,17 @@ priv fn ImportCheckout.check_of(mut c: ImportCheckout, names: Vec<str>) -> str n
     blood.drive.tgt_run_with_std(blood.drive.tgt_inv("${c.on_disk.dir}/db", .Check { names: names.clone() }), c.on_disk.repo, mut c.lib, c.id)?.text
 }
 
+/// What `blood check --all-errors src/` says when the package also has a file with `text`.
+fn ImportCheckout.check_all_with(mut c: ImportCheckout, text: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    blood.drive.b2b_put(c.on_disk.repo, "src/extra.blood", text)
+    defer { std.sys.Fs.remove("${c.on_disk.repo}/src/extra.blood") ?? () }
+    let ask = blood.drive.tgt_inv("${c.on_disk.dir}/db", .Check { names: ["src/"] })
+    ask.errors = .All
+    blood.drive.tgt_run_with_std(ask, c.on_disk.repo, mut c.lib, c.id)?.text
+}
+
 /// What `blood check src/` says when the package also has a file with `text`.
 fn ImportCheckout.check_with(mut c: ImportCheckout, text: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     blood.drive_core.IoFailed, blood.drive_core.BackingRefused
@@ -199,7 +210,7 @@ test "stale_view_refused_by_check" {
         assert c.check()?.contains("describes a library built for aarch64-apple-darwin")
         blood.drive.b2b_put(repo, view, text.replace("__blood_geom__midpoint", "system"))
         assert c.check()?.contains("the symbol `system` is not one of `geom`")
-        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 5", "\"schema_version\": 1"))
+        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 6", "\"schema_version\": 1"))
         assert c.check()?.contains("schema_version 1")
         std.sys.Fs.remove("$repo/$view")?
         assert c.check()?.contains("$view: is missing: rerun `cargo blood build`")

@@ -736,9 +736,9 @@ priv fn emit_render_rt_unit(rt_in: compiler.RtInput, key: compiler.DefHash) -> E
 
 /// One const's `ConstShard` row, its frozen entry and its bucket: the per-const work
 /// `emit_build_const_shards` does serially or across `PoolTasks` spans.
-priv fn emit_const_shard_prep(c: blood.query.FinalConst, prog: blood.query.ClosedBundle, nom_env: blood.link.DirectEmitEnv, cmode: blood.link.ConstEmitMode, emitter: compiler.UnitEmitterId) -> (ConstShardRow, FrozenConstEntry, u32) fails { EmitFault } {
+priv fn emit_const_shard_prep(c: blood.query.FinalConst, sigs: blood.Sigs, target: str, nom_env: blood.link.DirectEmitEnv, cmode: blood.link.ConstEmitMode, emitter: compiler.UnitEmitterId) -> (ConstShardRow, FrozenConstEntry, u32) fails { EmitFault } {
     let cname = emit_const_file_name(c.id)
-    let cin = try { blood.link.direct_const_unit_input_with_nominals(c.id, c.baked, c.row, prog.sigs, nom_env, prog.target, cmode)? } catch {
+    let cin = try { blood.link.direct_const_unit_input_with_nominals(c.id, c.baked, c.row, sigs, nom_env, target, cmode)? } catch {
         blood.Unsupported { feature, site } => fail EmitFault.Unsupported { item: cname.clone(), gap: blood.Unsupported { feature, site } }
         compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: cname.clone(), reason }
     }
@@ -757,7 +757,7 @@ priv fn emit_const_shard_prep(c: blood.query.FinalConst, prog: blood.query.Close
 priv fn emit_const_prep_range(prog: blood.query.ClosedBundle, nom_env: blood.link.DirectEmitEnv, cmode: blood.link.ConstEmitMode, emitter: compiler.UnitEmitterId, span: ChunkSpan) -> Result<Vec<(ConstShardRow, FrozenConstEntry, u32)>, EmitFault> {
     let out: Vec<(ConstShardRow, FrozenConstEntry, u32)> = Vec.with_capacity(span.end.to_u64() - span.start.to_u64())
     for i in span.start.to_u64()..span.end.to_u64() {
-        match (try emit_const_shard_prep(prog.consts[i], prog, nom_env, cmode, emitter)) {
+        match (try emit_const_shard_prep(prog.consts[i], prog.sigs, prog.target, nom_env, cmode, emitter)) {
             Result.Ok(prep) => out.push(prep)
             Result.Err(error) => return Result.Err(error)
         }

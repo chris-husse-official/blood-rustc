@@ -416,8 +416,9 @@ priv fn Streaming.writing_in(mut s: Streaming, type: TypeUse, value: str, mut li
 /// The structs for the streams that the source uses, with every method that is wanted.
 priv fn put_streams(krate: Crate, mut s: Streaming, mut source: str, mut ops: Vec<str>) {
     let .Some(names) = krate.streams else { return }
-    if s.wanted.is_empty() { return }
-    let (reads, writes) = (s.wanted.any({ w => w.role != .Write }), s.wanted.any({ w => w.role == .Write }))
+    // What a function sends needs no method if it is as simple as an `Option` of a text.
+    let writes = s.wanted.any({ w => w.role == .Write }) || source.contains(" = ${names.sent} {")
+    let reads = s.wanted.any({ w => w.role != .Write })
     // A method can want others.
     let next: u64 = 0
     while next < s.wanted.len() {
