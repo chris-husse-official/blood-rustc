@@ -206,6 +206,49 @@ test "stale_view_refused_by_check" {
     }
 }
 
+/// The crate that a build of `repo` for WASI imports, or why there is none.
+priv fn wasi_crate(repo: str) -> str needs { std.os.Libc } fails { blood.drive.ManifestRefusal, blood.drive_core.PkgCacheMiss } {
+    let disk = blood.drive_core.system_disk()
+    try {
+        let program = blood.drive_core.pkg_discover_with_overlays(mut disk, repo, .Checkout, [], .None)?
+        blood.drive_core.pkg_rust_for_target(mut disk, repo, mut program, "wasm32-wasip1")
+        let target = blood.drive_core.Target.parse("wasm32-wasip1")?
+        blood.drive_core.pkg_rust_view(mut disk, repo, program, "rust-wasi/view.bview.json", target)?.r#crate.clone()
+    } catch {
+        blood.drive_core.WorkspaceFault.Malformed { path, at } => "$path: $at"
+        blood.drive_core.WorkspaceFault.Missing { path } => "$path: missing"
+        blood.drive_core.WorkspaceFault.Unreadable { path } => "$path: unreadable"
+        blood.drive_core.TargetInvalid.Unrecognized { text } => text
+        _ => ?
+    }
+}
+
+test "the crate of a target is its own directory's" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let c = import_checkout(SMALL_APP)?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let repo = c.on_disk.repo.clone()
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\", targets: [RustTarget { target: \"wasm32-wasi\", dir: \"rust-wasi\" }] } } }\n")
+        // Nobody has built that one, and a command for the host does not need it.
+        assert c.check()? == "ok: check\n"
+        let host = std.sys.Fs.read_text("$repo/rust-out/view.bview.json")?
+        let wasi = host.replace("x86_64-unknown-linux-gnu", "wasm32-wasip1")
+        assert wasi_crate(repo)?.contains("rust-wasi/view.bview.json: is missing")
+        blood.drive.b2b_put(repo, "rust-wasi/view.bview.json", wasi)
+        assert wasi_crate(repo)? == "geom"
+        blood.drive.b2b_put(repo, "rust-wasi/view.bview.json", wasi.replace("\"crate\": \"geom\"", "\"crate\": \"other\""))
+        assert wasi_crate(repo)?.contains("build the same crate for every target")
+        // With the library for wasm alone, the crate still has its name.
+        blood.drive.b2b_put(repo, "rust-wasi/view.bview.json", wasi)
+        std.sys.Fs.remove("$repo/rust-out/view.bview.json")?
+        assert wasi_crate(repo)? == "geom"
+        assert c.check()?.contains("rust-out/view.bview.json: is missing: rerun `cargo blood build`")
+    }
+}
+
 /// A file whose function `extra` runs `code` on two polygons.
 priv fn using(code: str) -> str {
     "namespace geomapp\npub fn extra(mut p: geom.Polygon, q: geom.Polygon) needs { geom.Rust } { $code }\n"

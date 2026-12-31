@@ -4,7 +4,7 @@
 
 `Ffi.{common,macos,linux,windows}` `Link`s: `c_sources`, `include_dirs`, `c_flags`, `libs`, `lib_dirs`, `frameworks`, `ld_flags`. Prebuilt: `Ffi.archives: [Archive { target, url, sha256 }]` (canonical target: short name or Linux musl triple; `https://` `.tar.gz`/`.zip`, no userinfo/query/frag/`\`/space/ctrl; lowercase 64-hex SHA-256; non-empty fails link if target missing). Fetched lazily (or `blood pkg fetch`: host only, needs `package.lock`; downloads blocked by `--offline`/`--frozen`/`BLOOD_OFFLINE=1`) into `v1/pkgs/native/<sha256>/` (`BLOOD_PKG_CACHE` replaces `v1/pkgs`), verified, no symlinks/`..`, wires `include/`, `lib/`. Native `ld_flags`: `-pthread`, `-L<dir>` (no space; in-pkg `vendor/lib`/system), `-Wl,-rpath,<dir>` (system only: `/usr/lib`, `/usr/local/lib`, `/opt/homebrew/lib`); `windows`: `-Wl,/SUBSYSTEM:WINDOWS`, `-Wl,/DELAYLOAD:<name>.dll` (bare ASCII, <=64 B; links `delayimp`). macOS: `-Wl,-rpath,@loader_path/lib` loads sibling `lib/`; Linux `$ORIGIN` refused.
 
-`Ffi.rust: Rust { dir: "rust-out" }` links the library `cargo blood build` left in `dir` and imports the crate as a package of its name: `geom.Polygon`, `needs { geom.Rust }`, `provide { geom.Rust }`; no `symbols` entry. Refused when stale (library, Rust source, target), in a dependency, for a crate `default`.
+`Ffi.rust: Rust { dir: "rust-out" }` links the library `cargo blood build` left in `dir` and imports the crate as a package of its name: `geom.Polygon`, `needs { geom.Rust }`, `provide { geom.Rust }`; no `symbols` entry. `targets: [RustTarget { target: "wasm32-wasi", dir: "rust-wasi" }]` (canonical targets) names what `cargo blood build --target` left for others. Refused when stale (library, Rust source, target), in a dependency, for a crate `default`.
 
 ## Imports: `extern service`
 
@@ -61,6 +61,7 @@ pub struct Quad {
 - Imports: `extern service` + `ffi.symbols`; `common: Link { ld_flags: ["--allow-undefined"] }` (own pkg).
 - Buffers: `[T]`/`mut [T]`, `Option<Ptr<T>>`/`MutPtr` + `CSize`. JS: `u32` `x >>> 0`, `u64` `BigInt`; refresh views on `memory.grow`.
 - Scratch: `e.blood_alloc(n, 16) >>> 0` (0=fail; unzeroed on reuse), `e.blood_free(p, n)`; run `__wasm_call_ctors()` once if exported.
+- Rust: its `malloc` is Blood's. A panic traps the machine (`unreachable`); a `u64` past `usize`'s 32 bits traps before the call.
 - Host `bool`: `0`/`1` (`@export`/`@c_fn`, by-val unpadded 1-leaf record: bit 0; import/cb/scalar `mut bool`: low byte != 0; struct/array/slice in memory: `0`/`1` or trap); narrow ints/tags cut to width.
 - Traps: after a trap, framed exports, `main`, `blood_alloc`/`blood_free` reject re-entry. Discard instance on escaping trap/exception (no Wasm EH: outer host-import throw stays unlatched).
 

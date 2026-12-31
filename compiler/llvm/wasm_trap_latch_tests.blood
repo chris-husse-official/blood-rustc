@@ -360,6 +360,13 @@ test "wasm32 c_call guards foreign calls before result lowering; trampolines lat
     assert trap_has_site_key(mut fe.traps, "@__blood_wasm_host_enter")
     assert trap_has_site_key(mut fe.traps, "@__blood_wasm_host_leave")
 
+    // A wrapper of a Rust library calls nothing back, so the latch stays closed around it.
+    let sig_rust = CSignature { symbol: "__blood_geom__area", kind: FfiKind.Plain, params: [], ret: CRet.Int { scalar: BirScalar.I32 }, errno: false, variadic_from: .None, callbacks: [] }
+    let fe_rust = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r0", "%r1"], next: 0 }, key: tsym(0), traps: trap_table(), glue: [], states: [], moved: [], at: .None, target: LlvmTarget.Wasm32Unknown, ptr_width: PtrWidth.B32 }
+    let body_rust = ""
+    c_call(mut body_rust, mut fe_rust, ctx, m, mut memo, 0, .None, sig_rust, [])?
+    assert body_rust.contains("call i32 () @__blood_geom__area()") && !body_rust.contains("__blood_wasm_host_")
+
     // NullableCStr and non-null Handle validate host_leave immediately after `call ptr`.
     let cstr = wtl_cstr_fixture()?
     let cs_in = cstr.body.find("call i32 @__blood_wasm_host_enter()")?

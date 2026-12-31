@@ -549,7 +549,30 @@ test "other_target_refused" {
         let (dir, repo) = rust_checkout()?
         defer { std.os.remove_all(dir) ?? () }
         let refusal = rust_refusal(repo, "aarch64-unknown-linux-gnu")
-        assert rust_says(refusal, "built for x86_64-unknown-linux-gnu") && refusal.contains("aarch64-unknown-linux-gnu")
+        assert refusal.contains("built for x86_64-unknown-linux-gnu, not for aarch64-unknown-linux-gnu: run `cargo blood build --target aarch64-unknown-linux-gnu`")
+        assert refusal.contains("`targets` of `Ffi.rust`")
+    }
+}
+
+test "each target links the library of its directory" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let mac = "aarch64-apple-darwin"
+        std.sys.Fs.make_dir_all("$repo/rust-mac")?
+        let library = "a library for another target"
+        blood.drive.b2b_put(repo, "rust-mac/libblood_rust.a", library)
+        let before = blood.file_digest(std.sys.Fs.read("$repo/rust-out/libblood_rust.a")?.view_of()).hex()
+        let view = std.sys.Fs.read_text("$repo/rust-out/view.bview.json")?.replace(RUST_LINUX, mac)
+        blood.drive.b2b_put(repo, "rust-mac/view.bview.json", view.replace(before, blood.file_digest(library).hex()))
+        blood.drive.b2b_put(repo, "package.blood", "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { symbols: [\"__blood_geom__*\"], rust: Rust { dir: \"rust-out\", targets: [RustTarget { target: \"macos-arm64\", dir: \"rust-mac\" }] } } }\n")
+        let own = RustPin { view: "rust-mac/view.bview.json", digest: blood.file_digest(std.sys.Fs.read_text("$repo/rust-mac/view.bview.json")?) }
+        let disk = system_disk()
+        assert pkg_native_link(mut disk, repo, "src/app.blood", mac, .Ordinary, .OnDemand, [own.clone()])?.lib_files[0].path == "$repo/rust-mac/libblood_rust.a"
+        assert pkg_native_link(mut disk, repo, "src/app.blood", RUST_LINUX, .Ordinary, .OnDemand, rust_pins(repo))?.lib_files[0].path == "$repo/rust-out/libblood_rust.a"
+        // A program compiled from the one never links the other.
+        assert rust_refusal_of(repo, RUST_LINUX, [own]).contains("changed during the build")
     }
 }
 
