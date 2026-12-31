@@ -68,3 +68,30 @@ test "a large state is in a box" {
     drop_state<WideState>(place)
     assert there.len() == 16
 }
+
+/// What the function for a closure that Rust keeps does, whose answer could borrow from the state if its type did not rule
+/// that out: the state goes back before the answer goes on.
+priv fn answer_to<State, T: ?Discard>(run: fn(mut State) -> T, place: u64, room: u64) {
+    let state = borrow_value<State>(place)
+    let value = run(mut state)
+    return_value<State>(place, move state)
+    give<T>(move value, room)
+}
+
+priv fn keep_named<T: ?Discard>(move state: Total, function: fn(mut Total) -> T, mut words: [u64]) {
+    put_closure<Total, fn(mut Total) -> T>(move state, function, mut words)
+}
+
+test "an answer that could borrow from the state" {
+    let words: [u64; 16] = [0; 16]
+    keep_named<str>(move Total { name: "a text that is too long to be kept in the handle", parts: [] }, { mut t => t.name.push("!"); t.name.clone() }, mut words)
+    let there = words_there(words)
+    let place = words_address(there.view_of())
+    let room: [u64; 8] = [0; 8]
+    for end in ["!", "!!"] {
+        with_function<fn(mut Total) -> str, ()>(place) { run => answer_to<Total, str>(run, place, words_address(room)) }
+        assert take<str>(room, 0) == "a text that is too long to be kept in the handle$end"
+    }
+    drop_state<Total>(place)
+    assert there.len() == 16
+}

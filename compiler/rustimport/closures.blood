@@ -92,16 +92,17 @@ priv fn handed_types(view: View) -> Vec<TypeUse> {
     all
 }
 
-/// The function for the helper `symbol`.
+/// The function for the helper `symbol`, with the type parameters of the function that the closure is for: one for a generic
+/// object has the same.
 priv fn Crate.helper(krate: Crate, symbol: str) -> str fails { RustImportFault } {
-    for h in krate.helpers { if h.function.symbol == symbol { return h.name.clone() } }
+    for h in krate.helpers { if h.function.symbol == symbol { return "${h.name}${angled([blood.print.escape_ident(e.name) for e in h.function.elements])}" } }
     fail bad_view("a closure needs `$symbol`, and it is not among the `helpers`")
 }
 
 /// The helpers that the source calls.
 priv fn put_helpers(krate: Crate, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
     for h in krate.helpers {
-        if !source.contains("${h.name}(") { continue }
+        if !source.contains("${h.name}(") && !source.contains("${h.name}<") { continue }
         try { put_helper(krate, h, mut streaming, mut source, mut ops)? } catch {
             LeftOut { why } => fail bad_view("the helper `${h.function.symbol}` $why")
             _ => ?
@@ -113,6 +114,7 @@ priv fn put_helper(krate: Crate, h: Helper, mut streaming: Streaming, mut source
     let f = h.function
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
+    Call.add_elements(mut call, krate, f)?
     let given = Call.add_result(mut call, krate, f)?
     for i in 0..f.params.len() {
         Call.add_param(mut call, krate, f.params[i], i, .Own, lends(f, i), mut streaming)?
@@ -141,16 +143,6 @@ priv fn is_given(krate: Crate, type: TypeUse) -> bool {
 
 priv fn is_object(krate: Crate, name: str) -> bool {
     krate.index.lookup(name) is .Some(i) && krate.types[i].def.kind is .Object { .. }
-}
-
-/// Whether a value of this type has an object in it.
-priv fn holds_object(krate: Crate, type: TypeUse) -> bool {
-    match type {
-        .Option(some) => holds_object(krate, some.view())
-        .Tuple(parts) => parts.any({ part => holds_object(krate, part) })
-        .Named { name, .. } => is_object(krate, name)
-        _ => false
-    }
 }
 
 /// Whether a function takes a value of this type as `move`.
@@ -184,14 +176,16 @@ priv struct Literal {
 fn Call.add_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
     let name = call.called[i].clone()
     let (in_room, in_place) = (c.result.room || c.error is .Some(e) && e.room, c.result.put != "" || c.error is .Some(e) && e.put != "")
-    // An object is moved to Rust as it is, and a state that Rust still has could be what it borrows: see [[Call.put_apart]].
-    let has_state = c.kept is .Some(k) && !(k.call is .Once)
-    let is_apart = in_room || has_state && (holds_object(krate, c.result.type) || c.error is .Some(e) && holds_object(krate, e.type))
     let made = Literal {
         words: [], lines: [], types: [], passed: [], after: [], here: fresh(mut call.names, "here"), lends: false,
         answer: fresh(mut call.names, "answer"), room: fresh(mut call.names, "room"), parted: in_room && c.error is .Some(_)
     }
     for p in c.params { Call.hand(mut call, krate, p, mut made, mut streaming)? }
+    // What Rust still has after the call, the state or what a `&mut` refers to, could be what the answer borrows: see
+    // [[Call.put_apart]].
+    let has_more = c.kept is .Some(k) && !(k.call is .Once) || made.types.any({ type => type.starts_with("mut ") })
+    let is_number = c.error is .None && (c.result.type is .Unit || c.result.type is .Scalar(_))
+    let is_apart = in_room || c.kept is .Some(_) && has_more && !is_number
     // The closure's own type, and how it answers.
     if in_place { made.words.push(made.answer.clone()) }
     if in_room { made.words.push(made.room.clone()) }
@@ -344,6 +338,14 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
     }
     let all_opaque = need_result(krate, type)?
     if all_opaque.len() > 1 { fail LeftOut { why: "passes several objects at once to a closure: pass them one by one" } }
+    let lent = lent_parts(type)
+    if !lent_mut(type) && lent.any({ part => lent_mut(part) }) {
+        fail LeftOut { why: "passes something that Blood can change to a closure, next to other values: pass them one by one" }
+    }
+    // The checker moves a text that is lent along with what is next to it, and nothing else that is.
+    if is_given(krate, type) && lent.any({ part => !(part is .Text) }) {
+        fail LeftOut { why: "passes a value of Blood's own to a closure, next to a borrow of something that is no text: pass them one by one" }
+    }
     let opaque = if all_opaque.is_empty() { Option<Known>.None } else { Option<Known>.Some(all_opaque[0].clone()) }
     let words: Vec<str> = [fresh(mut call.names, "word${n}_$k") for k in 0..words_of(krate, type)]
     made.words.append_cloned(words)
@@ -356,7 +358,7 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
         rest.push("${Crate.helper(krate, p.take)?}($from${if known.def.lifetimes > 0 { ", $lender" } else { "" }})")
         if known.def.lifetimes > 0 { made.lends = true }
     }
-    for part in lent_parts(type) {
+    for part in lent {
         rest.push(if lends_element(part) { lender.clone() } else if part is .Ref { .. } {
             std.text.join([lender.clone() for _ in 0..Crate.known(krate, lent_object(part))?.def.lifetimes + 1], ", ")
         } else { made.here.clone() })

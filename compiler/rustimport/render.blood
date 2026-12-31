@@ -1207,15 +1207,15 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
         }
         .Ref { mutable, to } => {
             if to.view() is .Element(_) {
-                if mutable && krate.index.contains(PLACE) { fail LeftOut { why: "returns a `&mut` of a value, for which Blood needs the name `$PLACE`, and the crate has a type of that name" } }
+                if mutable && krate.index.contains(PLACE) { fail LeftOut { why: "lends a `&mut` of a value, for which Blood needs the name `$PLACE`, and the crate has a type of that name" } }
                 return []
             }
             let name = lent_object(type)
             if name == "" || !(krate.known(name)?.def.kind is .Object { .. }) { fail bad_view("a reference to a `${type_text(to.view())}` in a result") }
-            if !krate.known(name)?.def.elements.is_empty() { fail LeftOut { why: "returns a `&$name`: Blood cannot borrow an object that has type parameters from another one" } }
+            if !krate.known(name)?.def.elements.is_empty() { fail LeftOut { why: "lends a `&$name`: Blood cannot borrow an object that has type parameters from another one" } }
             for own in [if mutable { mut_name(name) } else { ref_name(name) }, any_name(name)] {
                 need_name(own)?
-                if krate.index.contains(own) { fail LeftOut { why: "returns a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
+                if krate.index.contains(own) { fail LeftOut { why: "lends a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
             }
             []
         }

@@ -2550,8 +2550,9 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
             matched_seal = seal
         }
         .Rejected { faults, cascade } => {
+            let fault = name_not_imported(enrich_migration_hints(disk, .Rejected(move faults)), capture.rust.not_imported)
             let text = qv2_import_text(
-                enrich_migration_hints(disk, .Rejected(move faults)), capture.delta, .Compact,
+                fault, capture.delta, .Compact,
                 inv.errors, fold_loads, cascade,
             )
             fail HostRefusal { text }
@@ -2602,7 +2603,8 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal,
         let result = try { qv2_import_checkout(mut owner, lib, mut program, mut capture, mut decls, mut sites, options, mut prof)? } catch {
             fault => {
                 let _ = blood.drive_core.finish_span(mut prof, full_span)
-                fail HostRefusal { text: qv2_import_text(enrich_migration_hints(disk, move fault), capture.delta, .Compact, inv.errors, fold_loads) }
+                let fault = name_not_imported(enrich_migration_hints(disk, move fault), capture.rust.not_imported)
+                fail HostRefusal { text: qv2_import_text(fault, capture.delta, .Compact, inv.errors, fold_loads) }
             }
         }
         let _ = blood.drive_core.finish_span(mut prof, full_span)

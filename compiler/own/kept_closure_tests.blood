@@ -1,6 +1,10 @@
 /// A closure that a Rust library may keep: a plain `fn` value that can use the services its thread can.
 namespace blood.own
 
+priv fn raw_verdict(src: str) -> str fails { std.Malformed, std.NotFound, blood.Rejected, blood.Unsupported } {
+    try { ps_verdict(src, ".run")? } catch { blood.Unsupported { feature, .. } => "unsupported ${blood.feature_name(feature)}", _ => ? }
+}
+
 /// Functions as the compiler renders them for a Rust library, and services of the program.
 priv const KEPT_LIBRARY: str = """
 namespace p;
@@ -48,4 +52,17 @@ test "a closure that Rust keeps outlives what its maker provides" {
     assert_has(kept_verdict("fn run() -> u64 needs { Rust } { keep({ x => provide { Rust } { Rust.hit(x) } }) }")?, "service_wiring")
     // Any other `fn` value reaches no service, as ever.
     assert_has(kept_verdict("fn run() -> u64 needs { Rust } { plain({ x => Rust.hit(x) }) }")?, "service_wiring")
+}
+
+test "a function from raw memory keeps the contract of its type" {
+    let defs = """
+namespace std;
+@derive(Copy) @repr(C) struct KcCalled<F> { function: F }
+fn kc_load<F>(at: u64) -> F = @intrinsic("cell_load_at");
+fn kc_text(run: fn(str) -> str) -> u64 { let _ = run("ab"); 1u64 }
+"""
+    // Whoever put it there had it as a parameter of that type, and the checker held it to the contract then.
+    assert_has(raw_verdict("${defs}fn run(at: u64) -> u64 { kc_text(kc_load<KcCalled<fn(str) -> str>>(at).function) }")?, "accepted")
+    // Any other value of such a type is believed nothing, as ever.
+    assert_has(raw_verdict("${defs}fn run() -> u64 { let f: fn(str) -> str = { s => s }; kc_text(f) }")?, "view_escapes")
 }
