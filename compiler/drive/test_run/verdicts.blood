@@ -28,7 +28,7 @@ const K2_VERDICT_NATIVE_MEMO_LIMIT: u64 = 4_194_304
 const K2_VERDICT_READ_CHUNK: u64 = 262_144
 /// Regular-file read ceiling for C sources, include-tree files, and manifests (16 MiB); prebuilt
 /// native objects use [[blood.emit.EMIT_MAX_OBJ_BYTES]] (64 MiB, matching `prove_native_inputs`)
-/// and runtime rpath entries use [[blood.emit.STD_ARCHIVE_FILE_MAX_BYTES]] (512 MiB). Anything
+/// and runtime rpath entries use [[blood.emit.LINK_LIB_MAX_BYTES]] (2 GiB). Anything
 /// larger or non-regular fails closed without blocking or caching.
 const K2_VERDICT_READ_LIMIT: u64 = 16_777_216
 /// An include or rpath tree wider than this is not fingerprinted, so it caches nothing.
@@ -1465,7 +1465,7 @@ priv fn k2_native_fingerprint_outcome(row: K2NativeRow, memo_dir: str, read_memo
     let chunk = std.bytes.Bytes.new()
     let hasher = std.hash.Blake3.derive_key(K2_VERDICT_NATIVE_DOMAIN)
     let obj_limit = blood.emit.EMIT_MAX_OBJ_BYTES
-    let lib_limit = blood.emit.STD_ARCHIVE_FILE_MAX_BYTES
+    let lib_limit = blood.emit.LINK_LIB_MAX_BYTES
     for path in row.c_sources {
         if k2_fingerprint_file(mut out, path, K2_VERDICT_READ_LIMIT, mut memo, mut walk, mut chunk, mut hasher) is .Some(skip) {
             return .Skip { why: skip }

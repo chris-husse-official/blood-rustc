@@ -220,9 +220,10 @@ pub struct ${krate.pending} {
 }
 
 /// Waits until one of these operations has ended, so that its `wait` returns at once, and says which: the first in the
-/// list, if there are several. The others go on. `None` at the end of `timeout`, if there is one. It fails when the task
-/// of the caller is cancelled.
+/// list, if there are several. The others go on. `None` at the end of `timeout`, if there is one, and for an empty list
+/// without one: nothing would ever end the wait. It fails when the task of the caller is cancelled.
 pub fn ${krate.wait_any}(operations: [${krate.pending}], timeout: std.Option<std.time.Duration>) -> std.Option<u64> needs { $SERVICE } fails { std.tasks.Cancelled } {
+    if operations.len() == 0 && timeout is .None { return .None }
     let all: std.Vec<u64> = [each.operation for each in operations]
     let look = $SERVICE.$first(all, all.len())
     assert look.status == 0

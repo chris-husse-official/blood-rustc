@@ -19,8 +19,11 @@ priv const STD_ARCHIVE_SOURCE_STAMP_DOMAIN: str = "blood.emit.std-archive-source
 priv const STD_ARCHIVE_FILE_PREFIX: str = "libblood_std-"
 priv const STD_ARCHIVE_FILE_SUFFIX: str = ".a"
 priv const STD_ARCHIVE_INDEX_MAX_BYTES: u64 = 4u64 * 1024u64 * 1024u64
-/// Shared 512 MiB hard ceiling for `std` archives, compiled C objects, and library/rpath inputs.
+/// Shared 512 MiB hard ceiling for `std` archives and compiled C objects.
 pub const STD_ARCHIVE_FILE_MAX_BYTES: u64 = 512u64 * 1024u64 * 1024u64
+/// 2 GiB hard ceiling for prebuilt libraries that a program links. A static library of Rust holds every crate below it
+/// with all of its symbols: that of DataFusion has 550 MB, for 118 MB of code.
+pub const LINK_LIB_MAX_BYTES: u64 = 2u64 * 1024u64 * 1024u64 * 1024u64
 priv const STD_ARCHIVE_CONST_BUCKETS: u32 = 16u32
 priv const STD_ARCHIVE_FILE_MODE: u32 = 0o644
 priv const STD_ARCHIVE_STAGE_FILE_MODE: u32 = 0o600

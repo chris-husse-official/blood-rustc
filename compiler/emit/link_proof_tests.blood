@@ -3411,7 +3411,7 @@ test "prove_native_inputs rejects Darwin -l*.o, probes .so before .a, and bounds
         assert shared_b.len() == 1
 
         // Sparse host files fail closed to .Uncertain without allocating their logical size:
-        // 64 MiB + 1 trips the strict object cap, and 512 MiB + 1 trips the archive/lib and
+        // 64 MiB + 1 trips the strict object cap, and 2 GiB + 1 trips the archive/lib and
         // compiled-object receipt-verification caps. Also exercise incremental chunked reads and
         // overrun/truncation rejection in `emit_read_fd_exact_capped` on tiny files.
         if !std.os.windows() {
@@ -3428,7 +3428,7 @@ test "prove_native_inputs rejects Darwin -l*.o, probes .so before .a, and bounds
             std.os.close_quiet(move fd_obj)
             let sparse_lib = "$dir/sparse-lib.a"
             let fd_lib = std.os.open(sparse_lib, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC | std.os.o_nofollow(), 384)?
-            try { std.os.ftruncate(mut fd_lib, STD_ARCHIVE_FILE_MAX_BYTES + 1)? } catch {
+            try { std.os.ftruncate(mut fd_lib, LINK_LIB_MAX_BYTES + 1)? } catch {
                 e => { std.os.close_quiet(move fd_lib); fail e }
             }
             std.os.close_quiet(move fd_lib)
