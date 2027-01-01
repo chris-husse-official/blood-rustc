@@ -57,11 +57,14 @@ pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, 
             let taken: Vec<str> = [fresh(mut call.names, "${short}_cell")]
             let inner: Vec<str> = ["cell"]
             let none: Vec<str> = [empty]
+            // A literal inside a tuple is a `str`, whatever the other arm gives.
+            let nothing = fresh(mut call.names, "${short}_nothing")
+            if known.def.lifetimes > 0 { call.before.push("let $nothing: view str = \"\"") }
             for n in 0..known.def.lifetimes {
                 let kept = fresh(mut call.names, "${short}_lender_$n")
                 taken.push(kept.clone())
                 inner.push("lender_$n")
-                none.push("\"\"")
+                none.push(nothing.clone())
                 call.passed_on.push((Source { param: i, lifetime: .Some(n) }, kept))
             }
             call.params.push("move $name: ${type_text(p.type)}")
