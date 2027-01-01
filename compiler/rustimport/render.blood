@@ -363,11 +363,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
         .Value { .. } => fail bad_view("a field has the type of a type parameter")
         .Unit => 0
         .Scalar(_) | .Char | .Duration | .Ordering => 1
-        .Tuple(parts) => {
-            let sum: u64 = 0
-            for part in parts { sum += field_words(view, index, part, depth)? }
-            sum
-        }
+        .Tuple(parts) => tuple_field_words(view, index, parts, depth)?
         .Array { of, len } => array_words(field_words(view, index, of.view(), depth)?, len)?
         .OwnedText | .OwnedList { .. } => 3
         .Option(some) | .Bound(some) => 1 + field_words(view, index, some.view(), depth)?
@@ -383,15 +379,6 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
         .Text | .Slice { .. } | .Ref { .. } => fail LeftOut { why: "holds a borrow" }
         .Parts { .. } => fail bad_view("a field takes an enum apart")
     }
-}
-
-/// More than the driver lets cross as words. It keeps the source of a broken view small.
-priv const MOST_ARRAY_WORDS: u64 = 1024
-
-/// The words of an array of `len` values with `each` words.
-priv fn array_words(each: u64, len: u64) -> u64 fails { RustImportFault } {
-    if len > MOST_ARRAY_WORDS || each > MOST_ARRAY_WORDS / std.num.max(len, 1) { fail bad_view("an array of $len outside of a stream") }
-    each * len
 }
 
 priv fn need_name(name: str) fails { LeftOut } {
@@ -433,11 +420,7 @@ priv fn lent_parts(type: TypeUse) -> Vec<TypeUse> {
     match type {
         .Text | .Slice { .. } | .Ref { .. } => [type.clone()]
         .Option(some) => lent_parts(some.view())
-        .Tuple(parts) => {
-            let all: Vec<TypeUse> = []
-            for part in parts { all.append_move(move lent_parts(part)) }
-            all
-        }
+        .Tuple(parts) => tuple_lent(parts)
         .Parts { variants, .. } => parts_lent(variants)
         _ => []
     }
@@ -448,11 +431,7 @@ priv fn given_parts(krate: Crate, type: TypeUse) -> Vec<TypeUse> {
     match type {
         .Text | .Slice { .. } | .Ref { .. } => [type.clone()]
         .Option(some) => given_parts(krate, some.view())
-        .Tuple(parts) => {
-            let all: Vec<TypeUse> = []
-            for part in parts { all.append_move(move given_parts(krate, part)) }
-            all
-        }
+        .Tuple(parts) => tuple_given(krate, parts)
         .Parts { variants, .. } => parts_given(krate, variants)
         .Named { name, .. } => if krate.index.lookup(name) is .Some(i) && !is_plain(krate.types[i].def) { [type.clone()] } else { [] }
         _ => []
@@ -622,7 +601,7 @@ priv fn type_text(type: TypeUse) -> str {
         .List { of, .. } => "std.Vec<${type_text(of.view())}>"
         .Boxed(of) => "std.Box<${type_text(of.view())}>"
         .Outcome { ok, error } => "std.Result<${type_text(ok.view())}, ${type_text(error.view())}>"
-        .Tuple(parts) => "(${std.text.join([type_text(part) for part in parts], ", ")})"
+        .Tuple(parts) => tuple_text(parts)
         .Array { of, len } => "[${type_text(of.view())}; $len]"
         .Map { key, value, sorted } => "std.${if sorted { "BTreeMap" } else { "Map" }}<${type_text(key.view())}, ${type_text(value.view())}>"
         .Set { of, sorted } => "std.${if sorted { "BTreeSet" } else { "Set" }}<${type_text(of.view())}>"
@@ -643,7 +622,7 @@ priv fn result_text(type: TypeUse) -> str {
         .Option(some) => "std.Option<${result_text(some.view())}>"
         .Ref { mutable, to } if to.view() is .Element(_) => if mutable { "$PLACE<${type_text(to.view())}>" } else { "view ${type_text(to.view())}" }
         .Parts { name, variants } => parts_text(name, variants)
-        .Tuple(parts) => "(${std.text.join([result_text(part) for part in parts], ", ")})"
+        .Tuple(parts) => tuple_result_text(parts)
         .Ref { mutable, to } => {
             let of = type_text(to.view())
             blood.print.escape_ident(if mutable { mut_name(of) } else { ref_name(of) })
@@ -722,11 +701,7 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
         // Where the words and the texts are.
         .Stream(_) | .Value { .. } => 6
         .Option(some) | .Bound(some) => 1 + words_of(krate, some.view())
-        .Tuple(parts) => {
-            let sum: u64 = 0
-            for part in parts { sum += words_of(krate, part) }
-            sum
-        }
+        .Tuple(parts) => tuple_words(krate, parts)
         .Parts { variants, .. } => parts_words(krate, variants)
         .Array { of, len } => words_of(krate, of.view()) * len
         .Named { name, .. } => match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 }
@@ -745,21 +720,8 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
         // Traps if it is no character.
         .Char => "std.text.Char($word.to_u32())"
         .Duration => "std.time.Duration { ns: $word.to_i64() }"
-        .Tuple(parts) => {
-            let (values, at, lent): (Vec<str>, u64, u64) = ([], offset, 0)
-            for part in parts {
-                let own = given_parts(krate, part).len()
-                values.push(decoded(krate, part, words, base, at, rest[lent..lent + own])?)
-                at += words_of(krate, part)
-                lent += own
-            }
-            "(${std.text.join(values, ", ")})"
-        }
-        .Array { of, len } => {
-            let values: Vec<str> = []
-            for i in 0..len { values.push(decoded(krate, of.view(), words, base, offset + i * words_of(krate, of.view()), rest)?) }
-            "[${std.text.join(values, ", ")}]"
-        }
+        .Tuple(parts) => tuple_decoded(krate, parts, words, base, offset, rest)?
+        .Array { of, len } => array_decoded(krate, of.view(), len, words, base, offset, rest)?
         .Parts { variants, .. } => parts_decoded(krate, variants, words, base, offset, rest)?
         .Ordering => "if $word == 0 { .Less } else if $word == 1 { .Equal } else { .Greater }"
         .OwnedText | .OwnedList { .. } => {
@@ -818,29 +780,14 @@ priv fn scalar_word(name: str, value: str) -> str {
     }
 }
 
-/// The parts of a tuple or an array, and how to ask `value` for each.
-priv fn parts_of(type: TypeUse, value: str) -> Vec<(TypeUse, str)> {
-    match type {
-        .Tuple(parts) => [(parts[i].clone(), "$value.$i") for i in 0..parts.len()]
-        .Array { of, len } => [(of.view().to_owned(), "$value[$i]") for i in 0..len]
-        _ => []
-    }
-}
-
 /// Expressions for the words of `value`, one each, if it is only scalars, and structs, tuples and arrays of them.
 priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> {
     match type {
         .Scalar(name) => .Some([scalar_word(name, value)])
         .Char => .Some(["$value.to_u64()"])
         .Duration => .Some(["$value.ns.to_u64()"])
-        .Tuple(_) | .Array { .. } => {
-            let words: Vec<str> = []
-            for (of, part) in parts_of(type, value) {
-                let .Some(own) = flat_words(krate, of, part) else { return .None }
-                words.append_move(move own)
-            }
-            .Some(move words)
-        }
+        .Tuple(parts) => flat_parts(krate, tuple_parts(parts, value))
+        .Array { of, len } => flat_parts(krate, array_parts(of.view(), len, value))
         .Named { name, .. } => {
             let .Some(i) = krate.index.lookup(name) else { return .None }
             let .Struct { fields } = krate.types[i].def.kind else { return .None }
@@ -855,6 +802,26 @@ priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> 
     }
 }
 
+/// The same for the parts of a value, each with how to ask for it.
+priv fn flat_parts(krate: Crate, parts: Vec<(TypeUse, str)>) -> Option<Vec<str>> {
+    let words: Vec<str> = []
+    for (of, part) in parts {
+        let .Some(own) = flat_words(krate, of, part) else { return .None }
+        words.append_move(move own)
+    }
+    .Some(move words)
+}
+
+/// The same as [[encoded]] for the parts of a value, each with how to ask for it.
+priv fn encoded_parts(krate: Crate, parts: Vec<(TypeUse, str)>, words: str, base: str, offset: u64) -> Vec<str> {
+    let (lines, next): (Vec<str>, u64) = ([], offset)
+    for (of, part) in parts {
+        lines.append_move(move encoded(krate, of, part, words, base, next))
+        next += words_of(krate, of)
+    }
+    lines
+}
+
 /// Statements that put the plain `value` into `words` from `offset` on.
 priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
     let at = word_at(base, offset)
@@ -862,14 +829,8 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
         .Scalar(name) => ["$words[$at] = ${scalar_word(name, value)}"]
         .Char => ["$words[$at] = $value.to_u64()"]
         .Duration => ["$words[$at] = $value.ns.to_u64()"]
-        .Tuple(_) | .Array { .. } => {
-            let (lines, next): (Vec<str>, u64) = ([], offset)
-            for (of, part) in parts_of(type, value) {
-                lines.append_move(move encoded(krate, of, part, words, base, next))
-                next += words_of(krate, of)
-            }
-            lines
-        }
+        .Tuple(parts) => encoded_parts(krate, tuple_parts(parts, value), words, base, offset)
+        .Array { of, len } => encoded_parts(krate, array_parts(of.view(), len, value), words, base, offset)
         // A copy, which Rust frees.
         .OwnedText => ["std.rust.give_copy<u8>($value, mut $words, $at)"]
         .OwnedList { .. } => ["std.rust.give_copy($value, mut $words, $at)"]
@@ -1222,19 +1183,9 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             []
         }
         .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `${type_text(type)}` crosses outside of a stream")
-        .Tuple(parts) => {
-            let all: Vec<Known> = []
-            for part in parts {
-                all.append_move(move need_result(krate, part)?)
-                for lent in lent_parts(part) {
-                    if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a tuple: it has to cross alone" } }
-                }
-            }
-            all
-        }
+        .Tuple(parts) => need_tuple(krate, parts)?
         .Array { of, len } => {
-            if need_result(krate, of.view())?.len() > 0 || !lent_parts(of.view()).is_empty() { fail bad_view("an array of borrows or objects") }
-            let _ = array_words(words_of(krate, of.view()), len)?
+            need_array(krate, of.view(), len)?
             []
         }
         .Parts { variants, .. } => need_parts(krate, variants)?

@@ -1,0 +1,38 @@
+/// Arrays: `[T; N]` is an array of Blood's, and crosses as the words of its values, one behind the other.
+///
+/// None holds a borrow or an object. Inside of data that crosses in a stream an array can have any length, here only a short
+/// one.
+namespace blood.rustimport
+
+/// The values, and how to ask `value` for each.
+priv fn array_parts(of: TypeUse, len: u64, value: str) -> Vec<(TypeUse, str)> { [(of.clone(), "$value[$i]") for i in 0..len] }
+
+priv fn array_decoded(krate: Crate, of: TypeUse, len: u64, words: str, base: str, offset: u64, rest: [str]) -> str fails { RustImportFault } {
+    let values: Vec<str> = []
+    for i in 0..len { values.push(decoded(krate, of, words, base, offset + i * words_of(krate, of), rest)?) }
+    "[${std.text.join(values, ", ")}]"
+}
+
+/// Fails if Blood can't take it: see [[need_result]].
+priv fn need_array(krate: Crate, of: TypeUse, len: u64) fails { RustImportFault, LeftOut } {
+    if need_result(krate, of)?.len() > 0 || !lent_parts(of).is_empty() { fail bad_view("an array of borrows or objects") }
+    let _ = array_words(words_of(krate, of), len)?
+}
+
+/// Statements that move each value of the array `type` to its words: see [[moved_in]].
+priv fn array_moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, of: TypeUse, len: u64, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let (next, held) = (fresh(mut names, "${base}at$offset"), fresh(mut names, "one"))
+    let lines: Vec<str> = ["let $next: u64 = ${word_at(base, offset)}", "for $held in move std.rust.values_of<${type_text(of)}, ${type_text(type)}>(move $value, $len) {"]
+    for line in moved_in(mut names, krate, of, held, words, next, 0) { lines.push("    $line") }
+    lines.append_move(["    $next += ${words_of(krate, of)}", "}"])
+    lines
+}
+
+/// More than the driver lets cross as words. It keeps the source of a broken view small.
+priv const MOST_ARRAY_WORDS: u64 = 1024
+
+/// The words of an array of `len` values with `each` words.
+priv fn array_words(each: u64, len: u64) -> u64 fails { RustImportFault } {
+    if len > MOST_ARRAY_WORDS || each > MOST_ARRAY_WORDS / std.num.max(len, 1) { fail bad_view("an array of $len outside of a stream") }
+    each * len
+}

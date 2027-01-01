@@ -306,22 +306,8 @@ priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, w
             lines.append_move(["    .Unbounded => { $words[$at] = 2 }", "}"])
             lines
         }
-        .Tuple(parts) => {
-            let held: Vec<str> = [fresh(mut names, "${base}part${offset}_$i") for i in 0..parts.len()]
-            let (lines, next): (Vec<str>, u64) = (["let (${std.text.join(held, ", ")}) = move $value"], offset)
-            for i in 0..parts.len() {
-                lines.append_move(move moved_in(mut names, krate, parts[i], held[i], words, base, next))
-                next += words_of(krate, parts[i])
-            }
-            lines
-        }
-        .Array { of, len } => {
-            let (next, held) = (fresh(mut names, "${base}at$offset"), fresh(mut names, "one"))
-            let lines: Vec<str> = ["let $next: u64 = $at", "for $held in move std.rust.values_of<${type_text(of.view())}, ${type_text(type)}>(move $value, $len) {"]
-            for line in moved_in(mut names, krate, of.view(), held, words, next, 0) { lines.push("    $line") }
-            lines.append_move(["    $next += ${words_of(krate, of.view())}", "}"])
-            lines
-        }
+        .Tuple(parts) => tuple_moved_in(mut names, krate, parts, value, words, base, offset)
+        .Array { of, len } => array_moved_in(mut names, krate, type, of.view(), len, value, words, base, offset)
         .Rows(row) => put_rows(mut names, krate, row.view(), value, words, base, offset)
         .ElementList(name) => ["std.rust.put_list<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)"]
         _ => ["std.rust.put<${type_text(type)}>(move $value, mut $words, $at)"]
