@@ -308,6 +308,10 @@ test "diagnostic_names_view" {
         std.r#test.assert_msg(marked.contains("`geom::Polygon::debug_dump` is not imported: marked `blood::skip`"), marked)
         let mistyped = c.check_with(using("let _ = p.lenn()"))?
         std.r#test.assert_msg(mistyped.contains("no method `.lenn`") && !mistyped.contains("not imported"), mistyped)
+        // The same when it is run and not checked.
+        blood.drive.b2b_put(c.on_disk.repo, "src/app.blood", "$SMALL_APP\ntest \"missing\" { provide { geom.Rust } { geom.Polygon.debug_dump() } }\n")
+        let run = try { blood.drive.k2_render(c.run()?, .Compact).text } catch { blood.drive.HostRefusal { text } => text.clone(), other => fail other }
+        std.r#test.assert_msg(run.contains("`geom::Polygon::debug_dump` is not imported: marked `blood::skip`"), run)
         // A place inside the import is named by the view and the crate's item.
         blood.drive.b2b_put(c.on_disk.repo, "src/app.blood", "$SMALL_APP\ntest \"panics\" { provide { geom.Rust } { let p = geom.Polygon.new(\"p\") catch { _ => return }; let _ = p.point_or_panic(9); p.release() } }\n")
         let trap = blood.drive.k2_render(c.run()?, .Compact).text

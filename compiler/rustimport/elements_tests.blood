@@ -24,7 +24,7 @@ test "a_type_with_parameters" {
     assert source.contains("impl<K: $bounds + std.Eq + std.Hash, V: $bounds> std.Ends for Table<K, V> {\n    fn end(move x: Table<K, V>) { provide { Rust } { Table.release(move x) } }\n}")
     // What is only looked at stays the caller's, and what Rust lends stays Rust's.
     assert source.contains("(this: Table<K, V>, key: K) -> std.Option<view V> from { this } needs { Rust } {")
-    assert source.contains("std.rust.put_lent<K>(key, mut key_words, 0)") && source.contains("std.rust.end_lent<K>(key_words, 0)")
+    assert source.contains("std.rust.put_lent<K>(key, mut key_words, 0)") && source.contains("std.rust.end_lent<K>(key, key_words, 0)")
     assert source.contains(".Some(std.rust.lent<V, str>(lend_str(this, 0, 0), out[1]))")
     // Only a value brings glue: `get` has no `V` to pass.
     assert source.contains("priv fn Table__get(sizes: u64, g0: u64, @ptr mut out: [u64], @ptr a0: [TableRaw], @ptr a1: [u64]) -> Reply")
@@ -137,4 +137,18 @@ test "parameters_that_make_no_sense" {
     // The type parameter would hide the type.
     let clash = render(demo_view(OPAQUE, demo_elements("{\"name\": \"Rope\", \"needs\": []}", demo_fn("", "f", "", demo_returns(UNIT)))))?
     assert why_skipped(clash, "f").contains("the crate exposes something else of that name")
+}
+
+/// A tuple in the first place of another starts at the same word, and an array can be of arrays: each local has a name of
+/// its own.
+test "values_in_nested_tuples_and_arrays" {
+    let u64_ = "{\"kind\": \"u64\"}"
+    let pair = "{\"kind\": \"tuple\", \"parts\": [$OF_T, $u64_]}"
+    let nested = "{\"kind\": \"tuple\", \"parts\": [$pair, $u64_]}"
+    let square = "{\"kind\": \"array\", \"of\": {\"kind\": \"array\", \"of\": $OF_T, \"len\": 2}, \"len\": 2}"
+    let one = "{\"name\": \"T\", \"needs\": []}"
+    let source = render(demo_view("", demo_elements(one, demo_fn("", "all", "${demo_param("a", nested)}, ${demo_param("part0_1", square)}", demo_returns(UNIT)))))?.source
+    assert source.contains("let (part0_0, part0_1_) = move a\n    let (part0_0_, part0_1__) = move part0_0\n")
+    assert source.contains("a_words[8] = part0_1__\n    a_words[9] = part0_1_\n")
+    assert source.contains("for one_ in move std.rust.values_of<T, [T; 2]>(move one, 2) {")
 }

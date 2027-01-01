@@ -27,6 +27,8 @@ test "lists_that_rust_looks_at" {
     assert source.contains("(mut list: [T], like: [T]) needs { Rust } {")
     assert source.contains("std.rust.address_to_change<T>(mut list), list.len(), std.rust.address_of<T>(like), like.len())")
     assert source.contains("priv fn sort(sizes: u64, g0: u64, a0: u64, a0_len: u64, a1: u64, a1_len: u64) -> Reply")
+    // Rust has numbers for the addresses, and the values have to live until it is done with them.
+    assert source.contains("    std.rust.hold<[T]>(list)\n    std.rust.hold<[T]>(like)\n") && source.contains("    std.rust.hold<std.Option<[T]>>(list)\n")
     assert source.contains("(list: std.Option<[T]>) needs { Rust } {") && source.contains("list is .Some(_), std.rust.address_if_some<T>(list), std.rust.len_if_some<T>(list))")
     assert !source.contains("Values")
 }

@@ -24,7 +24,7 @@ pub fn function_of<F: std.Copy>(place: u64) -> F { std.rt.cell_load_at<Called<F>
 /// Gives that function to `body`, for which it is a parameter: it keeps the rules of its type, because whoever called
 /// [[put_closure]] had it as a parameter of that type. Not `@inline`: the function would be a local then, of which the
 /// checker believes nothing.
-pub fn with_function<F: std.Copy, R>(place: u64, body: (F) -> R) -> R { body(function_of<F>(place)) }
+pub fn with_function<F: std.Copy, R>(place: u64, body: (F) -> R) -> R { body(std.rt.cell_load_at<Called<F>>(place + 8 * MOST_WORDS).function) }
 
 /// The state at `place`, which is the caller's from here on. Rust must neither use nor drop it any more.
 @inline

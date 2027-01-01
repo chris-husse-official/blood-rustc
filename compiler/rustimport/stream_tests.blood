@@ -126,7 +126,8 @@ priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
         .Leaf => 0
         .In(f0, f1) => {
             to.words.push(1)
-            to.write_Tree(f0.view())
+            let boxed: view Tree = f0.view()
+            to.write_Tree(boxed)
             to.text(f1)
             return
         }

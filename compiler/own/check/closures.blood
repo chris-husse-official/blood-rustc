@@ -378,7 +378,7 @@ priv fn check_ceiling_given(root: blood.cfg.Cfg, g: blood.cfg.Cfg, env: blood.Si
         let has_row = blood.written_ceiling(rows, ku) is Option.Some
         if !has_row && !check_arg_is_callable(g, args[k]) { continue }
         let want = check_callee_param_contract(root, g, env, callee, ku)
-        if want is ClosureContract.AllowArgsAndCaptures { continue }
+        if want is ClosureContract.AllowArgsAndCaptures || want is ClosureContract.AllowCaptures && check_loaded_raw(g, args[k]) { continue }
         let local: Option<u32> = match args[k] {
             blood.cfg.Arg.Temp { temp } => if check_closure_made(g, temp) is Option.Some { continue } else { check_ceiling_read(g, temp) }
             blood.cfg.Arg.Site { site } => check_whole_local(g, g.use_site(site).place)
@@ -413,6 +413,21 @@ priv fn check_whole_local(g: blood.cfg.Cfg, place: blood.cfg.PlaceId) -> Option<
     let p = g.places.rows[blood.Ordinal.index(place)]
     if p.steps.len() != 0 { return Option.None }
     match p.root { blood.cfg.Root.Local { local } => Option.Some(blood.Ordinal.index(local).to_u32()), _ => Option.None }
+}
+
+/// Whether `arg` comes from raw memory (`cell_load_at`, which only `std` can call), itself or as a field of what does. As
+/// with the borrows of such a value, whoever put it there answers for it: a function kept for a foreign caller met the
+/// contract where it was handed over.
+priv fn check_loaded_raw(g: blood.cfg.Cfg, arg: blood.cfg.Arg) -> bool {
+    let from: blood.cfg.TempId = match arg {
+        blood.cfg.Arg.Temp { temp } => temp
+        blood.cfg.Arg.Site { site } => {
+            let place = g.places.rows[blood.Ordinal.index(g.use_site(site).place)]
+            if !place.steps.all({ step => step is blood.cfg.Step.Field { .. } }) { return false }
+            match place.root { blood.cfg.Root.Temp { temp } => temp, _ => return false }
+        }
+    }
+    g.ops.rows.any({ op => op is blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.CellLoadAt, dst, .. } && dst == from })
 }
 
 /// The op that makes the closure held in `temp`, when a closure literal fills it.

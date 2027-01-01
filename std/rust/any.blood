@@ -104,9 +104,15 @@ pub fn put_lent<T: ?Discard>(value: T, mut words: [u64], at: u64) {
 
 priv fn slice_words_address(room: [Room]) -> u64 = @intrinsic("rt_slice_ptr")
 
-/// Frees the bits: the value is where it was.
+/// Keeps the value alive up to here. Rust gets the address of what it looks at as a number, in which the compiler sees no use
+/// of the value: where a function is put in place, the caller's value would end as soon as the address is known.
 @inline
-pub fn end_lent<T: ?Discard>(words: [u64], at: u64) {
+pub fn hold<T: ?Discard>(value: T) { let _ = value }
+
+/// Frees the bits: `value` is where it was, and lives until here.
+@inline
+pub fn end_lent<T: ?Discard>(value: T, words: [u64], at: u64) {
+    hold<T>(value)
     if is_small_and_boxed<T>() { let _ = std.rt.cell_load_at<std.Box<Room>>(words_address(words) + 8 * at) }
 }
 

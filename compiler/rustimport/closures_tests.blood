@@ -64,6 +64,19 @@ test "a_closure_is_lent_the_parts_of_a_tuple" {
     assert source.contains("= (lend_str(here, words0[0], words0[1]), ref_Rope(lend_str(here, 0, 0), words0[2]), words0[3])\n")
 }
 
+/// A tuple cannot end the borrow of one part, and one with a slice or an object that is lent cannot be moved.
+test "parts_that_a_closure_gets_one_by_one" {
+    let pair = "{\"kind\": \"tuple\", \"parts\": [{\"kind\": \"ref\", \"mut\": true, \"to\": $OF_T}, $U64]}"
+    for changed in [pair.clone(), "{\"kind\": \"option\", \"of\": $pair}"] {
+        let f = demo_fn("", "f", demo_param("g", closure_type([given(changed, "")], "\"type\": $UNIT", "null")), demo_returns(UNIT))
+        let r = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": []}", f)))?
+        assert why_skipped(r, "f") == "passes something that Blood can change to a closure, next to other values: pass them one by one"
+    }
+    let mixed = "{\"kind\": \"tuple\", \"parts\": [$STRING, {\"kind\": \"slice\", \"mut\": false, \"of\": $U64}]}"
+    let r = render(closure_view(closure_type([given(mixed, "")], "\"type\": $UNIT", "null")))?
+    assert why_skipped(r, "f").starts_with("passes a value of Blood's own to a closure, next to a borrow of something that is no text")
+}
+
 test "what_rust_gives_to_a_closure" {
     let source = closure_source([given(demo_named("Rope"), ", \"take\": \"__blood_demo__0take3\""), given(STRING, "")], "\"type\": $UNIT")?
     assert source.contains("pub fn f(g: (move Rope, move str) -> ()) needs { Rust } {")
@@ -148,16 +161,20 @@ priv fn giving(call: str, result: str) -> str {
     closure_type([given(U64, "")], result, "null").replace("\"fn_mut\"", "\"$call\"").replace("\"params\"", "\"kept\": {\"send\": true, \"sync\": true}, \"params\"")
 }
 
-/// An object that a closure gives is moved to Rust. That it holds nothing of the state is known of a parameter only.
-test "a_kept_closure_that_gives_an_object" {
+/// What a closure gives holds nothing of the state, which goes back to Rust before or stays there. That is known of a
+/// parameter only.
+test "a_kept_closure_whose_answer_could_borrow" {
     let rope = "\"type\": ${demo_named("Rope")}, \"put\": \"__blood_demo__0put2\""
-    for (call, state) in [("fn", "State"), ("fn_mut", "mut State")] {
-        let source = render(closure_view(giving(call, rope)))?.source
-        assert source.contains("(run: fn($state, u64) -> Rope, ")
-        assert source.contains("std.rust.with_function<fn($state, u64) -> Rope, Reply>(place) { run => ")
+    let text = "\"type\": $STRING, \"put\": \"__blood_demo__0put1\""
+    for (result, type) in [(rope.clone(), "Rope"), (text, "str")] {
+        for (call, state) in [("fn", "State"), ("fn_mut", "mut State")] {
+            let source = render(closure_view(giving(call, result)))?.source
+            assert source.contains("(run: fn($state, u64) -> $type, ")
+            assert source.contains("std.rust.with_function<fn($state, u64) -> $type, Reply>(place) { run => ")
+        }
     }
-    // A text is copied, and the state of a closure that runs once is its own.
-    assert !render(closure_view(giving("fn", "\"type\": $STRING, \"put\": \"__blood_demo__0put1\"")))?.source.contains("with_function")
+    // A number borrows nothing, and the state of a closure that runs once is its own.
+    assert !render(closure_view(giving("fn_mut", "\"type\": $U64")))?.source.contains("with_function")
     assert !render(closure_view(giving("fn_once", rope)))?.source.contains("with_function")
 }
 

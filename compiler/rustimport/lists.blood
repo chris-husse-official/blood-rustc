@@ -91,6 +91,7 @@ pub fn Call.add_value_slice(mut call: Call, element: TypeUse, i: u64, mutable: b
     call.params.push("${if mutable { "mut " } else { "" }}$name: [$type]")
     call.declared.push("a$i: u64, a${i}_len: u64")
     call.passed.push(if mutable { "std.rust.address_to_change<$type>(mut $name), $name.len()" } else { "std.rust.address_of<$type>($name), $name.len()" })
+    call.after.push("std.rust.hold<[$type]>($name)")
 }
 
 /// The same for one that may be absent.
@@ -101,6 +102,7 @@ pub fn Call.add_optional_slice(mut call: Call, element: TypeUse, i: u64) {
     call.declared.push("a${i}_some: bool, a$i: u64, a${i}_len: u64")
     // A local for the slice would have to be consumed, for all that the checker knows about its values.
     call.passed.push("$name is .Some(_), std.rust.address_if_some<$type>($name), std.rust.len_if_some<$type>($name)")
+    call.after.push("std.rust.hold<std.Option<[$type]>>($name)")
 }
 
 /// A list that Rust may change in any way: it is Rust's during the call, and the caller's variable is what Rust makes of it.

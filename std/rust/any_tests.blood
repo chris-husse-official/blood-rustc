@@ -61,7 +61,7 @@ priv fn round_trip<T: Clone + Storable + Eq + Ord + Hash>(value: T) {
     assert std.Eq.eq<T>(lent<T, str>("", words_address(lent_words.view_of())), value)
     // What Rust may keep of it does not need it.
     let _ = clone_value<T>(words_address(lent_words.view_of()), b)
-    end_lent<T>(lent_words.view_of(), 0)
+    end_lent<T>(value, lent_words.view_of(), 0)
     assert std.Eq.eq<T>(take<T>(there.view_of(), 0), value)
     assert std.Eq.eq<T>(back, value)
 }
@@ -142,7 +142,7 @@ priv fn shown_at<T: Show>(value: T) -> (str, bool) {
     let is_made = show_value<T>(words_address(here.view_of()), place) == 1
     let text = [std.rt.cell_load_at<u8>(std.rt.cell_load_at<u64>(place) + i) for i in 0..std.rt.cell_load_at<u64>(place + 8)]
     if is_made { let _ = end_shown(place) }
-    end_lent<T>(here.view_of(), 0)
+    end_lent<T>(value, here.view_of(), 0)
     assert room.len() == 8 && here.len() == 8
     (std.text.from_utf8(text) ?? "not a text", is_made)
 }
@@ -202,7 +202,7 @@ priv fn without_copies<T: std.Ends + ?Discard>(move value: T, move other: T, loo
     let at = words_address(here.view_of())
     put_lent<T>(lent<T, str>("", at), mut lent_words.view_of_mut(), 0)
     let seen = look(lent<T, str>("", words_address(lent_words.view_of())))
-    end_lent<T>(lent_words.view_of(), 0)
+    end_lent<T>(lent<T, str>("", at), lent_words.view_of(), 0)
     let before = replace_at<T>(at, move other)
     let again = change_at<T, u64>(at, change)
     std.Ends.end<T>(move before)

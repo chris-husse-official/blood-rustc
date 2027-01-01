@@ -275,35 +275,37 @@ pub fn Call.add_element(mut call: Call, krate: Crate, type: TypeUse, i: u64) {
     call.params.push("move $name: ${type_text(type)}")
     let count = words_of(krate, type)
     call.before.push("let $words: [u64; $count] = [0; $count]")
-    call.before.append_move(move moved_in(krate, type, name, words, "", 0))
+    call.before.append_move(move moved_in(mut call.names, krate, type, name, words, "", 0))
     call.declared.push("@ptr a$i: [u64]")
     call.passed.push(words)
 }
 
-/// Statements that move the local `value` into `words` from `base` and `offset` on: see [[encoded]].
-priv fn moved_in(krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+/// Statements that move the local `value` into `words` from `base` and `offset` on: see [[encoded]]. Every local gets a
+/// name that nothing else in the body has: a value of an inner tuple must not hide one of the outer, which is still to move.
+priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
     if !holds_element(type) { return encoded(krate, type, value, words, base, offset) }
     let at = word_at(base, offset)
     match type {
         .Option(some) => {
-            let lines: Vec<str> = ["match move $value {", "    .Some(some) => {", "        $words[$at] = 1"]
-            for line in moved_in(krate, some.view(), "some", words, base, offset + 1) { lines.push("        $line") }
+            let held = fresh(mut names, "some")
+            let lines: Vec<str> = ["match move $value {", "    .Some($held) => {", "        $words[$at] = 1"]
+            for line in moved_in(mut names, krate, some.view(), held, words, base, offset + 1) { lines.push("        $line") }
             lines.append_move(["    }", "    .None => ()", "}"])
             lines
         }
         .Tuple(parts) => {
-            let names: Vec<str> = ["${base}part${offset}_$i" for i in 0..parts.len()]
-            let (lines, next): (Vec<str>, u64) = (["let (${std.text.join(names, ", ")}) = move $value"], offset)
+            let held: Vec<str> = [fresh(mut names, "${base}part${offset}_$i") for i in 0..parts.len()]
+            let (lines, next): (Vec<str>, u64) = (["let (${std.text.join(held, ", ")}) = move $value"], offset)
             for i in 0..parts.len() {
-                lines.append_move(move moved_in(krate, parts[i], names[i], words, base, next))
+                lines.append_move(move moved_in(mut names, krate, parts[i], held[i], words, base, next))
                 next += words_of(krate, parts[i])
             }
             lines
         }
         .Array { of, len } => {
-            let next = "${base}at$offset"
-            let lines: Vec<str> = ["let $next: u64 = $at", "for one in move std.rust.values_of<${type_text(of.view())}, ${type_text(type)}>(move $value, $len) {"]
-            for line in moved_in(krate, of.view(), "one", words, next, 0) { lines.push("    $line") }
+            let (next, held) = (fresh(mut names, "${base}at$offset"), fresh(mut names, "one"))
+            let lines: Vec<str> = ["let $next: u64 = $at", "for $held in move std.rust.values_of<${type_text(of.view())}, ${type_text(type)}>(move $value, $len) {"]
+            for line in moved_in(mut names, krate, of.view(), held, words, next, 0) { lines.push("    $line") }
             lines.append_move(["    $next += ${words_of(krate, of.view())}", "}"])
             lines
         }
@@ -320,7 +322,7 @@ pub fn Call.add_lent_element(mut call: Call, element: TypeUse, i: u64) {
     call.params.push("$name: $type")
     call.before.push("let $words: [u64; $ELEMENT_WORDS] = [0; $ELEMENT_WORDS]")
     call.before.push("std.rust.put_lent<$type>($name, mut $words, 0)")
-    call.after.push("std.rust.end_lent<$type>($words, 0)")
+    call.after.push("std.rust.end_lent<$type>($name, $words, 0)")
     call.declared.push("@ptr a$i: [u64]")
     call.passed.push(words)
 }
