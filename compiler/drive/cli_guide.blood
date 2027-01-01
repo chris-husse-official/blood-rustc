@@ -216,7 +216,7 @@ priv const GUIDE_OVERVIEW_SUMMARY: str = "Default overview: minimal package, 5 c
 priv const GUIDE_STD_TITLE: str = "Blood Std"
 priv const GUIDE_STD_SUMMARY: str = "Compact typed everyday std signature card"
 // Mirrors `apps/bdev/skill/guide.blood` (`GUIDE_TOPICS_MAX_BYTES = 65_536`,
-// `GUIDE_TOTAL_CAP = 80_000 <= GUIDE_CARD_MAX_BYTES`). `apps/bdev` builds in a standalone minimal
+// `GUIDE_TOTAL_CAP = 90_000 <= GUIDE_CARD_MAX_BYTES`). `apps/bdev` builds in a standalone minimal
 // workspace (`std`, `pkg/binfmt`, `pkg/tar`; see `.github/actions/build-bdev/action.yml`) and
 // shares no guide-owning package with `compiler/`.
 priv const GUIDE_TOPICS_MAX_BYTES: u64 = 65_536u64
