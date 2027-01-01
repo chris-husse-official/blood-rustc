@@ -688,12 +688,13 @@ test "text_and_lists_that_rust_takes" {
         demo_fn("", "fallible", "", "\"result\": $UNIT, \"error\": {\"kind\": \"option\", \"of\": $STRING}, \"borrows\": null"),
     ]
     let r = render(demo_view(REPORT, std.text.join(functions, ", ")))?
-    assert skipped_items(r) == "maybe, fallible"
+    assert skipped_items(r) == "maybe"
     assert r.source.contains("pub fn text(s: str) needs { Rust } {\n") && r.source.contains("Rust.text(text_bytes(s), s.len())")
     assert r.source.contains("pub fn list(xs: [u64]) needs { Rust } {\n") && r.source.contains("Rust.list(xs, xs.len())")
     // Anything around them crosses in a stream.
     assert why_skipped(r, "maybe") == "takes `r`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`"
-    assert why_skipped(r, "fallible") == "fails with `std.Option<str>`: a Blood failure is an exposed struct or enum"
+    // No failure of Blood's is an `Option`.
+    assert r.source.contains("pub fn fallible() -> std.Result<(), std.Option<str>> needs { Rust } {\n")
 }
 
 test "lists_hold_scalars" {
@@ -757,12 +758,22 @@ test "reply_makes_way" {
     assert source.contains("    priv fn ask() -> Reply_ = ")
 }
 
-test "refuses_opaque_errors" {
+/// Blood's failures are structs and enums of data. Any other error comes in a `Result`.
+test "errors_that_are_no_failure" {
     let fallible = demo_fn("Rope", "check", "", "\"result\": $UNIT, \"error\": ${demo_named("Rope")}, \"borrows\": null")
-    assert refusal(demo_view(OPAQUE, fallible)) == "Rope::check: fails with `Rope`, which is not plain data: a Blood failure cannot hold an object. Return an error whose fields are public and plain"
-    // A scalar is plain, but Blood's failures are structs and enums.
-    let r = render(demo_view("", demo_fn("", "check", "", "\"result\": $UNIT, \"error\": $U64, \"borrows\": null")))?
-    assert why_skipped(r, "check") == "fails with `u64`: a Blood failure is an exposed struct or enum"
+    let source = render(demo_view(OPAQUE, fallible))?.source
+    assert source.contains("pub fn Rope.check() -> std.Result<(), Rope> needs { Rust } {\n")
+    assert source.contains(" == 1 { return .Err(Rope { cell: move ")
+    let source = render(demo_view("", demo_fn("", "check", "", "\"result\": $UNIT, \"error\": $U64, \"borrows\": null")))?.source
+    assert source.contains("""
+pub fn check() -> std.Result<(), u64> needs { Rust } {
+    let reply = Rust.check()
+    assert reply.status < 2
+    let out: [u64; 1] = [reply.word]
+    if reply.status == 1 { return .Err(out[0]) }
+    .Ok(())
+}
+""")
 }
 
 test "rejects_bad_schema" {

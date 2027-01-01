@@ -94,8 +94,8 @@ $fields}
     if !held.is_empty() {
         let types = held.clone()
         let result = if ended.result is .Unit { "" } else { result_text(ended.result) }
-        let failure = if given.failure is .Some(e) { e.def.name.clone() } else { given.back.clone() }
-        if failure != "" { types.push("std.Result<${if result == "" { "()" } else { result }}, ${blood.print.escape_ident(failure)}>") } else if result != "" { types.push(result) }
+        let failure = match (given.failure, given.back) { (.Some(e), _) => blood.print.escape_ident(e.def.name), (_, .Some(back)) => type_text(back), _ => "" }
+        if failure != "" { types.push("std.Result<${if result == "" { "()" } else { result }}, $failure>") } else if result != "" { types.push(result) }
         given.returns = " -> ${group(types)}"
         given.fails_with = ""
     }

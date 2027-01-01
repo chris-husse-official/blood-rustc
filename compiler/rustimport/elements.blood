@@ -67,7 +67,7 @@ priv fn read_names(c: std.json.Cursor) -> Vec<str> fails { RustImportFault, std.
 }
 
 priv fn blood_trait(need: str) -> str {
-    match need { "clone" => "std.Clone", "copy" => "std.Copy", "eq" => "std.Eq", "ord" => "std.Ord", "hash" => "std.Hash", "show" => "std.Show", "default" => "std.Default", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
+    match need { "clone" => "std.Clone", "copy" => "std.Copy", "eq" => "std.Eq", "ord" | "partial_ord" => "std.Ord", "hash" => "std.Hash", "show" => "std.Show", "default" => "std.Default", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
 }
 
 priv fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own == need }) }
@@ -198,7 +198,9 @@ priv fn glue_source(g: Glue) -> str {
         source.push(match need {
             "clone" | "copy" => ""
             "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
-            "ord" => "        3 => std.rust.cmp_values<T>(a, b)\n"
+            // Who relies on a total order gets one from both of Rust's traits.
+            "ord" => "        3 | 13 => std.rust.cmp_values<T>(a, b)\n"
+            "partial_ord" => "        13 => std.rust.partial_cmp_values<T>(a, b)\n"
             "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"
             "show" => "        10 => std.rust.show_value<T>(a, b)\n        11 => std.rust.end_shown(a)\n"
             "default" => "        12 => std.rust.put_default<T>(a)\n"

@@ -235,6 +235,12 @@ pub fn cmp_values<T: std.Ord + ?Discard>(a: u64, b: u64) -> u64 {
     match std.Ord.cmp<T>(lent<T, str>("", a), lent<T, str>("", b)) { .Less => 0, .Equal => 1, .Greater => 2 }
 }
 
+/// The same, or 3 if one of the two is in no order, as NaN is.
+@inline
+pub fn partial_cmp_values<T: std.Ord + ?Discard>(a: u64, b: u64) -> u64 {
+    if std.Ord.unordered<T>(lent<T, str>("", a)) || std.Ord.unordered<T>(lent<T, str>("", b)) { 3 } else { cmp_values<T>(a, b) }
+}
+
 /// What [[hash_value]] answers for a text and for a list. Any other answer is a number of words.
 priv const HASHED_TEXT: u64 = 10
 priv const HASHED_LIST: u64 = 11

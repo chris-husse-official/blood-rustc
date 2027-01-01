@@ -993,9 +993,11 @@ priv struct Given {
     /// The value that is no words, or the owners of what the result borrows: see [[decoded]].
     priv rest: Vec<str>
     priv failure: Option<Known>
-    /// The type parameter whose value comes back if Rust has not taken it. No failure in Blood can hold one of any type,
-    /// so that is a `Result`.
-    priv back: str
+    /// The type of an error that no failure in Blood can be: those are structs and enums with a name, and hold no object
+    /// and no value of a type parameter. The function gives a `Result` then.
+    priv back: Option<TypeUse>
+    /// The same as `rest` for it.
+    priv back_rest: Vec<str>
     /// The parts of the signature.
     priv returns: str
     priv fails_with: str
@@ -1009,10 +1011,13 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
     let out = fresh(mut call.names, "out")
     let reply = fresh(mut call.names, "reply")
     let opaque = need_result(krate, f.result)?
-    let back = if f.error is .Some(.Element(name)) { name.clone() } else { "" }
-    if back != "" && f.result is .Stream(_) { fail LeftOut { why: "returns data of any size or a `$back`: Blood has no form for both" } }
-    let failure = if back == "" { need_failure(krate, f)? } else { Option<Known>.None }
-    let failure_words = match failure { .Some(e) => if f.error is .Some(.Stream(_)) { 6 } else { e.words }, .None => if back == "" { 0 } else { ELEMENT_WORDS } }
+    let failure = need_failure(krate, f)?
+    let back: Option<TypeUse> = if failure is .None { f.error.clone() } else { .None }
+    if back is .Some(e) {
+        if !lent_parts(e).is_empty() { fail bad_view("`${rust_name(f)}` fails with a borrow") }
+        opaque.append_move(move need_result(krate, e)?)
+    }
+    let failure_words = match failure { .Some(e) => if f.error is .Some(.Stream(_)) { 6 } else { e.words }, .None => match back { .Some(e) => words_of(krate, e), .None => 0 } }
     let words = std.num.max(words_of(krate, f.result), failure_words)
     if words > 1 {
         call.before.push("let $out: [u64; $words] = [0; $words]")
@@ -1034,7 +1039,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
         slots.push(slot)
     }
     let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
-    Given { words, out, reply, opaque, slots, rest: [], failure, back, returns: "", fails_with, held: [] }
+    Given { words, out, reply, opaque, slots, rest: [], failure, back, back_rest: [], returns: "", fails_with, held: [] }
 }
 
 /// Adds what the words of the result don't say: what is in the slot, and what a borrow comes from.
@@ -1068,13 +1073,17 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
         }
         let (known, slot) = (given.opaque[object].clone(), given.slots[object].clone())
         object += 1
-        let storage = if known.def.kind is .Object { .. } { "cell: move $slot" } else { "raw: $slot" }
-        let pin = if known.def.kind is .Object { .. } || !is_shared(known) { ", pin: ${pin_value(known)}" } else { "" }
-        given.rest.push("${blood.print.escape_ident(known.def.name)} { $storage$pin${lender_fields(known, { n => lenders[n].clone() })} }")
+        given.rest.push(object_in(known, slot, lenders))
     }
-    if given.back != "" {
+    if given.back is .Some(back) {
+        for part in given_parts(krate, back) {
+            let (known, slot) = (given.opaque[object].clone(), given.slots[object].clone())
+            object += 1
+            if known.def.lifetimes > 0 { fail bad_view("`${rust_name(f)}` fails with a borrow") }
+            given.back_rest.push(object_in(known, slot, []))
+        }
         // The value that comes back is no borrow, and what the call lends it lends in both cases.
-        given.returns = " -> std.Result<${if f.result is .Unit { "()" } else { result_text(f.result) }}, ${blood.print.escape_ident(given.back)}>"
+        given.returns = " -> std.Result<${if f.result is .Unit { "()" } else { result_text(f.result) }}, ${type_text(back)}>"
         return
     }
     if f.result is .Unit { return }
@@ -1086,13 +1095,20 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
     given.returns = " -> ${result_text(f.result)}$from"
 }
 
+/// The opaque value in the local `slot`, with what it borrows from.
+priv fn object_in(known: Known, slot: str, lenders: [str]) -> str {
+    let storage = if known.def.kind is .Object { .. } { "cell: move $slot" } else { "raw: $slot" }
+    let pin = if known.def.kind is .Object { .. } || !is_shared(known) { ", pin: ${pin_value(known)}" } else { "" }
+    "${blood.print.escape_ident(known.def.name)} { $storage$pin${lender_fields(known, { n => lenders[n].clone() })} }"
+}
+
 /// The body that calls the wrapper `symbol`, which gives what `f` does.
 pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, symbol: str, mut streaming: Streaming, mut source: str) fails { RustImportFault } {
     for line in call.before { source.push("    $line\n") }
     let (reply, out) = (given.reply.clone(), given.out.clone())
     put_waiting_call(op_name(krate, symbol)?, call.passed, reply, f.is_async, mut call.names, mut source)
     for line in call.after { source.push("    $line\n") }
-    let can_fail = given.failure is .Some(_) || given.back != ""
+    let can_fail = given.failure is .Some(_) || given.back is .Some(_)
     source.push(if can_fail { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
     // Neither `()` nor an object alone has words to look at.
     let is_read = given.words > 0 || can_fail || (given.opaque.is_empty() && !(f.result is .Unit))
@@ -1108,15 +1124,18 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
         }
         source.push("    if $reply.status == 1 { $left }\n")
     }
+    if given.back is .Some(back) {
+        let parts = given.held.clone()
+        parts.push(".Err(${if back is .Unit { "()" } else if back is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, back, out, "", 0, given.back_rest)? }})")
+        source.push("    if $reply.status == 1 { return ${group(parts)} }\n")
+    }
     if !given.held.is_empty() {
         let parts = given.held.clone()
-        if given.back != "" { source.push("    if $reply.status == 1 { return (${std.text.join(parts, ", ")}, .Err(std.rust.take<${blood.print.escape_ident(given.back)}>($out, 0))) }\n") }
         let result = if f.result is .Unit { "" } else if f.result is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, f.result, out, "", 0, given.rest)? }
         if can_fail { parts.push(".Ok(${if result == "" { "()" } else { result }})") } else if result != "" { parts.push(result) }
         source.push("    ${group(parts)}\n")
-    } else if given.back != "" {
-        source.push("    if $reply.status == 1 { return .Err(std.rust.take<${blood.print.escape_ident(given.back)}>($out, 0)) }\n")
-        let result = if f.result is .Unit { "()" } else { decoded(krate, f.result, out, "", 0, given.rest)? }
+    } else if given.back is .Some(_) {
+        let result = if f.result is .Unit { "()" } else if f.result is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, f.result, out, "", 0, given.rest)? }
         source.push("    .Ok($result)\n")
     } else if f.result is .Stream(of) { source.push("    ${taking(mut streaming, krate, of.view(), out)?}\n") }
     else if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, given.rest)?}\n") }
@@ -1222,20 +1241,13 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
     }
 }
 
-/// The type the function fails with, if it can fail.
+/// The type the function fails with, if it can fail. `None` for an error that is no struct or enum with a name too: see
+/// [[Given]].
 priv fn need_failure(krate: Crate, f: Function) -> Option<Known> fails { RustImportFault, LeftOut } {
     let .Some(error) = f.error else { return .None }
-    let .Named { name, .. } = unstreamed(error) else {
-        fail LeftOut { why: "fails with `${type_text(error)}`: a Blood failure is an exposed struct or enum" }
-    }
+    let .Named { name, .. } = unstreamed(error) else { return .None }
     let known = krate.known(name)?
-    if !is_plain(known.def) {
-        fail RustImportFault.Unsupported {
-            item: rust_name(f),
-            why: "fails with `$name`, which is not plain data: a Blood failure cannot hold an object. Return an error whose fields are public and plain"
-        }
-    }
-    .Some(known.to_owned())
+    if is_plain(known.def) { .Some(known.to_owned()) } else { .None }
 }
 
 /// Names the parameters as in Rust, unless Blood can't. `self` is `this`, which makes way for the others.
