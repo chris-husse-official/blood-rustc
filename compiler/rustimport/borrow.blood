@@ -112,5 +112,5 @@ pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_fie
 pub fn Call.add_lender(mut call: Call, name: str, lender: str, source: Source) {
     let kept = call.local("${plain_name(name)}_lender_${source.lifetime ?? 0}")
     call.prepare("let $kept: view str = if $name is .Some(some) { $lender } else { \"\" }")
-    call.passed_on.push((source, kept))
+    call.pass_on(source.param, source.lifetime, kept)
 }
