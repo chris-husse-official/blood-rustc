@@ -1,0 +1,26 @@
+/// Numbers that Rust keeps as themselves in a container, and not as an erased value: a `Vec<T>` whose `T` is `u64` in Blood is
+/// a `Vec<u64>` in Rust then.
+///
+/// The view lists the types that the library has containers of their own for. Where a call says how many words a value has,
+/// such a type has a number of its own.
+namespace blood.rustimport
+
+/// A type of Blood that is one of Rust's, too. Its values are kept as that, and `size` stands for it where a call says how
+/// many words a value has.
+priv struct Exact { priv type: str, priv size: u64 }
+
+priv fn read_exact(c: std.json.Cursor) -> Exact fails { RustImportFault, std.json.Bad } {
+    let one = Exact { type: c.field("type")?.as_str()?, size: c.field("size")?.as_u64()? }
+    // Each is a byte in what a call says.
+    if blood.codec.scalar_spelled(one.type) is .None || one.size > 255 { fail bad_view("the exact type `${one.type}` of size ${one.size}") }
+    one
+}
+
+/// How many words Rust keeps a `T` in, or which type of its own it has for that. A function can have values of several
+/// containers, so this only depends on `T`, and the driver says for which parameters Rust has such types.
+priv fn size_source(krate: Crate, exact: Vec<Exact>) -> str {
+    let source = "\n@inline\npriv fn ${krate.size_of}<T: ?std.Discard>() -> u64 {\n"
+    for e in exact { source.push("    if std.mem.same_type<T, ${e.type}>() { return ${e.size} }\n") }
+    source.push("    std.rust.size_of<T>()\n}\n")
+    source
+}

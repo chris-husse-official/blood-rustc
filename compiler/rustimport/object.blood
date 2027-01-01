@@ -104,6 +104,9 @@ priv fn object_in(known: Known, slot: str, lenders: [str]) -> str {
     "${blood.print.escape_ident(known.def.name)} { $storage$pin${lender_fields(known, { n => lenders[n].clone() })} }"
 }
 
+/// Whether the type `name` is one.
+priv fn is_opaque(krate: Crate, name: str) -> bool { krate.index.lookup(name) is .Some(i) && !is_plain(krate.types[i].def) }
+
 // ---- as an argument
 
 /// An object by value.

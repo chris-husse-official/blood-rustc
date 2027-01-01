@@ -10,21 +10,24 @@
 ///   those, by [[Call.lender]].
 namespace blood.rustimport
 
-/// The object that a value refers to, below any number of `Option`s, and `""` if there is none.
-priv fn lent_object(type: TypeUse) -> str {
-    match type {
-        .Ref { to, .. } => if to.view() is .Named { name, .. } { name.clone() } else { "" }
-        .Option(some) => lent_object(some.view())
-        _ => ""
-    }
+/// The type of what Rust lends of the object `to`.
+priv fn lent_text(mutable: bool, to: TypeUse) -> str {
+    let of = type_text(to)
+    blood.print.escape_ident(if mutable { mut_name(of) } else { ref_name(of) })
 }
 
-/// Whether the borrow in a value is a `&mut`.
-priv fn lent_mut(type: TypeUse) -> bool {
-    match type {
-        .Ref { mutable, .. } => mutable
-        .Option(some) => lent_mut(some.view())
-        _ => false
+/// An expression for what Rust lends of the object `name` at the address `word`, with its lenders.
+priv fn lent_decoded(mutable: bool, name: str, word: str, lenders: str) -> str { "${if mutable { "mut" } else { "ref" }}_$name($lenders, $word)" }
+
+/// Fails if Blood can't take what Rust lends of `to`: see [[need_result]].
+priv fn need_lent(krate: Crate, mutable: bool, to: TypeUse) fails { RustImportFault, LeftOut } {
+    let .Named { name, .. } = to else { fail bad_view("a reference to a `${type_text(to)}` in a result") }
+    let known = krate.known(name)?
+    if !(known.def.kind is .Object { .. }) { fail bad_view("a reference to a `${type_text(to)}` in a result") }
+    if !known.def.elements.is_empty() { fail LeftOut { why: "lends a `&$name`: Blood cannot borrow an object that has type parameters from another one" } }
+    for own in [if mutable { mut_name(name) } else { ref_name(name) }, any_name(name)] {
+        need_name(own)?
+        if krate.index.contains(own) { fail LeftOut { why: "lends a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
     }
 }
 

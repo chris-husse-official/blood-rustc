@@ -9,38 +9,6 @@
 /// Lists of tuples are in `rows.blood`. All others are data of any size, and cross in a stream.
 namespace blood.rustimport
 
-/// Whether a value of the type is, or has in it, a list of such values.
-priv fn has_list(type: TypeUse) -> bool {
-    match type {
-        .ElementList(_) => true
-        .Slice { .. } => is_value_slice(type)
-        .Option(some) | .Bound(some) | .Rows(some) => has_list(some.view())
-        .Tuple(parts) => parts.any({ part => has_list(part) })
-        .Array { of, .. } => has_list(of.view())
-        .Ref { to, .. } => has_list(to.view())
-        .Closure(c) => c.view().params.any({ p => has_list(p.type) }) || has_list(c.view().result.type) || c.view().error is .Some(e) && has_list(e.type)
-        _ => false
-    }
-}
-
-/// Whether Rust can ask the glue of the crate for whole lists. Most crates have none, and need no code for them.
-priv fn asks_for_lists(view: View) -> bool { view.functions.any({ f => has_list(f.result) || f.params.any({ p => has_list(p.type) }) }) }
-
-/// What the glue does then, by the numbers in the driver's `erased.rs`.
-priv const LIST_GLUE: str = "        6 => std.rust.fill_list<T>(a, b)\n        7 => std.rust.empty_list<T>(a, b)\n        8 => std.rust.give_list<T>(a, b)\n        9 => std.rust.end_list<T>(a)\n"
-
-/// A list that Rust may change in any way: it is Rust's during the call, and the caller's variable is what Rust makes of it.
-pub fn Call.add_changed_list(mut call: Call, element: str, i: u64) {
-    let name = call.called[i].clone()
-    let words = call.local("${plain_name(name)}_words")
-    let type = blood.print.escape_ident(element)
-    call.take("mut $name: std.Vec<$type>")
-    call.prepare("let $words: [u64; 3] = [0; 3]")
-    call.prepare("std.rust.put_list<$type>(move std.mem.take(mut $name), mut $words, 0)")
-    call.pass("@ptr mut a$i: [u64]", "mut $words")
-    call.settle("std.rust.change_list<$type>(mut $name, $words)")
-}
-
 /// An expression for the list of numbers whose three words start at `offset`.
 priv fn list_decoded(element: str, words: str, base: str, offset: u64) -> str { "std.rust.vec<$element>(${three_words(words, base, offset)})" }
 
@@ -53,4 +21,27 @@ pub fn Call.add_list(mut call: Call, element: str, i: u64) {
     let type = blood_scalar(element)
     call.take("$name: [$type]")
     call.pass("@ptr a$i: [$type], a${i}_len: u64", "$name, $name.len()")
+}
+
+// ---- of a type parameter
+
+/// The list of a type parameter.
+priv fn value_list_text(name: str) -> str { "std.Vec<${blood.print.escape_ident(name)}>" }
+
+/// An expression for the one whose words start at `at`.
+priv fn value_list_decoded(name: str, words: str, at: str) -> str { "std.rust.take_list<${blood.print.escape_ident(name)}>($words, $at)" }
+
+/// A statement that moves the local `value` into the words from `at` on.
+priv fn value_list_moved_in(name: str, value: str, words: str, at: str) -> str { "std.rust.put_list<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)" }
+
+/// A list that Rust may change in any way: it is Rust's during the call, and the caller's variable is what Rust makes of it.
+pub fn Call.add_changed_list(mut call: Call, element: str, i: u64) {
+    let name = call.called[i].clone()
+    let words = call.local("${plain_name(name)}_words")
+    let type = blood.print.escape_ident(element)
+    call.take("mut $name: std.Vec<$type>")
+    call.prepare("let $words: [u64; 3] = [0; 3]")
+    call.prepare("std.rust.put_list<$type>(move std.mem.take(mut $name), mut $words, 0)")
+    call.pass("@ptr mut a$i: [u64]", "mut $words")
+    call.settle("std.rust.change_list<$type>(mut $name, $words)")
 }

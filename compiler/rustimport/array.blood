@@ -4,6 +4,8 @@
 /// one.
 namespace blood.rustimport
 
+priv fn array_text(of: TypeUse, len: u64) -> str { "[${type_text(of)}; $len]" }
+
 /// The values, and how to ask `value` for each.
 priv fn array_parts(of: TypeUse, len: u64, value: str) -> Vec<(TypeUse, str)> { [(of.clone(), "$value[$i]") for i in 0..len] }
 

@@ -70,7 +70,7 @@ priv fn blood_trait(need: str) -> str {
     match need { "clone" => "std.Clone", "copy" => "std.Copy", "eq" => "std.Eq", "ord" | "partial_ord" => "std.Ord", "hash" => "std.Hash", "show" => "std.Show", "default" => "std.Default", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
 }
 
-priv fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own == need }) }
+pub fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own == need }) }
 
 /// Whether the source can have these type parameters.
 priv fn need_elements(krate: Crate, elements: Vec<Element>) fails { LeftOut } {
@@ -103,15 +103,6 @@ priv fn element_parameter(e: Element, others: str) -> str {
 /// `list` between `<` and `>`, and nothing if it is empty.
 priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std.text.join(list, ", ")}>" } }
 
-/// How many words Rust keeps a `T` in, or which type of its own it has for that. A function can have values of several
-/// containers, so this only depends on `T`, and the driver says for which parameters Rust has such types.
-priv fn size_source(krate: Crate, exact: Vec<Exact>) -> str {
-    let source = "\n@inline\npriv fn ${krate.size_of}<T: ?std.Discard>() -> u64 {\n"
-    for e in exact { source.push("    if std.mem.same_type<T, ${e.type}>() { return ${e.size} }\n") }
-    source.push("    std.rust.size_of<T>()\n}\n")
-    source
-}
-
 /// How many words Rust keeps the values of each type parameter in, with a byte for each.
 priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
     let parts: Vec<str> = []
@@ -124,141 +115,49 @@ priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
     std.text.join(parts, " | ")
 }
 
-/// The function that does for a value with `needs` what Rust asks. Each set of needs has one.
-priv fn glue_name(needs: Vec<str>) -> str { std.text.join(["${need}_" for need in needs], "") }
-
-priv struct Glue { priv needs: Vec<str>, priv name: str, priv has_lists: bool }
-
-/// All that the crate can need.
-priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue> {
-    let all: Vec<Glue> = []
-    let has_lists = asks_for_lists(view)
-    for f in view.functions {
-        for e in f.elements {
-            if all.any({ g => g.needs == e.needs }) { continue }
-            all.push(Glue { needs: e.needs.clone(), name: head(mut taken, mut heads, "${glue_name(e.needs)}glue"), has_lists })
-        }
-    }
-    all
-}
-
-/// The numbers are those in the driver's `erased.rs`. Each has the copy, because a value takes its glue along when it goes
-/// into a container, and what copies the container comes later: that asks for `Clone`, so no other value gets there.
-priv fn glue_source(g: Glue) -> str {
-    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone(), is_exact: false }, TAKEN)}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
-    for need in g.needs {
-        source.push(match need {
-            "clone" | "copy" => ""
-            "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
-            // Who relies on a total order gets one from both of Rust's traits.
-            "ord" => "        3 | 13 => std.rust.cmp_values<T>(a, b)\n"
-            "partial_ord" => "        13 => std.rust.partial_cmp_values<T>(a, b)\n"
-            "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"
-            "show" => "        10 => std.rust.show_value<T>(a, b)\n        11 => std.rust.end_shown(a)\n"
-            "default" => "        12 => std.rust.put_default<T>(a)\n"
-            "write" => "        16 => std.rust.write_value<T>(a, b)\n"
-            _ => "        19 => std.rust.read_value<T>(a, b)\n"
-        })
-    }
-    if g.has_lists { source.push(LIST_GLUE) }
-    if g.needs.any({ need => blood_trait(need) == "std.Serde" }) {
-        source.push("        17 => std.rust.describe_value<T>(b)\n        18 => std.rust.end_sent(b)\n        20 => std.rust.identify_value<T>(b)\n")
-    }
-    "$source        _ => std.rust.not_asked()\n    }\n}\n"
-}
-
-/// Whether a value of the type has one of a type parameter in it, which moves with it.
-priv fn holds_element(type: TypeUse) -> bool {
-    match type {
-        .Element(_) | .ElementList(_) | .Rows(_) => true
-        .Option(some) | .Bound(some) => holds_element(some.view())
-        .Tuple(parts) => parts.any({ part => holds_element(part) })
-        .Array { of, .. } => holds_element(of.view())
-        _ => false
-    }
-}
-
-/// Whether the result lends a value of a type parameter.
-priv fn lends_element(type: TypeUse) -> bool {
-    match type {
-        .Ref { to, .. } => to.view() is .Element(_)
-        .Slice { .. } => is_value_slice(type)
-        .Option(some) => lends_element(some.view())
-        _ => false
-    }
-}
-
-/// Whether Rust gets the glue of the type parameter: a value of it stands in a parameter, a closure gives one, or Rust
-/// can make one itself.
-priv fn takes_element(f: Function, e: Element) -> bool { e.has("read") || e.has("default") || f.params.any({ p => mentions(p.type, e.name) }) }
-
-priv fn mentions(type: TypeUse, name: str) -> bool {
-    match type {
-        .Element { name: own } | .ElementList { name: own } => own == name
-        .Slice { element, .. } => mentions(element.view(), name)
-        .Option(some) | .Bound(some) | .Rows(some) => mentions(some.view(), name)
-        .Tuple(parts) => parts.any({ part => mentions(part, name) })
-        .Array { of, .. } => mentions(of.view(), name)
-        .Ref { to, .. } => mentions(to.view(), name)
-        .Closure(c) => mentions(c.view().result.type, name) || c.view().error is .Some(e) && mentions(e.type, name)
-        _ => false
-    }
-}
-
 /// Adds the type parameters, and passes what Rust has to know of them. That comes before all else.
 pub fn Call.add_elements(mut call: Call, krate: Crate, f: Function) fails { LeftOut } {
     if f.elements.is_empty() { return }
     need_elements(krate, f.elements)?
     call.generics.append_move(move element_parameters(f.elements))
     for e in f.elements { call.names.insert(e.name.clone()) }
-    call.declared.push("sizes: u64")
-    call.passed.push(element_sizes(krate, f.elements))
+    call.pass("sizes: u64", element_sizes(krate, f.elements))
     for i in 0..f.elements.len() {
         let e = f.elements[i]
         if !takes_element(f, e) { continue }
         let glue = for g in krate.glues { if g.needs == e.needs { break g.name.clone() } } else { "" }
-        call.declared.push("g$i: u64")
-        call.passed.push("std.rust.code_of($glue<${blood.print.escape_ident(e.name)}>)")
+        call.pass("g$i: u64", "std.rust.code_of($glue<${blood.print.escape_ident(e.name)}>)")
     }
 }
 
 /// A value of a type parameter that Rust takes over, alone or in an `Option`, a tuple or an array.
 pub fn Call.add_element(mut call: Call, krate: Crate, type: TypeUse, i: u64) {
     let name = call.called[i].clone()
-    let words = fresh(mut call.names, "${plain_name(name)}_words")
-    call.params.push("move $name: ${type_text(type)}")
+    let words = call.local("${plain_name(name)}_words")
+    call.take("move $name: ${type_text(type)}")
     let count = words_of(krate, type)
-    call.before.push("let $words: [u64; $count] = [0; $count]")
+    call.prepare("let $words: [u64; $count] = [0; $count]")
     call.before.append_move(move moved_in(mut call.names, krate, type, name, words, "", 0))
-    call.declared.push("@ptr a$i: [u64]")
-    call.passed.push(words)
-}
-
-/// Statements that move the local `value` into `words` from `base` and `offset` on: see [[encoded]]. Every local gets a
-/// name that nothing else in the body has: a value of an inner tuple must not hide one of the outer, which is still to move.
-priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
-    if !holds_element(type) { return encoded(krate, type, value, words, base, offset) }
-    let at = word_at(base, offset)
-    match type {
-        .Option(some) => option_moved_in(mut names, krate, some.view(), value, words, base, offset)
-        .Bound(some) => bound_moved_in(mut names, krate, some.view(), value, words, base, offset)
-        .Tuple(parts) => tuple_moved_in(mut names, krate, parts, value, words, base, offset)
-        .Array { of, len } => array_moved_in(mut names, krate, type, of.view(), len, value, words, base, offset)
-        .Rows(row) => put_rows(mut names, krate, row.view(), value, words, base, offset)
-        .ElementList(name) => ["std.rust.put_list<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)"]
-        _ => ["std.rust.put<${type_text(type)}>(move $value, mut $words, $at)"]
-    }
+    call.pass("@ptr a$i: [u64]", words)
 }
 
 /// One that Rust only looks at.
 pub fn Call.add_lent_element(mut call: Call, element: TypeUse, i: u64) {
     let name = call.called[i].clone()
-    let words = fresh(mut call.names, "${plain_name(name)}_words")
+    let words = call.local("${plain_name(name)}_words")
     let type = type_text(element)
-    call.params.push("$name: $type")
-    call.before.push("let $words: [u64; $ELEMENT_WORDS] = [0; $ELEMENT_WORDS]")
-    call.before.push("std.rust.put_lent<$type>($name, mut $words, 0)")
-    call.after.push("std.rust.end_lent<$type>($name, $words, 0)")
-    call.declared.push("@ptr a$i: [u64]")
-    call.passed.push(words)
+    call.take("$name: $type")
+    call.prepare("let $words: [u64; $ELEMENT_WORDS] = [0; $ELEMENT_WORDS]")
+    call.prepare("std.rust.put_lent<$type>($name, mut $words, 0)")
+    call.settle("std.rust.end_lent<$type>($name, $words, 0)")
+    call.pass("@ptr a$i: [u64]", words)
 }
+
+/// An expression for the value whose words start at `at`.
+priv fn element_decoded(name: str, words: str, at: str) -> str { "std.rust.take<${blood.print.escape_ident(name)}>($words, $at)" }
+
+/// The same for one that Rust lends as a `&T`, at the address `word` in what `lender` lends.
+priv fn lent_element_decoded(element: TypeUse, word: str, lender: str) -> str { "std.rust.lent<${type_text(element)}, str>($lender, $word)" }
+
+/// A statement that moves the local `value` into the words from `at` on.
+priv fn element_moved_in(name: str, value: str, words: str, at: str) -> str { "std.rust.put<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)" }

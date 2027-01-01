@@ -11,6 +11,9 @@ namespace blood.rustimport
 
 priv fn is_plain(def: TypeDef) -> bool { def.kind is .Struct { .. } | .Enum { .. } }
 
+/// A type of the crate by its name, with its type parameters.
+priv fn named_text(name: str, of: Vec<str>) -> str { "${blood.print.escape_ident(name)}${angled([blood.print.escape_ident(p) for p in of])}" }
+
 /// All fields of a plain type, with those of every variant.
 priv fn plain_fields(def: TypeDef) -> Vec<Field> {
     match def.kind {
@@ -95,6 +98,21 @@ priv fn plain_field_words(view: View, index: Map<str, u64>, name: str, depth: u6
     try { plain_words(view, index, def, depth + 1)? } catch {
         LeftOut => fail LeftOut { why: "uses `$name`, which is left out" }
         _ => ?
+    }
+}
+
+/// How many words the type `name` has. An object has none: it is in its own slot.
+priv fn named_words(krate: Crate, name: str) -> u64 { match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 } }
+
+/// An expression for the value of the type `name`: out of its words, or, for an opaque one, what `rest` has.
+priv fn named_decoded(krate: Crate, name: str, words: str, at: str, rest: [str]) -> str {
+    if krate.index.lookup(name) is .Some(i) && is_plain(krate.types[i].def) { "${krate.types[i].decode}($words, $at)" } else { rest[0].clone() }
+}
+
+priv fn named_encoded(krate: Crate, name: str, value: str, words: str, at: str) -> Vec<str> {
+    match krate.index.lookup(name) {
+        .Some(i) => ["${krate.types[i].encode}($value, mut $words, $at)"]
+        .None => []
     }
 }
 

@@ -24,10 +24,6 @@ priv struct View {
     priv exact: Vec<Exact>
 }
 
-/// A type of Blood that is one of Rust's, too. Its values are kept as that, and `size` stands for it where a call says how
-/// many words a value has.
-priv struct Exact { priv type: str, priv size: u64 }
-
 /// The symbols of the wrappers that say which number the description of a type has, and that take a new one.
 priv struct Values { priv shape: str, priv describe: str }
 
@@ -210,12 +206,7 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
     let exact: Vec<Exact> = []
     if view.opt_field("exact")? is .Some(all) {
         let list = all
-        while list.next_elem()? is .Some(e) {
-            let one = Exact { type: e.field("type")?.as_str()?, size: e.field("size")?.as_u64()? }
-            // Each is a byte in what a call says.
-            if blood.codec.scalar_spelled(one.type) is .None || one.size > 255 { fail bad_view("the exact type `${one.type}` of size ${one.size}") }
-            exact.push(move one)
-        }
+        while list.next_elem()? is .Some(e) { exact.push(read_exact(e)?) }
     }
     let operations: Option<Operations> = match view.opt_field("operations")? {
         .Some(o) => .Some(Operations {
