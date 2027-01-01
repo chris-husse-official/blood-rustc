@@ -245,6 +245,35 @@ pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_fie
     "${text_lender(krate)}($name, 0, 0)"
 }
 
+// ---- as an argument
+
+/// The `self` of a method of a `TMut`, for a `&` or a `&mut`. The result borrows from `self`, and not from what that borrows:
+/// this is the only `&mut`, too.
+pub fn Call.add_lent_mut(mut call: Call, known: Known, i: u64, mutable: bool) {
+    let (name, borrowed) = (call.called[i].clone(), blood.print.escape_ident(mut_name(known.def.name)))
+    call.take(if mutable { "mut $name: $borrowed" } else { "$name: $borrowed" })
+    if mutable { call.pass("@ptr mut a$i: [u64]", "mut $name.slot") } else { call.pass("@ptr a$i: ${shared_type(known)}", shared_slot(known, name)) }
+    for n in 0..known.def.lifetimes { call.pass_on(i, .Some(n), "$name.lender_${n + 1}") }
+}
+
+/// The `self` of a method of a `TRef`.
+pub fn Call.add_lent_ref(mut call: Call, known: Known, p: Field, i: u64) {
+    let name = call.called[i].clone()
+    call.take("$name: ${result_text(p.type)}")
+    call.pass("@ptr a$i: ${shared_type(known)}", "$name.cell")
+    call.pass_on(i, .None, "$name.lender_0")
+    for n in 0..known.def.lifetimes { call.pass_on(i, .Some(n), "$name.lender_${n + 1}") }
+}
+
+/// An object, or what Rust lends of one: a type parameter of the function says which.
+pub fn Call.add_any(mut call: Call, known: Known, i: u64) {
+    let name = call.called[i].clone()
+    let (any, own) = (any_name(known.def.name), call.local("T$i"))
+    call.generics.push("$own: $any + ?std.Discard")
+    call.take("$name: $own")
+    call.pass("@ptr a$i: ${shared_type(known)}", "$any.shared($name)")
+}
+
 /// A `&` of an object that may be absent, as its `TRef`: see [[Call.add_optional]].
 pub fn Call.add_optional_ref(mut call: Call, krate: Crate, p: Field, some: TypeUse, mutable: bool, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
     if mutable { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }

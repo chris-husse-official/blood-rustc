@@ -940,84 +940,54 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             let known = krate.known(of)?
             match known.def.kind {
                 .Struct { .. } | .Enum { .. } => call.add_plain(krate, p, p.type, i)?
-                .Object { .. } => {
-                    let cell = fresh(mut call.names, "${plain_name(name)}_cell")
-                    // The value is gone after the call, and what it borrows may live on in the result.
-                    let kept: Vec<str> = []
-                    for n in 0..known.def.lifetimes {
-                        let own = fresh(mut call.names, "${plain_name(name)}_lender_$n")
-                        call.passed_on.push((Source { param: i, lifetime: .Some(n) }, own.clone()))
-                        kept.push(own)
-                    }
-                    let rest = lender_fields(known, { n => kept[n].clone() })
-                    call.params.push("move $name: $type")
-                    let pin = if is_shared(known) { fresh(mut call.names, "${plain_name(name)}_pin") } else { "_" }
-                    call.before.push("let ${blood.print.escape_ident(of)} { cell: $cell, pin: $pin$rest } = move $name")
-                    if pin != "_" { call.before.push("std.Linear.consume(move $pin)") }
-                    call.declared.push("@ptr mut a$i: [${known.raw}]")
-                    call.passed.push("mut $cell.view_of_mut()")
-                }
-                .Inline { .. } => call.add_inline(known, name, type, i, false)
+                .Object { .. } => call.add_object(known, type, i)
+                .Inline { .. } => call.add_inline(known, type, i, false)
             }
         }
-        .Ref { mutable, to } => {
-            if to.view() is .Value { .. } {
-                if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
-                return call.add_value(krate, to.view(), i)
-            }
-            if to.view() is .ElementList(name) {
-                if !mutable { fail bad_view("a parameter is a `&` of a list of values") }
-                return call.add_changed_list(name, i)
-            }
-            if to.view() is .Element(_) {
-                if mutable { fail bad_view("a parameter is a `&mut` of a value of a type parameter") }
-                return call.add_lent_element(to.view(), i)
-            }
-            if holds_element(to.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow of a value of a type parameter next to others: take a `&` of the value itself" } }
-            if mutable && (to.view() is .OwnedText | .OwnedList { .. }) { return call.add_changed(krate, to.view(), i)? }
-            let .Named { name: of, .. } = to.view() else {
-                if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
-                return call.add_plain(krate, p, to.view(), i)?
-            }
-            let known = krate.known(of)?
-            match known.def.kind {
-                // The result borrows from `self`, and not from what that borrows: this is the only `&mut`, too.
-                .Object { .. } if shared is .Mut => {
-                    let borrowed = blood.print.escape_ident(mut_name(of))
-                    call.params.push(if mutable { "mut $name: $borrowed" } else { "$name: $borrowed" })
-                    call.declared.push(if mutable { "@ptr mut a$i: [u64]" } else { "@ptr a$i: ${shared_type(known)}" })
-                    call.passed.push(if mutable { "mut $name.slot" } else { shared_slot(known, name) })
-                    for n in 0..known.def.lifetimes { call.passed_on.push((Source { param: i, lifetime: .Some(n) }, "$name.lender_${n + 1}")) }
-                }
-                .Object { .. } if shared is .Ref && !mutable => {
-                    call.params.push("$name: ${result_text(p.type)}")
-                    call.declared.push("@ptr a$i: ${shared_type(known)}")
-                    call.passed.push("$name.cell")
-                    call.passed_on.push((Source { param: i, lifetime: .None }, "$name.lender_0"))
-                    for n in 0..known.def.lifetimes { call.passed_on.push((Source { param: i, lifetime: .Some(n) }, "$name.lender_${n + 1}")) }
-                }
-                .Object { .. } if shared is .Either && !mutable && (known.is_lent || known.is_lent_mut) && !(call.has_self && i == 0) => {
-                    let (any, own) = (any_name(of), fresh(mut call.names, "T$i"))
-                    call.generics.push("$own: $any + ?std.Discard")
-                    call.params.push("$name: $own")
-                    call.declared.push("@ptr a$i: ${shared_type(known)}")
-                    call.passed.push("$any.shared($name)")
-                }
-                .Object { .. } => {
-                    let mode = if mutable { "mut " } else { "" }
-                    call.params.push("$mode$name: $type")
-                    call.declared.push(if mutable { "@ptr mut a$i: [${known.raw}]" } else { "@ptr a$i: ${shared_type(known)}" })
-                    call.passed.push(if mutable { "mut $name.cell.view_of_mut()" } else { shared_cell(known, "$name.cell") })
-                }
-                .Inline { .. } => call.add_inline(known, name, type, i, mutable)
-                .Struct { .. } | .Enum { .. } => {
-                    if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
-                    call.add_plain(krate, p, to.view(), i)?
-                }
-            }
-        }
+        .Ref { mutable, to } => call.add_ref(krate, p, mutable, to.view(), i, shared)?
     }
 }
+
+/// Adds the parameter `p`, a `&` of `to`, or a `&mut`.
+pub fn Call.add_ref(mut call: Call, krate: Crate, p: Field, mutable: bool, to: TypeUse, i: u64, shared: Shared) fails { RustImportFault, LeftOut } {
+    if holds_element(to) && !(to is .Element(_) | .ElementList(_)) {
+        fail LeftOut { why: "takes `${p.name}`, a borrow of a value of a type parameter next to others: take a `&` of the value itself" }
+    }
+    match to {
+        .ElementList(name) => {
+            if !mutable { fail bad_view("a parameter is a `&` of a list of values") }
+            call.add_changed_list(name, i)
+        }
+        .Element(_) => {
+            if mutable { fail bad_view("a parameter is a `&mut` of a value of a type parameter") }
+            call.add_lent_element(to, i)
+        }
+        .OwnedText | .OwnedList { .. } if mutable => call.add_changed(krate, to, i)?
+        .Named { name: of, .. } => {
+            let known = krate.known(of)?
+            match known.def.kind {
+                .Struct { .. } | .Enum { .. } => call.add_copied(krate, p, mutable, to, i)?
+                .Object { .. } => call.add_object_ref(known, p, i, mutable, shared)
+                .Inline { .. } => call.add_inline(known, type_text(to), i, mutable)
+            }
+        }
+        .Value { .. } => {
+            if mutable { fail changes_a_copy(p) }
+            call.add_value(krate, to, i)
+        }
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .Slice { .. } | .OwnedList { .. } | .Ref { .. } => call.add_copied(krate, p, mutable, to, i)?
+        .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Rows(_) | .Parts { .. } | .Closure(_) => call.add_copied(krate, p, mutable, to, i)?
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => call.add_copied(krate, p, mutable, to, i)?
+    }
+}
+
+/// The plain value that `p` refers to. Rust gets a copy, so it cannot change it.
+pub fn Call.add_copied(mut call: Call, krate: Crate, p: Field, mutable: bool, to: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    if mutable { fail changes_a_copy(p) }
+    call.add_plain(krate, p, to, i)?
+}
+
+priv fn changes_a_copy(p: Field) -> LeftOut { LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
 
 /// An object or a list that a started operation may change: it is the operation's until that ends.
 pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fails { RustImportFault, LeftOut } {
@@ -1033,42 +1003,13 @@ pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fai
         call.passed.push("mut $name, $len")
         return type
     }
-    let known = krate.known(lent_object(p.type))?
     let type = type_text(p.type)
-    call.params.push("move $name: $type")
-    call.declared.push("@ptr mut a$i: [${known.raw}]")
-    call.passed.push("mut $name.cell.view_of_mut()")
+    call.add_taken_object(krate.known(lent_object(p.type))?, type, i)
     type
 }
 
 /// One value, or a tuple of several.
 priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } else { "(${std.text.join(list, ", ")})" } }
-
-fn Call.add_inline(mut call: Call, known: Known, name: str, type: str, i: u64, mutable: bool) {
-    if mutable {
-        call.params.push("mut $name: $type")
-        call.declared.push("mut a$i: ${known.raw}")
-        call.passed.push("mut $name.raw")
-    } else {
-        call.params.push("$name: $type")
-        call.pass_inline(known, "$name.raw", i)
-    }
-}
-
-/// Passes the bytes `raw` of a `Copy` object as words, if they are few: Rust has just written them one by one, and a copy
-/// of them all in one register would have to wait until they are in memory.
-pub fn Call.pass_inline(mut call: Call, known: Known, raw: str, i: u64) {
-    let count = if known.def.kind is .Inline { size, .. } { storage_words(size) } else { 0 }
-    if count > REGISTER_WORDS {
-        call.declared.push("a$i: ${known.raw}")
-        call.passed.push(raw.clone())
-        return
-    }
-    for k in 0..count {
-        call.declared.push("a${i}_$k: u64")
-        call.passed.push("$raw.words[$k]")
-    }
-}
 
 /// `name` without the `r#` that lets it be a name.
 priv fn plain_name(name: str) -> str { blood.codec.normalize_raw_ident_path(name) }
