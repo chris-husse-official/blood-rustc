@@ -54,18 +54,18 @@ priv struct Answered { priv type: TypeUse, priv put: str, priv room: bool }
 /// A helper, and what the source calls its function.
 priv struct Helper { priv function: Function, priv name: str }
 
-priv fn read_closure(c: std.json.Cursor) -> Closure fails { RustImportFault, std.json.Bad } {
+priv fn read_closure(c: std.json.Cursor, r: Reader) -> Closure fails { RustImportFault, std.json.Bad } {
     let params: Vec<Handed> = []
     let list = c.field("params")?
     while list.next_elem()? is .Some(p) {
-        params.push(Handed { type: read_type_use(p.field("type")?)?, take: p.opt_str("take")? ?? "", put: p.opt_str("put")? ?? "" })
+        params.push(Handed { type: read_type_use(p.field("type")?, r)?, take: p.opt_str("take")? ?? "", put: p.opt_str("put")? ?? "" })
     }
-    let error: Option<Answered> = match c.opt_field("error")? { .Some(e) => .Some(read_answered(e)?), .None => .None }
+    let error: Option<Answered> = match c.opt_field("error")? { .Some(e) => .Some(read_answered(e, r)?), .None => .None }
     let kept: Option<Kept> = match c.opt_field("kept")? {
         .Some(k) => .Some(Kept { call: read_calls(c.field("call")?.as_str()?)?, send: k.field("send")?.as_bool()?, sync: k.field("sync")?.as_bool()? })
         .None => .None
     }
-    Closure { params, result: read_answered(c.field("result")?)?, error, kept }
+    Closure { params, result: read_answered(c.field("result")?, r)?, error, kept }
 }
 
 priv fn read_calls(call: str) -> Calls fails { RustImportFault } {
@@ -77,15 +77,15 @@ priv fn read_calls(call: str) -> Calls fails { RustImportFault } {
     }
 }
 
-priv fn read_answered(c: std.json.Cursor) -> Answered fails { RustImportFault, std.json.Bad } {
+priv fn read_answered(c: std.json.Cursor, r: Reader) -> Answered fails { RustImportFault, std.json.Bad } {
     let room = match c.opt_field("room")? { .Some(room) => room.as_bool()?, .None => false }
-    Answered { type: read_type_use(c.field("type")?)?, put: c.opt_str("put")? ?? "", room }
+    Answered { type: read_type_use(c.field("type")?, r)?, put: c.opt_str("put")? ?? "", room }
 }
 
-/// Every type that Rust hands to Blood: the results, and what closures get.
-priv fn handed_types(view: View) -> Vec<TypeUse> {
+/// Every type that Rust hands to Blood in `functions`: the results, and what closures get.
+priv fn handed_types(functions: Vec<Function>) -> Vec<TypeUse> {
     let all: Vec<TypeUse> = []
-    for f in view.functions {
+    for f in functions {
         all.push(f.result.clone())
         for p in f.params { if p.type is .Closure(c) { for h in c.view().params { all.push(h.type.clone()) } } }
     }

@@ -26,7 +26,7 @@ priv fn starting(f: Function) -> Function { Function { name: "start_${f.name}", 
 
 /// The type of the operation, its methods, and the functions that start it: `f` can be a method of what Rust lends, too.
 priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
-    let started = blood.print.escape_ident(start.type)
+    let (started, place) = (blood.print.escape_path(start.type), declared(krate, start.type))
     let type = operation_type(f, start)
     let given_types = [ "$t: std.Serde" for t in result_params(f)]
     given_types.append_move(move element_parameters(f.elements))
@@ -35,7 +35,7 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     held_types.append_move(move held_parameters(f.elements))
     let of = "`${krate.name}::${rust_name(f)}`"
     let starter = starting(f)
-    need_name("${start.type}")?
+    need_name(word_of(start.type))?
     need_function_name(krate, starter)?
 
     // The result, by `wait`: first, because it can have no place in Blood. It borrows from nothing
@@ -80,7 +80,7 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     source.push("""
 
 /// A call of $of that goes on in Rust. It ends with `wait` or `cancel`.
-pub linear struct $started${angled(held_types)} {
+pub linear struct $place${angled(held_types)} {
     priv operation: u64
     priv pin: std.Unshared
 $fields}
@@ -94,7 +94,7 @@ $fields}
     if !held.is_empty() {
         let types = held.clone()
         let result = if ended.result is .Unit { "" } else { result_text(ended.result) }
-        let failure = match (given.failure, given.back) { (.Some(e), _) => blood.print.escape_ident(e.def.name), (_, .Some(back)) => type_text(back), _ => "" }
+        let failure = match (given.failure, given.back) { (.Some(e), _) => blood.print.escape_path(e.def.name), (_, .Some(back)) => type_text(back), _ => "" }
         if failure != "" { types.push("std.Result<${if result == "" { "()" } else { result }}, $failure>") } else if result != "" { types.push(result) }
         given.returns = " -> ${group(types)}"
         given.fails_with = ""
@@ -102,7 +102,7 @@ $fields}
     source.push("""
 
 /// Waits for the result of $of.
-pub fn $started.wait$bounds(move $this: $type)${given.returns} needs { $SERVICE }${given.fails_with} {
+pub fn $place.wait$bounds(move $this: $type)${given.returns} needs { $SERVICE }${given.fails_with} {
     let $started { operation: $operation, pin: _$others } = move $this
 
 """)
@@ -114,14 +114,14 @@ pub fn $started.wait$bounds(move $this: $type)${given.returns} needs { $SERVICE 
     source.push("""
 
 /// Whether `wait` would return at once.
-pub fn $started.is_finished$bounds(this: $type) -> bool needs { $SERVICE } {
+pub fn $place.is_finished$bounds(this: $type) -> bool needs { $SERVICE } {
     let reply = $wait_for(this.operation, 0)
     assert reply.status == 0
     reply.word != 0
 }
 
 /// Waits, but not longer than `timeout`. Says whether `wait` would return at once.
-pub fn $started.wait_timeout$bounds(this: $type, timeout: std.time.Duration) -> bool needs { $SERVICE } {
+pub fn $place.wait_timeout$bounds(this: $type, timeout: std.time.Duration) -> bool needs { $SERVICE } {
     let token = std.rust.wait_begins()
     let reply = $wait_for(this.operation, std.num.max(timeout.ns, 0).to_u64())
     std.rust.wait_ends(token)
@@ -130,17 +130,17 @@ pub fn $started.wait_timeout$bounds(this: $type, timeout: std.time.Duration) -> 
 }
 
 /// The same, until the caller's task is cancelled: that ends the wait early. `None` is no limit.
-pub fn $started.wait_cancel$bounds(this: $type, timeout: std.Option<std.time.Duration>) -> bool needs { $SERVICE } {
+pub fn $place.wait_cancel$bounds(this: $type, timeout: std.Option<std.time.Duration>) -> bool needs { $SERVICE } {
     (try ${krate.wait_any}([this.pending()], timeout)) is .Ok(.Some(_))
 }
 
 /// For `${krate.wait_any}`: the operation stays as it is until then.
-pub fn $started.pending$bounds(this: $type) -> ${krate.pending} from { this } {
+pub fn $place.pending$bounds(this: $type) -> ${krate.pending} from { this } {
     ${krate.pending} { operation: this.operation, pin: std.Pinned {}, lender: ${krate.lender_of}(this, 0, 0) }
 }
 
 /// Ends the operation where it is, and drops what it has. Rust doesn't use its arguments any more when this returns.
-pub fn $started.cancel$bounds(move this: $type)${if held.is_empty() { "" } else { " -> ${group(held)}" }} needs { $SERVICE } {
+pub fn $place.cancel$bounds(move this: $type)${if held.is_empty() { "" } else { " -> ${group(held)}" }} needs { $SERVICE } {
     let $started { operation, pin: _$others } = move this
     let token = std.rust.wait_begins()
     let reply = $cancel(operation)
@@ -155,12 +155,12 @@ ${if held.is_empty() { "" } else { "    ${group(given.held)}\n" }}}
 priv fn operation_type(f: Function, start: Start) -> str {
     let types = result_params(f)
     for e in f.elements { types.push(blood.print.escape_ident(e.name)) }
-    "${blood.print.escape_ident(start.type)}${angled(types)}"
+    "${blood.print.escape_path(start.type)}${angled(types)}"
 }
 
 /// The function that starts `f`, with `self` as `by` says. Returns the types of what the operation has until it ends.
 priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) -> Vec<str> fails { RustImportFault, LeftOut } {
-    let started = blood.print.escape_ident(start.type)
+    let started = blood.print.escape_path(start.type)
     let type = operation_type(f, start)
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
@@ -195,7 +195,7 @@ priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut strea
     source.push("""
 
 /// Starts `${krate.name}::${rust_name(f)}` and doesn't wait for it.
-pub fn ${function_path(starting(f), by)}${Call.signature(call)} -> $type$from needs { $SERVICE } {
+pub fn ${function_path(krate, starting(f), by)}${Call.signature(call)} -> $type$from needs { $SERVICE } {
 
 """)
     for line in call.before { source.push("    $line\n") }

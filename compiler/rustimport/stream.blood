@@ -65,7 +65,7 @@ priv fn stream_name(type: TypeUse) -> str {
         .Duration => "duration"
         .Ordering => "Ordering"
         .Text | .OwnedText => "str"
-        .Named { name, .. } => if name.contains("_") || name.byte(0) >= 97 { "${name.len()}$name" } else { name.clone() }
+        .Named { name, .. } => if name.contains("_") || name.contains(".") || name.byte(0) >= 97 { "${name.len()}${name.replace(".", "__0")}" } else { name.clone() }
         .Option(some) => "Option_${stream_name(some.view())}"
         .List { of, flat } => "${if flat { "Block" } else { "Vec" }}_${stream_name(of.view())}"
         .Boxed(of) => "Box_${stream_name(of.view())}"
@@ -180,6 +180,7 @@ priv fn leave_out_holders(index: Map<str, u64>, mut types: Vec<Known>) fails { R
 /// Fails if the source lacks a type that a value of `type` has. What a type of the crate holds was looked at before.
 priv fn need_streamed(krate: Crate, type: TypeUse) fails { RustImportFault, LeftOut } {
     if krate.streams is .None { fail bad_view("a value crosses in a stream, and it has no `stream`") }
+    if krate.streams is .Some(StreamNames { stack: .None, .. }) && is_deep(krate, type) { fail bad_view("a type holds itself, and the `stream` has no `stack`") }
     let names: Set<str> = Set.new()
     put_named(type, mut names)
     for name in names.items_view() {
@@ -268,7 +269,7 @@ priv fn Streaming.reader(mut s: Streaming, krate: Crate, names: StreamNames, typ
         ]
         .Named { name, .. } => {
             let .Some(i) = krate.index.lookup(name) else { return [] }
-            let made = blood.print.escape_ident(name)
+            let made = blood.print.escape_path(name)
             match krate.types[i].def.kind {
                 .Struct { fields } => {
                     let values: Vec<str> = []
@@ -300,7 +301,7 @@ priv fn zero_of(type: TypeUse) -> str { match type { .Scalar("bool") => "false",
 priv fn variant_name(v: Variant) -> str { blood.print.escape_path("T.${v.name}")[1..].clone() }
 
 /// The function that lends a list of `element`.
-priv fn lend_block(names: StreamNames, element: str) -> str { "${names.lend_words}_${plain_name(element)}" }
+priv fn lend_block(names: StreamNames, element: str) -> str { "${names.lend_words}_${plain_name(element).replace(".", "__0")}" }
 
 // ---- writing
 

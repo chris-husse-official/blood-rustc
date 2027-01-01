@@ -446,9 +446,11 @@ priv fn rust_checkout() -> (str, str) needs { std.os.Libc, std.sys.Fs, std.sys.P
 }
 
 /// The pins of a program compiled from the view that `repo` has now.
-priv fn rust_pins(repo: str) -> Vec<RustPin> needs { std.sys.Fs } {
-    let view = "rust-out/view.bview.json"
-    [RustPin { view, digest: blood.file_digest(std.sys.Fs.read_text("$repo/$view") ?? "") }]
+priv fn rust_pins(repo: str) -> Vec<RustPin> needs { std.sys.Fs } { rust_pins_of(repo, ["rust-out/view.bview.json"]) }
+
+/// The same of one compiled from `views`.
+priv fn rust_pins_of(repo: str, views: [str]) -> Vec<RustPin> needs { std.sys.Fs } {
+    [RustPin { view: view.clone(), digest: blood.file_digest(std.sys.Fs.read_text("$repo/$view") ?? "") } for view in views]
 }
 
 /// What a link of `repo` for `target` is refused with, or `""`, when nothing changed since the capture.
@@ -625,6 +627,25 @@ test "missing_rust_out_refused" {
         assert rust_says(rust_refusal(repo, RUST_LINUX), "rust-out/libblood_rust.a: is missing")
         std.sys.Fs.remove("$repo/rust-out/view.bview.json")?
         assert rust_says(rust_refusal(repo, RUST_LINUX), "rust-out/view.bview.json: is missing")
+    }
+}
+
+/// A program is compiled from the views of all crates in a library, and each has to describe the library that is linked.
+test "every_crate_of_a_library_is_checked" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let (dir, repo) = rust_checkout()?
+        defer { std.os.remove_all(dir) ?? () }
+        let solid = std.sys.Fs.read_text("$repo/rust-out/view.bview.json")?.replace("\"crate\": \"geom\"", "\"crate\": \"solid\"").replace("\"path\": \"", "\"path\": \"../")
+        let place = "rust-out/solid/view.bview.json"
+        let views = ["rust-out/view.bview.json", place.clone()]
+        blood.drive.b2b_put(repo, place, solid)
+        assert rust_refusal_of(repo, RUST_LINUX, rust_pins_of(repo, views)) == ""
+        assert rust_refusal(repo, RUST_LINUX).contains("$place: changed during the build: run it again")
+        blood.drive.b2b_put(repo, place, solid.replace("\"lib_digest\": \"", "\"lib_digest\": \"0"))
+        assert rust_says(rust_refusal_of(repo, RUST_LINUX, rust_pins_of(repo, views)), "libblood_rust.a: is not the library its view describes")
+        blood.drive.b2b_put(repo, place, solid.replace("\"digest\": \"", "\"digest\": \"0"))
+        assert rust_says(rust_refusal_of(repo, RUST_LINUX, rust_pins_of(repo, views)), "has changed since the library was built")
     }
 }
 

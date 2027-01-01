@@ -261,3 +261,20 @@ test "def-projected field over an enum seals priv variants, priv payloads, and l
     d.exprs[0] = .Field { field: "Held", base: std.meta.Expr { id: 99 } }
     assert privacy_seals_under(d, pt_one(true, true, true)).len() == 0
 }
+
+priv fn pt_home(pkg: str, ns: str, trust: blood.PackageTrust) -> PrivacyHome { PrivacyHome { pkg, ns, path: "view.bview.json", binding: "Point", trust: .Some(trust) } }
+
+/// Source that is rendered for Rust crates is at home in all of it, and nothing else gains anything by that.
+test "the packages of Rust crates open each other's types, and nobody else does" {
+    let point = pt_home("rust-out", "geom.flat", .RustImport)
+    for (pkg, ns) in [("rust-out", "geom"), ("rust-out", "geom.flat"), ("rust-out/solid", "solid")] { assert privacy_same_home(pt_home(pkg, ns, .RustImport), point) }
+    // Not even code that claims the package and the namespace of one.
+    for trust in [blood.PackageTrust.User, .Compiler, .Std] {
+        for (pkg, ns) in [("src", "app"), ("rust-out/solid", "geom.flat"), ("rust-out", "geom")] {
+            assert !privacy_same_home(pt_home(pkg, ns, trust), point) && !privacy_same_home(point, pt_home(pkg, ns, trust))
+        }
+        assert !privacy_rust_home(.Some(trust), .Some(.RustImport)) && !privacy_rust_home(.Some(.RustImport), .Some(trust))
+    }
+    assert !privacy_rust_home(.None, .Some(.RustImport)) && !privacy_rust_home(.Some(.RustImport), .None) && !privacy_rust_home(.None, .None)
+    assert !privacy_same_home(PrivacyHome { binding: "", ..point }, point)
+}

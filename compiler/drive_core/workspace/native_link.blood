@@ -59,7 +59,7 @@ pub fn pkg_manifest_hash(mut disk: Disk, root: str) -> blood.Hash needs { std.os
     } else {
         bytes.push(0u8)
     }
-    for view_path in pkg_rust_view_paths(mut disk, clean, shape.dirs) {
+    for view_path in pkg_rust_places(mut disk, clean, shape.dirs).views {
         bytes.push(5u8)
         pkg_put_str(view_path, mut bytes)
         let full = join_root_rel(clean, view_path)

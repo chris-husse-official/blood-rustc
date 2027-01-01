@@ -28,9 +28,8 @@ priv fn k2_cand_visible(defs: Vec<K2Def>, fi: u64, c: K2MethodCand) -> bool {
         let caller = defs[fi]
         let owner = defs[orow]
         return blood.resolve.privacy_same_home(
-            blood.resolve.PrivacyHome { pkg: caller.name.pkg, ns: caller.name.ns, path: caller.path, binding: caller.display },
-            blood.resolve.PrivacyHome { pkg: owner.name.pkg, ns: owner.name.ns, path: owner.path, binding: owner.display },
-            .Some(caller.trust),
+            blood.resolve.PrivacyHome { pkg: caller.name.pkg, ns: caller.name.ns, path: caller.path, binding: caller.display, trust: .Some(caller.trust) },
+            blood.resolve.PrivacyHome { pkg: owner.name.pkg, ns: owner.name.ns, path: owner.path, binding: owner.display, trust: .Some(owner.trust) },
         )
     }
     true

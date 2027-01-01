@@ -3,7 +3,7 @@ namespace blood.rustimport
 
 /// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
 priv fn demo_view(types: str, functions: str) -> str {
-    "{\"schema_version\": 8, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+    "{\"schema_version\": 9, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
 }
 
 /// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
@@ -790,7 +790,7 @@ pub fn check() -> std.Result<(), u64> needs { Rust } {
 test "rejects_bad_schema" {
     let view = demo_view("", "")
     assert refusal(view) == "rendered"
-    assert refusal(view.replace("\"schema_version\": 8", "\"schema_version\": 9")) == "bad view: schema_version 9, and this Blood reads 8"
+    assert refusal(view.replace("\"schema_version\": 9", "\"schema_version\": 10")) == "bad view: schema_version 10, and this Blood reads 9"
     assert refusal("{").starts_with("bad view: ")
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
@@ -939,4 +939,91 @@ test "a call can change a text or a list of numbers" {
         "Rust.fill(text_bytes(line), line.len(), mut line_words, sizes, sizes.len(), mut sizes_words)\n    line = std.rust.text(line_words[0], line_words[1], line_words[2])\n    sizes = std.rust.vec<u16>(sizes_words[0], sizes_words[1], sizes_words[2])\n    assert reply.status == 0\n"
         "fill(@ptr a0: [u8], a0_len: u64, @ptr mut a0_out: [u64], @ptr a1: [u16], a1_len: u64, @ptr mut a1_out: [u64]) -> Reply"
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+/// A view of `demo` with the object `flat.Rope`, and `flat.deep.line`, which takes one and gives one.
+priv fn modules_view() -> str {
+    let types = "{\"name\": \"flat.Rope\", \"kind\": \"object\", \"size\": 12, \"drop\": \"__blood_demo__flat__0Rope__drop\"}"
+    let line = demo_fn("", "line", demo_param("flat", demo_ref("flat.Rope", false)), demo_returns(demo_named("flat.Rope")))
+    demo_view(types, line.replace("\"name\": \"line\"", "\"module\": \"flat.deep\", \"name\": \"line\"").replace("demo__line", "demo__flat__0deep__line"))
+}
+
+/// An item of a module is declared with its whole path, and named by its path in the crate. The parameter `flat` would hide
+/// the module.
+test "modules_are_namespaces" {
+    let source = render(modules_view())?.source
+    for part in [
+        "\npriv struct demo.flat.RopeRaw { priv words: [u64; 2] }\n"
+        "\n/// `demo::flat::Rope`, in storage that Blood owns. `release` drops it.\npub linear struct demo.flat.Rope {\n    priv cell: std.Box<flat.RopeRaw>\n"
+        "\npub fn demo.flat.Rope.release(move this: flat.Rope) needs { Rust } {\n    let flat.Rope { cell, pin: _ } = move this\n    let reply = Rust.flat__0Rope__drop("
+        "\n/// `demo::flat::deep::line`\npub fn demo.flat.deep.line(flat_: flat.Rope) -> flat.Rope needs { Rust } {\n"
+        "priv fn flat__0deep__line(@ptr mut slot: [flat.RopeRaw], @ptr a0: [flat.RopeRaw]) -> Reply = \"__blood_demo__flat__0deep__line\""
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+/// A function can have the name of a module, as in Rust, and not that of a type beside it.
+test "a_function_named_like_a_module" {
+    let plain = "{\"name\": \"flat.Size\", \"kind\": \"struct\", \"fields\": []}"
+    let r = render(demo_view(plain, demo_fn("", "flat", "", demo_returns(demo_named("flat.Size")))))?
+    assert r.skipped.is_empty() && r.source.contains("\npub fn flat() -> flat.Size needs { Rust } {")
+    let same = demo_fn("", "Size", "", demo_returns(UNIT)).replace("\"name\"", "\"module\": \"flat\", \"name\"")
+    assert why_skipped(render(demo_view(plain, same))?, "flat::Size") == "has the name of an exposed type"
+}
+
+test "module_names" {
+    for name in ["std", "str", "u8", "Rust"] {
+        let r = render(modules_view().replace("\"flat.Rope\"", "\"$name.Rope\""))?
+        assert why_skipped(r, "$name::Rope") == "is in a module called `$name`, a name that Blood uses itself"
+        assert why_skipped(r, "flat::deep::line") == "uses `$name.Rope`, which is left out"
+        let r = render(modules_view().replace("\"flat.deep\"", "\"flat.$name\""))?
+        assert why_skipped(r, "flat::$name::line") == "is in a module called `$name`, a name that Blood uses itself"
+    }
+    // Where Blood writes it behind a dot, a keyword is a name as any other.
+    assert render(modules_view().replace("\"flat.Rope\"", "\"match.Rope\""))?.source.contains("\npub linear struct demo.match.Rope {")
+    for name in ["", ".flat", "flat.", "flat..deep", "flat deep", "flat.0"] {
+        assert refusal(modules_view().replace("\"flat.deep\"", "\"$name\"")) == "bad view: `$name` is not a Rust name"
+    }
+    let method = demo_fn("Rope", "text", "", demo_returns(UNIT)).replace("\"name\"", "\"module\": \"flat\", \"name\"")
+    assert refusal(demo_view(OPAQUE, method)) == "bad view: `text` is a method of `Rope`, and in the module `flat`"
+}
+
+/// What a crate has for the types of another one is private and its own. The types themselves it doesn't declare.
+test "types_of_another_crate" {
+    let size = "{\"name\": \"flat.Size\", \"kind\": \"struct\", \"fields\": [{\"name\": \"w\", \"type\": $U64}, {\"name\": \"h\", \"type\": $U64}]}"
+    let other = demo_view("$size, $OPAQUE", "").replace("demo", "geom")
+    let foreign: fn(str) -> str = { name => "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"$name\"}" }
+    let view = demo_view("", "${demo_fn("", "size", "", demo_returns(foreign("flat.Size")))}, ${demo_fn("", "cut", demo_param("rope", foreign("Rope")), demo_returns(UNIT))}")
+    let source = render(view, [other.clone()])?.source
+    for part in [
+        "\npub fn size() -> geom.flat.Size needs { Rust } {"
+        "\npriv fn decode_geom_flat_Size(words: [u64], at: u64) -> geom.flat.Size {\n    geom.flat.Size { w: words[at], h: words[at + 1] }\n}\n"
+        "\npub fn cut(move rope: geom.Rope) needs { Rust } {\n    let geom.Rope { cell: rope_cell, pin: _ } = move rope\n"
+        "priv fn cut(@ptr mut a0: [geom.RopeRaw]) -> Reply"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+    assert !source.contains("struct geom") && !source.contains("struct flat") && !source.contains("release")
+    // Only the other crates of a library make storage for the objects of this one.
+    assert render(other)?.source.contains("\npriv struct RopeRaw {") && render(other, [view.clone()])?.source.contains("\npub struct RopeRaw {")
+    assert refusal(view) == "bad view: the type `geom.flat.Size` is not among its types"
+}
+
+/// What Rust lends of an object is declared where the object is, also if only another crate lends one.
+test "another_crate_lends_an_object" {
+    let other = demo_view(OPAQUE, "").replace("demo", "geom")
+    let of = "{\"kind\": \"ref\", \"mut\": false, \"to\": {\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"Rope\"}}"
+    let view = demo_view("", demo_fn("", "same", demo_param("rope", of), "\"result\": $of, \"error\": null, \"borrows\": [[{\"param\": 0}]]"))
+    let source = render(view, [other.clone()])?.source
+    assert source.contains("\npub fn same<T0: geom.AnyRope + ?std.Discard>(rope: T0) -> geom.RopeRef from { rope } needs { Rust } {")
+    assert source.contains("\npriv fn ref_geom_Rope(lender_0: view str, address: u64) -> geom.RopeRef {")
+    assert !render(other)?.source.contains("RopeRef") && render(other, [view.clone()])?.source.contains("\npub struct RopeRef {")
+}
+
+test "crates_of_a_library_that_cannot_be_told_apart" {
+    let bad: fn([str]) -> str = { others => try { render(demo_view("{\"name\": \"geom.Rope\", \"kind\": \"inline\", \"size\": 8}", ""), others)?; "" } catch {
+        RustImportFault.BadView { at } => at
+        RustImportFault.Unsupported { item, why } => "$item: $why"
+    } }
+    assert bad([demo_view("", "")]) == "two crates of the library are called `demo`"
+    assert bad([demo_view("", "").replace("demo", "ge.om")]) == "`ge.om` is not a Rust name"
+    // The module `geom` of this crate has what the crate `geom` has.
+    assert bad([demo_view(OPAQUE, "").replace("demo", "geom")]) == "two types are called `geom.Rope`"
 }

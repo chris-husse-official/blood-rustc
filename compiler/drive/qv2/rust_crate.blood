@@ -49,7 +49,7 @@ priv fn capture_rust_view(
     try {
         let target = blood.drive_core.Target.parse(if program.target == "" { blood.drive_core.host_target_triple() } else { program.target.clone() })?
         let view = blood.drive_core.pkg_rust_view(mut disk, root, program, path, target)?
-        let rendered = blood.rustimport.render(view.text)?
+        let rendered = blood.rustimport.render(view.text, view.others)?
         for s in view.skipped { rust.not_imported.push(NotImported.new(view.r#crate, s.item, s.reason)) }
         for s in rendered.skipped { rust.not_imported.push(NotImported.new(view.r#crate, s.item, s.why)) }
         rust.pins.push(view.pin.clone())

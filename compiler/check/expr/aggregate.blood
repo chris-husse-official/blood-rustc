@@ -455,7 +455,7 @@ priv fn agg_build_sealed(env: Env, slot: blood.SlotPath, at: blood.Site) -> bool
     let row = row_of(env, slot, at)?
     if row >= env.sigs.names.len() || env.sigs.names[row] == "" { return false }
     let target = env.sigs.names[row]
-    !(assign_same_pkg(env, row) && blood.resolve.privacy_at_home(env.own_ns, env_row_ns(env, row)) && blood.resolve.privacy_name_realm_trusted(env.path, env.home, target, env.trust))
+    !env_rust_home(env, row) && !(assign_same_pkg(env, row) && blood.resolve.privacy_at_home(env.own_ns, env_row_ns(env, row)) && blood.resolve.privacy_name_realm_trusted(env.path, env.home, target, env.trust))
 }
 
 /// Whether a `priv` field of `owner` is sealed for `access`: reads follow the package rule, writes

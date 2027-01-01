@@ -30,13 +30,23 @@
 /// - An `async` function that was started goes on after the call: see [[put_operation]].
 /// - Status 2, a panic in Rust, always traps, and nothing is read from its result.
 /// - The wrappers are `priv`: no other code can call one with storage of its own making.
+/// - The namespaces of a crate, and the crates of a library, open each other's types:
+///   [[blood.resolve.privacy_rust_home]]. No other code is in their packages.
+///
+/// A module of the crate is a namespace: `flat::Point` is `geom.flat.Point`. All of a crate is in one block of the source,
+/// where each item of a module is declared with its full path ([[declared]]), and everything is called by its path in the
+/// crate. So a module can have the name of the crate. The service, and what no user names, is at the top.
+///
+/// A crate takes and gives the types of another one in the same library as they are, `geom.flat.Point`. Only the crate that
+/// has a type declares it and its functions, and every other one has private functions of its own for the words and the bytes
+/// of its values: see [[put_foreign]].
 ///
 /// Rust encodes and decodes every plain value as words, so no layout is worked out here. The only sizes are
 /// those of the storage, which the view gives.
 namespace blood.rustimport
 
 /// The service in the rendered namespace: `needs { geom.Rust }`. Named alike for every crate, so that it
-/// doesn't change with the types a crate exposes.
+/// doesn't change with the types a crate exposes. All modules of a crate share it.
 priv const SERVICE: str = "Rust"
 
 /// A plain argument or a `Copy` object of more words than this is passed as a pointer to them. The driver knows the same
@@ -51,7 +61,7 @@ pub struct Rendered {
     pub skipped: Vec<Skipped>
 }
 
-/// An item of the crate that Blood doesn't get, by its Rust name (`Polygon::name`), and why.
+/// An item of the crate that Blood doesn't get, by its path in Rust (`flat::Polygon::name`), and why.
 pub struct Skipped { pub item: str, pub why: str }
 
 /// Why the item being rendered has no place in the source.
@@ -60,10 +70,15 @@ priv struct LeftOut { priv why: str }
 priv struct Crate {
     priv name: str
     priv types: Vec<Known>
+    /// Whether the library has other crates, which make storage for the types of this one.
+    priv is_shared: bool
     /// Where each type is in `types`.
     priv index: Map<str, u64>
     /// Names the bodies use, which no parameter may hide.
     priv heads: Set<str>
+    /// The first part of each path with a dot: a module, or another crate. A function may have the name of one, but no
+    /// parameter may hide it.
+    priv scopes: Set<str>
     /// The function that lends the bytes of a `str`.
     priv text_bytes: str
     /// The struct that every wrapper returns.
@@ -104,6 +119,8 @@ priv struct Known {
     priv left_out: Option<str>
     /// The struct of an object's storage.
     priv raw: str
+    /// What the names of its functions are made from: its own name at the top of the crate, and a word else.
+    priv stem: str
     priv decode: str
     priv encode: str
     /// Whether Rust lends such an object as `&`, and as `&mut`. Then the names in [[lent_names]] are taken.
@@ -111,15 +128,17 @@ priv struct Known {
     priv is_lent_mut: bool
 }
 
-/// The Blood source for the view `view_text`. The same view gives the same source, byte for byte.
-pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
-    let view = read_view(view_text)?
+/// The Blood source for the view `view_text`. `others` are the views of the other crates in the library. The same views
+/// give the same source, byte for byte.
+pub fn render(view_text: str, others: [str] = []) -> Rendered fails { RustImportFault } {
+    let view = read_library(view_text, others)?
     let krate = know_crate(view)?
     let skipped: Vec<Skipped> = []
     let source = "/// What the Rust crate `${krate.name}` exposes, rendered from its view.\nnamespace ${blood.print.escape_path(krate.name)}\n"
     let ops: Vec<str> = []
     for known in krate.types {
-        if known.left_out is .Some(why) { skipped.push(Skipped { item: known.def.name.clone(), why: why.clone() }) }
+        if known.def.is_foreign { continue }
+        if known.left_out is .Some(why) { skipped.push(Skipped { item: rust_path(known.def.name), why: why.clone() }) }
         else { put_type(krate, known, mut source, mut ops)? }
     }
     let streaming = Streaming {}
@@ -130,7 +149,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
             // What Rust lends of an object has its methods, too: as `&` those with `&self`.
             for by in lent_forms(krate, f)? { put_function(krate, f, by, mut streaming, mut source, mut ops)? }
             if ending(f) is .Some(own) {
-                if view.functions.any({ other => other.owner == own.owner && other.name == own.name }) {
+                if view.functions.any({ other => other.owner == own.owner && other.module == own.module && other.name == own.name }) {
                     skipped.push(Skipped { item: rust_name(own), why: "the crate has another function of this name" })
                 } else {
                     put_function(krate, own, .Own, mut streaming, mut source, mut ops)?
@@ -152,11 +171,12 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     put_helpers(krate, mut streaming, mut source, mut ops)?
     put_streams(krate, mut streaming, mut source, mut ops)
     put_values(krate, mut source, mut ops)?
+    put_foreign(krate, mut source)?
     // The functions above call these by names that nothing else has.
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { source.push(place_source(krate)) }
-    if handed_types(view).any({ type => lent_parts(type).any(is_places) }) { source.push(places_source(krate)) }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { source.push(values_source(krate)) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { source.push(place_source(krate)) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any(is_places) }) { source.push(places_source(krate)) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { source.push(values_source(krate)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
     if !view.exact.is_empty() && source.contains("${krate.size_of}<") { source.push(size_source(krate, view.exact)) }
@@ -212,6 +232,9 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         }
     }
     let index: Map<str, u64> = Map.new()
+    let scopes: Set<str> = Set.new()
+    for t in view.types { put_scope(t.name, mut scopes) }
+    for f in view.functions { if f.module != "" { put_scope("${f.module}.", mut scopes) } }
     let heads: Set<str> = Set.new()
     heads.insert("std")
     heads.insert(SERVICE.clone())
@@ -221,9 +244,9 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         index.insert(t.clone(), i)
         heads.insert(t.clone())
     }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { heads.insert(PLACE.clone()) }
-    if handed_types(view).any({ type => lent_parts(type).any(is_places) }) { heads.insert(PLACES.clone()) }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { heads.insert(VALUES.clone()) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { heads.insert(PLACE.clone()) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any(is_places) }) { heads.insert(PLACES.clone()) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { heads.insert(VALUES.clone()) }
     for f in view.functions {
         let .Some(start) = f.start else { continue }
         if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
@@ -231,20 +254,25 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     }
     // A generated name also keeps clear of the free functions.
     let taken = heads.clone()
-    for f in view.functions { if f.owner is .None { taken.insert(f.name.clone()) } }
+    for scope in scopes.items_view() { taken.insert(scope.clone()) }
+    for f in view.functions { if f.owner is .None { taken.insert(in_module(f.module, f.name)) } }
+    for raw in view.raws.values() { taken.insert(raw.clone()) }
+    let (lent, lent_as_mut) = (lent_objects(view, false), lent_objects(view, true))
     let types: Vec<Known> = []
     for def in view.types {
         let (words, left_out): (u64, Option<str>) = try { (plain_words(view, index, def, 0)?, .None) } catch {
             LeftOut { why } => (0, .Some(why))
             _ => ?
         }
+        let stem = if def.name.contains(".") { fresh(mut taken, word_of(def.name)) } else { def.name.clone() }
         types.push(Known {
             def: def.clone(), words, left_out,
-            raw: fresh(mut taken, "${def.name}Raw"),
-            decode: fresh(mut taken, "decode_${def.name}"),
-            encode: fresh(mut taken, "encode_${def.name}"),
-            is_lent: is_lent(view, index, def, false),
-            is_lent_mut: is_lent(view, index, def, true)
+            raw: blood.print.escape_path(view.raws.get_cloned(def.name) ?? ""),
+            decode: fresh(mut taken, "decode_$stem"),
+            encode: fresh(mut taken, "encode_$stem"),
+            stem,
+            is_lent: lent.contains(def.name) && can_lend(index, def, false),
+            is_lent_mut: lent_as_mut.contains(def.name) && can_lend(index, def, true)
         })
     }
     leave_out_holders(index, mut types)?
@@ -265,11 +293,11 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     let lends: Vec<LendName> = [LendName { type: "[$lender]", name: lender_of.clone() }]
     // What a value keeps of its owner is an empty text.
     let lent: Vec<TypeUse> = [.Text]
-    for handed in handed_types(view) { for part in lent_parts(handed) { if !(part is .Ref { .. } || is_value_slice(part) || is_places(part)) { lent.push(part.clone()) } } }
+    for handed in handed_types(view.functions) { for part in lent_parts(handed) { if !(part is .Ref { .. } || is_value_slice(part) || is_places(part)) { lent.push(part.clone()) } } }
     for type in lent {
         let text = result_text(type)
         if lends.any({ l => l.type == text }) { continue }
-        let own = fresh(mut taken, if type is .Slice { element, .. } { "lend_${plain_name(type_text(element.view()))}" } else { "lend_str" })
+        let own = fresh(mut taken, if type is .Slice { element, .. } { "lend_${word_of(type_text(element.view()))}" } else { "lend_str" })
         heads.insert(own.clone())
         lends.push(LendName { type: text, name: own })
     }
@@ -280,7 +308,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
             if s.stack is .Some(stack) {
                 let rest = symbol_rest(name, stack.symbol)
                 if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `${stack.symbol}` is not one of `$name`") }
-            } else if view.types.any({ t => t.is_recursive }) { fail bad_view("a type holds itself, and the `stream` has no `stack`") }
+            } else if view.types.any({ t => t.is_recursive && !t.is_foreign }) { fail bad_view("a type holds itself, and the `stream` has no `stack`") }
             .Some(StreamNames {
                 received: head(mut taken, mut heads, "Received"), sent: head(mut taken, mut heads, "Sent"),
                 lend_words: head(mut taken, mut heads, "lend_words"), lend_texts: head(mut taken, mut heads, "lend_texts"),
@@ -303,7 +331,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     let apart = "called_"
     while taken.items().any({ t => t.starts_with(apart) }) || view.functions.any({ f => f.params.any({ p => p.name.starts_with(apart) }) }) { apart.push("_") }
     let size_of = if view.exact.is_empty() { "std.rust.size_of" } else { head(mut taken, mut heads, "size_of") }
-    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), pending, wait_any, lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values, size_of }
+    Crate { name, types, is_shared: view.is_shared, index, heads, scopes, text_bytes, reply, operations: view.operations.clone(), pending, wait_any, lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values, size_of }
 }
 
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
@@ -321,15 +349,36 @@ priv fn head(mut taken: Set<str>, mut heads: Set<str>, wanted: str) -> str {
     name
 }
 
+/// Adds what `path` begins with, if it has a dot.
+priv fn put_scope(path: str, mut scopes: Set<str>) {
+    let end = path.find(".") ?? return
+    let _ = scopes.insert(path[..end].clone())
+}
+
+/// `path` as a part of a name.
+priv fn word_of(path: str) -> str { plain_name(path).replace(".", "_") }
+
+/// `path` as Rust writes it.
+priv fn rust_path(path: str) -> str { path.replace(".", "::") }
+
+/// `path` where the source declares it. A name without a dot is one of the crate's namespace, and one with a dot would be
+/// outside of it.
+priv fn declared(krate: Crate, path: str) -> str {
+    blood.print.escape_path(if path.contains(".") { "${krate.name}.$path" } else { path.clone() })
+}
+
+/// Whether Blood uses `name` itself where a type or a module has its name.
+priv fn is_builtin(name: str) -> bool {
+    blood.codec.scalar_spelled(name) is .Some(_) || ["bool", "str", "std", SERVICE].any({ own => name == own })
+}
+
 /// The words of a plain value of type `def`, 0 for an object and for one that crosses in a stream. Fails for a type that Blood can't have.
 priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
     if depth > view.types.len() { fail bad_view("the plain type `${def.name}` holds itself") }
-    let builtin = blood.codec.scalar_spelled(def.name) is .Some(_) || def.name == "bool" || def.name == "str"
-    if builtin || def.name == SERVICE || def.name == "std" {
-        fail LeftOut { why: "Blood uses this name itself: expose the type under another one" }
-    }
+    need_module(module_of(def.name))?
+    if is_builtin(leaf_of(def.name)) { fail LeftOut { why: "Blood uses this name itself: expose the type under another one" } }
     // The longest name made from it.
-    need_name("decode_${def.name}")?
+    need_name("decode_${word_of(def.name)}")?
     match def.kind {
         .Object { .. } | .Inline { .. } => 0
         .Struct { fields } => fields_words(view, index, fields, depth, def.is_streamed)?
@@ -396,6 +445,15 @@ priv fn array_words(each: u64, len: u64) -> u64 fails { RustImportFault } {
 
 priv fn need_name(name: str) fails { LeftOut } {
     if !blood.codec.nominal_ident_ok(name) { fail LeftOut { why: "`$name` cannot be a name in Blood" } }
+}
+
+/// Whether the source can have a namespace for `module`.
+priv fn need_module(module: str) fails { LeftOut } {
+    if module == "" { return }
+    for part in module.split(".") {
+        need_name("_$part")?
+        if is_builtin(part) { fail LeftOut { why: "is in a module called `$part`, a name that Blood uses itself" } }
+    }
 }
 
 priv fn type_at(index: Map<str, u64>, name: str) -> u64 fails { RustImportFault } {
@@ -484,35 +542,35 @@ pub fn Crate.known(krate: Crate, name: str) -> view Known from { krate } fails {
 // ---- types
 
 priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
-    let name = blood.print.escape_ident(known.def.name)
-    let doc = if known.def.is_message { "\n/// The error `${known.def.name}` of `${krate.name}`, of which Rust gives the text." }
-        else { "\n/// `${krate.name}::${known.def.name}`" }
+    let (name, place) = (blood.print.escape_path(known.def.name), declared(krate, known.def.name))
+    let doc = if known.def.is_message { "\n/// The error `${rust_path(known.def.name)}` of `${krate.name}`, of which Rust gives the text." }
+        else { "\n/// `${krate.name}::${rust_path(known.def.name)}`" }
     let itself: TypeUse = .Named { name: known.def.name.clone(), of: [] }
     let is_copy = if known.def.is_streamed { is_copied(krate, itself) } else { !owns_list(krate, itself) }
     let derives = "@derive(${if is_copy { "std.Copy, " } else { "" }}std.Eq${if known.def.is_key { ", std.Ord, std.Hash" } else { "" }})"
     match known.def.kind {
         .Struct { fields } => {
             let attrs = if is_c_struct(krate, known.def) { "@repr(C) $derives" } else { derives }
-            source.push("$doc\n$attrs\npub struct $name {")
+            source.push("$doc\n$attrs\npub struct $place {")
             for f in fields { source.push("\n    pub ${field_name(f)}: ${type_text(f.type)}") }
             source.push(if fields.is_empty() { "}\n" } else { "\n}\n" })
             if !known.def.is_streamed { put_struct_words(krate, known, fields, mut source)? }
         }
         .Enum { variants } => {
-            source.push("$doc\n$derives\npub enum $name {\n")
+            source.push("$doc\n$derives\npub enum $place {\n")
             for v in variants { source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { f, _ => type_text(f.type) })}\n") }
             source.push("}\n")
             if !known.def.is_streamed { put_enum_words(krate, known, variants, mut source)? }
         }
         .Object { size, align, drop, .. } => {
             put_storage(krate, known, size, align, "@repr(C)", mut source)
-            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name${angled(held_parameters(known.def.elements))} {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
+            source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $place${angled(held_parameters(known.def.elements))} {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
             let rest = lender_fields(known, { _ => "_" })
             let op = op_name(krate, drop)?
             source.push("""
 
 /// Drops the Rust value and frees its storage.
-pub fn $name.release${angled(element_parameters(known.def.elements))}(move this: ${name}${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}) needs { $SERVICE } {
+pub fn $place.release${angled(element_parameters(known.def.elements))}(move this: ${name}${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}) needs { $SERVICE } {
     let $name { cell, pin: ${if is_shared(known) { "pin" } else { "_" }}$rest } = move this
 ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(${if known.def.elements.is_empty() { "" } else { "${element_sizes(krate, known.def.elements)}, " }}mut cell.view_of_mut())
     assert reply.status == 0
@@ -521,13 +579,13 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
 """)
             ops.push("priv fn ${blood.print.escape_ident(op)}(${if known.def.elements.is_empty() { "" } else { "sizes: u64, " }}@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
             put_end(known, mut source)
-            if known.is_lent || known.is_lent_mut { put_any(known, mut source) }
+            if known.is_lent || known.is_lent_mut { put_any(krate, known, mut source) }
             if known.is_lent { put_ref(krate, known, mut source) }
             if known.is_lent_mut { put_mut(krate, known, mut source) }
         }
         .Inline { size, align, .. } => {
             put_storage(krate, known, size, align, "@repr(C) @derive(std.Copy)", mut source)
-            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name${angled(held_parameters(known.def.elements))} {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
+            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $place${angled(held_parameters(known.def.elements))} {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
         }
     }
 }
@@ -539,7 +597,7 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
 /// Only what may be in a container has it: see [[HELD]].
 priv fn put_end(known: Known, mut source: str) {
     if !is_shared(known) || known.def.lifetimes > 0 { return }
-    let name = blood.print.escape_ident(known.def.name)
+    let name = blood.print.escape_path(known.def.name)
     let type = "$name${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}"
     source.push("impl${angled(element_parameters(known.def.elements))} std.Ends for $type {\n    fn end(move x: $type) { provide { $SERVICE } { $name.release(move x) } }\n}\n")
 }
@@ -552,7 +610,7 @@ priv fn put_storage(krate: Crate, known: Known, size: u64, align: u64, attrs: st
     let is_bytes = is_ever_lent(known)
     let aligned = if is_bytes || align > 8 { "@align($align) " } else { "" }
     let field = if is_bytes { "bytes: [i8; ${8 * storage_words(size)}]" } else { "words: [u64; ${storage_words(size)}]" }
-    source.push("\n/// Storage for a `${krate.name}::${known.def.name}`. Its padding is undefined.\n$aligned$attrs\npriv struct ${known.raw} { priv $field }\n")
+    source.push("\n/// Storage for a `${krate.name}::${rust_path(known.def.name)}`. Its padding is undefined.\n$aligned$attrs\n${if krate.is_shared { "pub" } else { "priv" }} struct ${declared(krate, plain_name(known.raw))} { priv $field }\n")
 }
 
 priv fn storage_words(size: u64) -> u64 { std.num.max(1, size / 8 + (if size % 8 == 0 { 0 } else { 1 })) }
@@ -627,7 +685,7 @@ priv fn type_text(type: TypeUse) -> str {
         .Option(some) => "std.Option<${type_text(some.view())}>"
         .Bound(some) => "std.Bound<${type_text(some.view())}>"
         .Parts { .. } => result_text(type)
-        .Named { name, of } => "${blood.print.escape_ident(name)}${angled([blood.print.escape_ident(p) for p in of])}"
+        .Named { name, of } => "${blood.print.escape_path(name)}${angled([blood.print.escape_ident(p) for p in of])}"
         .Element(name) => blood.print.escape_ident(name)
         .ElementList(name) => "std.Vec<${blood.print.escape_ident(name)}>"
         .Rows(row) => "std.Vec<${type_text(row.view())}>"
@@ -657,11 +715,11 @@ priv fn result_text(type: TypeUse) -> str {
         .Slice { element, .. } if is_value_slice(type) => "$VALUES<${type_text(element.view())}>"
         .Option(some) => "std.Option<${result_text(some.view())}>"
         .Ref { mutable, to } if to.view() is .Element(_) => if mutable { "$PLACE<${type_text(to.view())}>" } else { "view ${type_text(to.view())}" }
-        .Parts { name, variants, .. } => "${blood.print.escape_ident(name)}${angled([result_text(f.type) for f in held_fields(variants)])}"
+        .Parts { name, variants, .. } => "${blood.print.escape_path(name)}${angled([result_text(f.type) for f in held_fields(variants)])}"
         .Tuple(parts) => "(${std.text.join([result_text(part) for part in parts], ", ")})"
-        .Ref { mutable, to } => {
-            let of = type_text(to.view())
-            blood.print.escape_ident(if mutable { mut_name(of) } else { ref_name(of) })
+        .Ref { mutable, .. } => {
+            let of = lent_object(type)
+            blood.print.escape_path(if mutable { mut_name(of) } else { ref_name(of) })
         }
         _ => type_text(type)
     }
@@ -675,7 +733,7 @@ priv fn word_at(base: str, offset: u64) -> str {
 }
 
 priv fn put_struct_words(krate: Crate, known: Known, fields: Vec<Field>, mut source: str) fails { RustImportFault } {
-    let name = blood.print.escape_ident(known.def.name)
+    let name = blood.print.escape_path(known.def.name)
     let (values, lines): (Vec<str>, Vec<str>) = ([], [])
     let offset: u64 = 0
     for f in fields {
@@ -716,7 +774,7 @@ priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut s
 /// The two functions that take a plain value out of words and put it into words that are all 0. One that owns a list goes
 /// back to Rust only next to a value of a type parameter: see [[moved_in]].
 priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: Vec<str>, mut source: str) {
-    let name = blood.print.escape_ident(known.def.name)
+    let name = blood.print.escape_path(known.def.name)
     source.push("\npriv fn ${known.decode}(words: [u64], at: u64) -> $name {\n")
     for line in made { source.push("    $line\n") }
     source.push("}\n")
@@ -829,10 +887,12 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             let (list, text): (TypeUse, TypeUse) = (.OwnedList { element: "u64" }, .OwnedText)
             "std.serde.taken<${type_text(type)}>(${decoded(krate, list, words, base, offset, rest)?}, ${decoded(krate, text, words, base, offset + 3, rest)?})"
         }
-        .Ref { mutable, .. } => "${if mutable { "mut" } else { "ref" }}_${lent_object(type)}(${rest[0]}, $word)"
+        .Ref { mutable, .. } => "${if mutable { "mut" } else { "ref" }}_${stem_of(krate, lent_object(type))}(${rest[0]}, $word)"
         _ => "()"
     }
 }
+
+priv fn stem_of(krate: Crate, name: str) -> str { match krate.index.lookup(name) { .Some(i) => krate.types[i].stem.clone(), .None => "" } }
 
 /// An expression for the scalar whose word is `word`.
 priv fn scalar_of_word(name: str, word: str) -> str {
@@ -940,7 +1000,7 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
 
 /// The function's name in Rust, without the crate.
 priv fn rust_name(f: Function) -> str {
-    match f.owner { .Some(owner) => "$owner::${f.name}", .None => f.name.clone() }
+    rust_path(match f.owner { .Some(owner) => "$owner.${f.name}", .None => in_module(f.module, f.name) })
 }
 
 /// The symbol without what all symbols of the crate start with, and `""` if it isn't one of them.
@@ -996,6 +1056,7 @@ priv struct Call {
 pub fn Call.new(krate: Crate, f: Function) -> Call {
     let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
     let names = krate.heads.clone()
+    for scope in krate.scopes.items_view() { names.insert(scope.clone()) }
     for g in f.generics { names.insert(g.name.clone()) }
     Call { names, params: [], called: [], declared: [], passed: [], before: [], passed_on: [], generics: type_params(f), after: [], has_self, sent: "", writes: [], sends_deep: false, apart: [], ends: f.ends, lends_closure: false, lends_mut: false }
 }
@@ -1031,7 +1092,7 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
     // in place, that is Rust's own, and no closure inside of the caller's could capture it.
     let hint = if call.lends_closure && !call.lends_mut { "@inline\n" } else { "" }
     if f.result is .Parts { name, variants, .. } && by is .Own { put_parts(krate, f, name, variants, mut source)? }
-    source.push("\n/// `${krate.name}::${rust_name(f)}`\n${hint}pub fn ${function_path(f, by)}${call.signature()}${given.returns} needs { $SERVICE }${given.fails_with} {\n")
+    source.push("\n/// `${krate.name}::${rust_name(f)}`\n${hint}pub fn ${function_path(krate, f, by)}${call.signature()}${given.returns} needs { $SERVICE }${given.fails_with} {\n")
     call.put_body(krate, f, given, symbol, mut streaming, mut source)?
     if !f.ends && (by is .Own || changes) { ops.push(wrapper_op(krate, op_name(krate, symbol)?, call.declared, symbol)) }
 }
@@ -1040,9 +1101,9 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
 /// `std.Option`: then a `match` outside of this source may take it apart, and it has to be used if a part has to.
 priv fn put_parts(krate: Crate, f: Function, name: str, variants: Vec<Variant>, mut source: str) fails { LeftOut } {
     if variants.is_empty() { fail LeftOut { why: "is an enum without variants, which Blood does not have" } }
-    need_name(name)?
+    need_name(word_of(name))?
     let parameters = ["T$i" for i in 0..held_fields(variants).len()]
-    source.push("\n/// What a `${krate.name}::${(f.owner ?? "").clone()}` is.\npub enum ${blood.print.escape_ident(name)}${angled(parameters)} {\n")
+    source.push("\n/// What a `${krate.name}::${rust_path(f.owner ?? "")}` is.\npub enum ${declared(krate, name)}${angled(parameters)} {\n")
     let before: u64 = 0
     for v in variants {
         need_name(v.name)?
@@ -1053,11 +1114,11 @@ priv fn put_parts(krate: Crate, f: Function, name: str, variants: Vec<Variant>, 
     source.push("}\n")
 }
 
-/// The name of `f` as a method of its type, or of what Rust lends of one.
-priv fn function_path(f: Function, by: Shared) -> str {
-    let .Some(owner) = f.owner else { return blood.print.escape_ident(f.name) }
+/// The name by which the source declares `f`: as a method of its type, or of what Rust lends of one.
+priv fn function_path(krate: Crate, f: Function, by: Shared) -> str {
+    let .Some(owner) = f.owner else { return declared(krate, in_module(f.module, f.name)) }
     let of = match by { .Ref => ref_name(owner), .Mut => mut_name(owner), _ => owner.clone() }
-    blood.print.escape_path("$of.${f.name}")
+    "${declared(krate, of)}${blood.print.escape_path("T.${f.name}")[1..]}"
 }
 
 /// The parameters in Blood, with those for types.
@@ -1122,7 +1183,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
         }
         slots.push(slot)
     }
-    let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
+    let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_path(e.def.name)} }", .None => "" }
     Given { words, out, reply, opaque, slots, rest: [], failure, back, back_rest: [], returns: "", fails_with, held: [] }
 }
 
@@ -1183,7 +1244,7 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
 priv fn object_in(known: Known, slot: str, lenders: [str]) -> str {
     let storage = if known.def.kind is .Object { .. } { "cell: move $slot" } else { "raw: $slot" }
     let pin = if known.def.kind is .Object { .. } || !is_shared(known) { ", pin: ${pin_value(known)}" } else { "" }
-    "${blood.print.escape_ident(known.def.name)} { $storage$pin${lender_fields(known, { n => lenders[n].clone() })} }"
+    "${blood.print.escape_path(known.def.name)} { $storage$pin${lender_fields(known, { n => lenders[n].clone() })} }"
 }
 
 /// The body that calls the wrapper `symbol`, which gives what `f` does.
@@ -1250,7 +1311,8 @@ priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, L
         fail LeftOut { why: "Blood keeps the name `${f.name}` for itself: expose it through a free function with another name" }
     }
     let .Some(owner) = f.owner else {
-        if krate.heads.contains(f.name) { fail LeftOut { why: "has the name of an exposed type" } }
+        need_module(f.module)?
+        if krate.heads.contains(in_module(f.module, f.name)) { fail LeftOut { why: "has the name of an exposed type" } }
         return
     }
     let known = krate.known(owner)?
@@ -1340,7 +1402,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             if name == "" || !(krate.known(name)?.def.kind is .Object { .. }) { fail bad_view("a reference to a `${type_text(to.view())}` in a result") }
             if !krate.known(name)?.def.elements.is_empty() { fail LeftOut { why: "lends a `&$name`: Blood cannot borrow an object that has type parameters from another one" } }
             for own in [if mutable { mut_name(name) } else { ref_name(name) }, any_name(name)] {
-                need_name(own)?
+                need_name(word_of(own))?
                 if krate.index.contains(own) { fail LeftOut { why: "lends a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
             }
             []
@@ -1447,7 +1509,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                     let rest = lender_fields(known, { n => kept[n].clone() })
                     call.params.push("move $name: $type")
                     let pin = if is_shared(known) { fresh(mut call.names, "${plain_name(name)}_pin") } else { "_" }
-                    call.before.push("let ${blood.print.escape_ident(of)} { cell: $cell, pin: $pin$rest } = move $name")
+                    call.before.push("let ${blood.print.escape_path(of)} { cell: $cell, pin: $pin$rest } = move $name")
                     if pin != "_" { call.before.push("std.Linear.consume(move $pin)") }
                     call.declared.push("@ptr mut a$i: [${known.raw}]")
                     call.passed.push("mut $cell.view_of_mut()")
@@ -1478,7 +1540,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             match known.def.kind {
                 // The result borrows from `self`, and not from what that borrows: this is the only `&mut`, too.
                 .Object { .. } if shared is .Mut => {
-                    let borrowed = blood.print.escape_ident(mut_name(of))
+                    let borrowed = blood.print.escape_path(mut_name(of))
                     call.params.push(if mutable { "mut $name: $borrowed" } else { "$name: $borrowed" })
                     call.declared.push(if mutable { "@ptr mut a$i: [u64]" } else { "@ptr a$i: ${shared_type(known)}" })
                     call.passed.push(if mutable { "mut $name.slot" } else { shared_slot(known, name) })
@@ -1492,7 +1554,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                     for n in 0..known.def.lifetimes { call.passed_on.push((Source { param: i, lifetime: .Some(n) }, "$name.lender_${n + 1}")) }
                 }
                 .Object { .. } if shared is .Either && !mutable && (known.is_lent || known.is_lent_mut) && !(call.has_self && i == 0) => {
-                    let (any, own) = (any_name(of), fresh(mut call.names, "T$i"))
+                    let (any, own) = (blood.print.escape_path(any_name(of)), fresh(mut call.names, "T$i"))
                     call.generics.push("$own: $any + ?std.Discard")
                     call.params.push("$name: $own")
                     call.declared.push("@ptr a$i: ${shared_type(known)}")

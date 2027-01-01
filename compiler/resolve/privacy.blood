@@ -157,26 +157,35 @@ pub fn privacy_name_realm_trusted(own: str, own_home: str, target: str, trust: O
     !realm_name(target) || (own != "" && realm_bridges(realm_def_trusted(own, own_home, trust)))
 }
 
-/// Borrowed `(pkg, ns, path, binding)` coordinates of one definition for [[privacy_same_home]].
-@derive(Copy)
+/// Whether both definitions are source that the compiler rendered for Rust libraries: these are at home with each
+/// other, across their namespaces and packages. The modules of a crate are namespaces, and a crate takes and gives the
+/// objects of another one. Nobody writes code in such a package, so this opens nothing to anybody's code.
+pub fn privacy_rust_home(own: Option<blood.PackageTrust>, target: Option<blood.PackageTrust>) -> bool {
+    own is .Some(.RustImport) && target is .Some(.RustImport)
+}
+
+/// Borrowed `(pkg, ns, path, binding)` coordinates of one definition for [[privacy_same_home]], and the trust that the
+/// load vouches for its package.
 pub struct PrivacyHome {
     pub pkg: view str
     pub ns: view str
     pub path: view str
     pub binding: view str
+    pub trust: Option<blood.PackageTrust>
 }
 
 /// Whether `own` and `target` share the exact `(pkg, ns, realm, bridge)` private home (matching
 /// [[privacy_at_home]] for present namespaces) used by seal checks, private-owner dot lookup, and
-/// read-side caller lookup. Because `own.pkg == target.pkg`, both sides share the caller's vouched
-/// `trust`; empty binding names fail closed.
-pub fn privacy_same_home(
-    own: PrivacyHome, target: PrivacyHome, trust: Option<blood.PackageTrust>,
-) -> bool {
-    own.pkg == target.pkg && own.ns == target.ns && own.binding != "" && target.binding != ""
-        && privacy_name_realm_trusted(own.path, own.binding, target.binding, trust)
-        && realm_bridges(realm_def_trusted(own.path, own.binding, trust))
-            == realm_bridges(realm_def_trusted(target.path, target.binding, trust))
+/// read-side caller lookup, or are both rendered for Rust libraries ([[privacy_rust_home]]). Empty binding
+/// names fail closed.
+pub fn privacy_same_home(own: PrivacyHome, target: PrivacyHome) -> bool {
+    if own.binding == "" || target.binding == "" { return false }
+    if privacy_rust_home(own.trust, target.trust) { return true }
+    // The same package, so the caller's trust is that of both.
+    own.pkg == target.pkg && own.ns == target.ns
+        && privacy_name_realm_trusted(own.path, own.binding, target.binding, own.trust)
+        && realm_bridges(realm_def_trusted(own.path, own.binding, own.trust))
+            == realm_bridges(realm_def_trusted(target.path, target.binding, own.trust))
 }
 
 priv const PRIVACY_BARE_INDEX_MIN: u64 = 16u64
@@ -244,7 +253,8 @@ pub fn privacy_target_platform_vouched(pkg: blood.PackageId, trust: blood.Packag
 /// first). Same-package reads are allowed unless `target_name` lies in a platform realm
 /// (`std`/`blood`), which requires a vouched platform package and a bridging home
 /// (`privacy_name_realm_trusted`); cross-package reads are allowed only between two vouched
-/// platform packages (`std` and `compiler` / `compiler/<subpkg>`) from a bridging home.
+/// platform packages (`std` and `compiler` / `compiler/<subpkg>`) from a bridging home, and between
+/// the packages of Rust crates ([[privacy_rust_home]]).
 pub fn privacy_field_readable(
     own_pkg: blood.PackageId,
     own_trust: Option<blood.PackageTrust>,
@@ -256,6 +266,7 @@ pub fn privacy_field_readable(
     target_name: str,
 ) -> bool {
     let .Some(tp) = target_pkg else { return false }
+    if privacy_rust_home(own_trust, target_trust) { return true }
     let same = tp == own_pkg
     if same && !realm_name(target_name) { return true }
     if !privacy_own_platform_vouched(own_pkg, own_trust, own_meta) { return false }

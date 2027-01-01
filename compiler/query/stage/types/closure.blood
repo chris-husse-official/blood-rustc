@@ -1859,17 +1859,18 @@ priv fn qt_qualify<R: blood_core.Reads>(mut ctx: R, w: QtClosure, move diags: Ve
     diags
 }
 
-priv struct QtSeal { priv at: blood.Site, priv detail: str, priv target: Option<blood_core.DefName> }
+priv struct QtSeal { priv at: blood.Site, priv detail: str, priv target: Option<blood_core.DefName>, priv trust: Option<blood.PackageTrust> }
 
-/// Attach each seal's home binding. Every row's binding is already read for the checker's names,
+/// Attach each seal's home binding and the trust of its package. Every row's binding is already read for the checker's names,
 /// so the decision itself needs nothing but names; a row past the named table (a row the checker
 /// added) names nothing, which refuses its seal.
-priv fn qt_seals(raw: Vec<blood.resolve.PrivacySeal>, names: Vec<Option<blood_core.DefName>>) -> Vec<QtSeal> {
+priv fn qt_seals(raw: Vec<blood.resolve.PrivacySeal>, names: Vec<Option<blood_core.DefName>>, trusts: Vec<blood.PackageTrust>) -> Vec<QtSeal> {
     let out: Vec<QtSeal> = []
     for seal in raw {
         let r = seal.row.to_u64()
         let target: Option<blood_core.DefName> = if r < names.len() { names[r].clone() } else { .None }
-        out.push(QtSeal { at: seal.at, detail: seal.detail.clone(), target })
+        let trust: Option<blood.PackageTrust> = if r < trusts.len() { .Some(trusts[r]) } else { .None }
+        out.push(QtSeal { at: seal.at, detail: seal.detail.clone(), target, trust })
     }
     out
 }
@@ -1877,16 +1878,15 @@ priv fn qt_seals(raw: Vec<blood.resolve.PrivacySeal>, names: Vec<Option<blood_co
 /// Shared `(pkg, ns, realm, bridge)` home check delegating to `blood.resolve.privacy_same_home`.
 priv fn qt_same_private_home(
     own: blood_core.DefName, own_root: str, own_path: str, own_home: str,
-    trust: Option<blood.PackageTrust>, target: blood_core.DefName,
+    trust: Option<blood.PackageTrust>, target: blood_core.DefName, target_trust: Option<blood.PackageTrust>,
 ) -> bool {
-    if own.pkg != target.pkg || own.ns != target.ns { return false }
-    // Same package, so the same root and the same vouched trust.
+    if !blood.resolve.privacy_rust_home(trust, target_trust) && (own.pkg != target.pkg || own.ns != target.ns) { return false }
+    // Same package, so the same root. Between Rust crates, the path says nothing.
     let target_home = display_name(target)
     let target_path = qt_logical_path_root(own_root, target)
     blood.resolve.privacy_same_home(
-        blood.resolve.PrivacyHome { pkg: own.pkg, ns: own.ns, path: own_path, binding: own_home },
-        blood.resolve.PrivacyHome { pkg: target.pkg, ns: target.ns, path: target_path, binding: target_home },
-        trust,
+        blood.resolve.PrivacyHome { pkg: own.pkg, ns: own.ns, path: own_path, binding: own_home, trust },
+        blood.resolve.PrivacyHome { pkg: target.pkg, ns: target.ns, path: target_path, binding: target_home, trust: target_trust },
     )
 }
 
@@ -1895,10 +1895,14 @@ priv fn qt_priv_owner_visible<R: blood_core.Reads + FrontReads>(
 ) -> bool fails { blood_core.ReadFault } {
     let .Some(h) = w.home else { return false }
     let .Some(target) = qt_read_name(mut ctx, owner)? else { return false }
-    if h.name.pkg != target.pkg || h.name.ns != target.ns { return false }
+    let same = h.name.pkg == target.pkg
+    let trust: Option<blood.PackageTrust> = if same { h.trust } else if h.trust is .Some(.RustImport) {
+        .Some(qt_pkg_trust(FrontReads.pkg_meta(mut ctx, target.pkg)?))
+    } else { return false }
+    if h.name.ns != target.ns && !(h.trust is .Some(.RustImport)) { return false }
     let own_path = qt_logical_path_root(h.root, h.name)
     let own_home = display_name(h.name)
-    qt_same_private_home(h.name, h.root, own_path, own_home, h.trust, target)
+    qt_same_private_home(h.name, h.root, own_path, own_home, h.trust, target, trust)
 }
 
 /// Whether this definition may open each seal: a priv variant, field or operation belongs to its
@@ -1911,8 +1915,8 @@ priv fn qt_privacy(own: blood_core.DefName, own_path: str, meta: Option<blood.Pk
     for seal in seals {
         let allowed = if seal.target is .Some(target) {
             match meta {
-                .Some(m) => qt_same_private_home(own, m.root, own_path, own_home, trust, target)
-                .None => qt_same_private_home(own, own.pkg, own_path, own_home, trust, target)
+                .Some(m) => qt_same_private_home(own, m.root, own_path, own_home, trust, target, seal.trust)
+                .None => qt_same_private_home(own, own.pkg, own_path, own_home, trust, target, seal.trust)
             }
         } else { false }
         if !allowed {

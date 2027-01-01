@@ -905,7 +905,7 @@ priv fn qt_types_check<R: blood_core.Reads + FrontReads>(
     let id = member.id
     let impl_written_ops: Option<Vec<u32>> = .None
     let pre_fail: Option<QtCheckFail> = try {
-        qt_privacy(member.name, names.own_path, member.meta, .Some(member.trust), qt_seals(blood.resolve.privacy_seals(draft.def, env), names.row_names))?
+        qt_privacy(member.name, names.own_path, member.meta, .Some(member.trust), qt_seals(blood.resolve.privacy_seals(draft.def, env), names.row_names, names.row_trusts))?
         qt_check_interpolators(mut ctx, id, mut draft)?
         // An expanded `@derive` impl's slots can be ordered differently from the unexpanded stub
         // signed at Contract (e.g. prepending the derived trait bound before a declared bound).
@@ -1134,7 +1134,7 @@ priv fn qt_types_finish<R: blood_core.Reads + FrontReads>(
             let raw = blood.resolve.privacy_seals(checked.def, closed)
             let bare_seals = blood.resolve.privacy_bare_seals(checked.bare, closed)?
             raw.append_move(move bare_seals)
-            qt_privacy(member.name, names.own_path, member.meta, .Some(member.trust), qt_seals(raw, names.row_names))?
+            qt_privacy(member.name, names.own_path, member.meta, .Some(member.trust), qt_seals(raw, names.row_names, names.row_trusts))?
         }
         if checked.def.kind is .Fn { .. }
             && entry_allowed(member.name, member.visibility, member.meta)

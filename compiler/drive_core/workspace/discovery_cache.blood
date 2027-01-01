@@ -706,7 +706,13 @@ priv fn probe_capture(mut disk: Disk, clean: str, program: PkgProgram, manifest:
         if pkg_member_cache(dir) || !probe_add_walk_dir(mut walk, dir) { return .Some([]) }
         let _ = wanted.insert(probe_join(dir, "package.blood"))
     }
-    for view_path in pkg_rust_view_paths(mut disk, clean, program.member_dirs) { let _ = wanted.insert_str_view(view_path) }
+    let rust = pkg_rust_places(mut disk, clean, program.member_dirs)
+    for view_path in rust.views { let _ = wanted.insert_str_view(view_path) }
+    // A crate that a library gets has a directory of its own there.
+    for dir in rust.dirs {
+        if probe_stat(probe_path(clean, dir)) is .None { let _ = wanted.insert_str_view(dir) }
+        else if !probe_add_walk_dir(mut walk, dir) { return .Some([]) }
+    }
     for u in program.unloaded {
         if !probe_rel_ok(u) || pkg_external_dir(u) { return .Some([]) }
         let _ = wanted.insert_str_view(u)

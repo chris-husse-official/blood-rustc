@@ -464,7 +464,7 @@ test "discovery cache: a manifest edit invalidates the evidence and moves the id
 
 /// A view of the crate `name` with nothing in it. A checkout with one is discovered, never linked.
 priv fn dc_rust_view(name: str) -> str {
-    "{\"schema_version\": 4, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
+    "{\"schema_version\": $RUST_VIEW_SCHEMA, \"crate\": \"$name\", \"target\": \"x86_64-unknown-linux-gnu\", \"lib_digest\": \"\", \"sources\": [], \"skipped\": []}"
 }
 
 /// The view of a Rust library is an input of its package: one that appears, changes or goes is a
@@ -497,6 +497,40 @@ test "discovery cache: a rust view edit invalidates the evidence and moves the i
         }
         std.os.remove_all(view)?
         assert dc_probe(root, kept) is .None
+    }
+}
+
+/// Each crate of a library has a view in a directory of its own there, and is a package that knows the others.
+test "discovery cache: a library gets another crate" {
+    provide { std.os.Libc } {
+        let root = dc_checkout("dc-rust-crates")?
+        defer { std.os.remove_all(root) ?? () }
+        dc_put("$root/app/package.blood", "Package { name: \"app\", src: \"src\", ffi: Ffi { rust: Rust { dir: \"rust-out\" } } }\n")?
+        let kept: Vec<u8> = []
+        let expected: Vec<str> = []
+        for name in ["geom", "shapes", "solid"] {
+            std.os.mkdir_all("$root/app/rust-out/$name")?
+            // A directory without a view is no crate.
+            if name != "geom" {
+                dc_stamp(root)?
+                assert dc_settle(root)
+                assert [p.name.clone() for p in dc_expect(root, kept).program.pkgs if p.trust is .RustImport] == expected
+            }
+            dc_put("$root/app/rust-out/$name/view.bview.json", dc_rust_view(name))?
+            expected.push(name.clone())
+            dc_stamp(root)?
+            assert dc_settle(root)
+            let next = dc_expect(root, kept)
+            kept = dc_kept(next)
+            for program in [next.program.clone(), dc_expect_hit(root, kept).program.clone()] {
+                let crates: Vec<blood.PkgMeta> = [p.clone() for p in program.pkgs if p.trust is .RustImport]
+                assert [p.name.clone() for p in crates] == expected
+                for p in crates {
+                    assert p.root == "app/rust-out/${p.name}" && p.deps == [other.clone() for other in expected if other != p.name]
+                    for other in crates { assert program.dependencies.contains((p.id, other.id)) == (p.id != other.id) }
+                }
+            }
+        }
     }
 }
 

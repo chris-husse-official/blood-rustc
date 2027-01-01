@@ -53,7 +53,7 @@ pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, 
             }
             // The value is gone after the call. Without one, the wrapper still needs an address: a box, since the checker lets
             // no view leave the payload of an `Option`, and an empty box has no form of its own.
-            let type = blood.print.escape_ident(of)
+            let type = blood.print.escape_path(of)
             let taken: Vec<str> = [fresh(mut call.names, "${short}_cell")]
             let inner: Vec<str> = ["cell"]
             let none: Vec<str> = [empty]
