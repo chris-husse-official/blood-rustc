@@ -3,7 +3,7 @@ namespace blood.rustimport
 
 /// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
 priv fn demo_view(types: str, functions: str) -> str {
-    "{\"schema_version\": 7, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+    "{\"schema_version\": 8, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
 }
 
 /// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
@@ -107,6 +107,18 @@ test "storage_is_whole_words" {
         assert source.contains("priv struct ARaw { priv words: [u64; $words] }")
         assert source.contains("priv struct BRaw { priv words: [u64; $words] }")
     }
+}
+
+/// Words are aligned to 8, so only more than that has to be said.
+test "storage_is_aligned_as_in_rust" {
+    let types: fn(u64) -> str = { align => "{\"name\": \"A\", \"kind\": \"object\", \"size\": 64, \"align\": $align, \"drop\": \"__blood_demo__A__drop\"}, {\"name\": \"B\", \"kind\": \"inline\", \"size\": 64, \"align\": $align}" }
+    for align in [16u64, 64u64] {
+        let source = render(demo_view(types(align), ""))?.source
+        assert source.contains("@align($align) @repr(C)\npriv struct ARaw { priv words: [u64; 8] }")
+        assert source.contains("@align($align) @repr(C) @derive(std.Copy)\npriv struct BRaw { priv words: [u64; 8] }")
+    }
+    assert !render(demo_view(types(8), ""))?.source.contains("@align")
+    for align in [0u64, 4u64, 24u64, 1073741824u64] { assert refusal(demo_view(types(align), "")).contains("a type aligned to $align") }
 }
 
 /// Up to four words of a `Copy` object cross in registers, as those of a plain value do. No word is left out: Rust makes the
@@ -768,7 +780,7 @@ test "refuses_opaque_errors" {
 test "rejects_bad_schema" {
     let view = demo_view("", "")
     assert refusal(view) == "rendered"
-    assert refusal(view.replace("\"schema_version\": 7", "\"schema_version\": 8")) == "bad view: schema_version 8, and this Blood reads 7"
+    assert refusal(view.replace("\"schema_version\": 8", "\"schema_version\": 9")) == "bad view: schema_version 9, and this Blood reads 8"
     assert refusal("{").starts_with("bad view: ")
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
