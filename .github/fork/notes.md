@@ -15,5 +15,5 @@ irm https://github.com/chris-husse/blood-rustc/releases/latest/download/install.
 It stands beside an official Blood and does not replace it: `~/.blood-rust`, on Windows `%LOCALAPPDATA%\Programs\Blood-rust`.
 Like the official one it needs clang and lld.
 
-Rust libraries have been tested on x86-64 Linux and wasm32 only. On the other platforms the compiler itself is built and
-builds and runs a small program. The Windows programs are not signed.
+Rust libraries have been tested on x86-64 Linux and wasm32 only. On Windows the compiler is built, and builds and runs a
+small program. The Windows programs are not signed.

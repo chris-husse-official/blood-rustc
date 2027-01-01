@@ -1,4 +1,4 @@
-# Builds the compiler of this fork for Linux and Windows, and publishes it.
+# Builds the compiler of this fork for x86-64 Linux and Windows, and publishes it.
 # - The fork has taken over a new version of Blood (compiler/ir/version.blood has changed on its branch): a release by
 #   itself, v<version>-rust.1.
 # - Another release on the same version: push the tag v<version>-rust.<n>.
@@ -63,50 +63,6 @@ jobs:
         run: tools/smoke-linux-compiler-release.sh --compile-run "$RUNNER_TEMP"/dist/blood-*.tar.gz
       - uses: actions/upload-artifact@v7
         with: { name: linux-x86_64, path: '${{ runner.temp }}/dist/blood-*', compression-level: 0, if-no-files-found: error }
-
-  linux-arm64:
-    needs: plan
-    if: needs.plan.outputs.tag != '' || startsWith(github.ref, 'refs/heads/release/')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v7
-        with: { persist-credentials: false }
-      - uses: docker/setup-qemu-action@v4
-        with: { platforms: arm64 }
-      - name: Tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -yqq --no-install-recommends clang lld llvm binutils file qemu-user libc6-arm64-cross
-          .github/release/seed.sh linux-x86_64
-          tools/prepare-almalinux8-sysroot.sh --arch aarch64 "$RUNNER_TEMP/sysroot"
-          mkdir "$RUNNER_TEMP/prev" "$RUNNER_TEMP/host" && touch "$RUNNER_TEMP/prev/none"
-      - name: Build this compiler for the runner, which then builds the one for arm64
-        run: |
-          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/host-ws" "$PWD"
-          cd "$RUNNER_TEMP/host-ws"
-          BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0 BLOOD_CC=clang "$RUNNER_TEMP/seed/blood" --db "$RUNNER_TEMP/host-db" build blood.drive.main -o "$RUNNER_TEMP/host/blood"
-          chmod -R u+rwX "$RUNNER_TEMP/host-ws" "$RUNNER_TEMP/host-db"; rm -rf "$RUNNER_TEMP/host-ws" "$RUNNER_TEMP/host-db"
-        env: { BLOOD_JOBS: 4 }
-      - name: Build
-        run: tools/build-linux-compiler-release.sh --target linux-arm64 "$RUNNER_TEMP/host/blood" "$RUNNER_TEMP/sysroot" "$RUNNER_TEMP/dist"
-        env: { BLOOD_JOBS: 4, BLOOD_RELEASE_LTO: thin, BLOOD_HOST_BLOOD: '${{ runner.temp }}/host/blood', BLOOD_PREV_SIGS_DIR: '${{ runner.temp }}/prev' }
-      - uses: actions/upload-artifact@v7
-        with: { name: linux-arm64, path: '${{ runner.temp }}/dist/blood-*', compression-level: 0, if-no-files-found: error }
-
-  linux-arm64-try:
-    needs: linux-arm64
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with: { persist-credentials: false }
-      - uses: actions/download-artifact@v8
-        with: { name: linux-arm64, path: dist }
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -yqq --no-install-recommends clang lld
-          tools/smoke-linux-compiler-release.sh --compile-run dist/blood-*.tar.gz
 
   windows-x86_64:
     needs: plan
@@ -195,7 +151,7 @@ jobs:
 
   publish:
     if: needs.plan.outputs.tag != ''
-    needs: [plan, linux-x86_64, linux-arm64-try, windows-x86_64]
+    needs: [plan, linux-x86_64, windows-x86_64]
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
@@ -206,7 +162,7 @@ jobs:
       - env: { GH_TOKEN: '${{ github.token }}', TAG: '${{ needs.plan.outputs.tag }}', VERSION: '${{ needs.plan.outputs.version }}' }
         run: |
           set -euo pipefail
-          for p in linux-x86_64.tar.gz linux-arm64.tar.gz windows-x86_64.zip; do
+          for p in linux-x86_64.tar.gz windows-x86_64.zip; do
             test -f "dist/blood-$VERSION-$p" || { echo "::error::no blood-$VERSION-$p"; exit 1; }
           done
           for f in install.sh install.ps1 notes.md; do sed "s/@TAG@/$TAG/g; s/@VERSION@/$VERSION/g" ".github/fork/$f" > "dist/$f"; done
@@ -217,7 +173,7 @@ jobs:
   # What the release's notes and the website tell people to type
   install:
     needs: [plan, publish]
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025] } }
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, windows-2025] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env: { FROM: 'https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}' }

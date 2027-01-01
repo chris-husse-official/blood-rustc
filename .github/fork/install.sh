@@ -8,8 +8,7 @@ version=${tag#v}; version=${version%%-*}
 home=${BLOOD_RUST_HOME:-$HOME/.blood-rust}
 case "$(uname -sm)" in
     "Linux x86_64") platform=linux-x86_64 ;;
-    "Linux aarch64") platform=linux-arm64 ;;
-    *) echo "no compiler for $(uname -sm): there are linux-x86_64, linux-arm64 and windows-x86_64" >&2; exit 1 ;;
+    *) echo "no compiler for $(uname -sm): there are linux-x86_64 and windows-x86_64" >&2; exit 1 ;;
 esac
 archive=blood-$version-$platform.tar.gz
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
