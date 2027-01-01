@@ -1,0 +1,17 @@
+/// `Result<T, E>`, and how a function fails.
+///
+/// - A function whose error is a struct or an enum of the crate fails with it in Blood: `fails { E }`.
+/// - Any other error comes back in an `std.Result`, as it does from a closure: see [[Given]].
+/// - Status 1 says that the words, or the stream, are the error's.
+///
+/// A `Result` inside of other data crosses in a stream: see `stream.blood`.
+namespace blood.rustimport
+
+/// The type the function fails with, if it can fail. `None` for an error that is no struct or enum with a name too: see
+/// [[Given]].
+priv fn need_failure(krate: Crate, f: Function) -> Option<Known> fails { RustImportFault, LeftOut } {
+    let .Some(error) = f.error else { return .None }
+    let .Named { name, .. } = unstreamed(error) else { return .None }
+    let known = krate.known(name)?
+    if is_plain(known.def) { .Some(known.to_owned()) } else { .None }
+}

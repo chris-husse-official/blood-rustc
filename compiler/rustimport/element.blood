@@ -100,9 +100,6 @@ priv fn element_parameter(e: Element, others: str) -> str {
     "${blood.print.escape_ident(e.name)}: $bounds"
 }
 
-/// `list` between `<` and `>`, and nothing if it is empty.
-priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std.text.join(list, ", ")}>" } }
-
 /// How many words Rust keeps the values of each type parameter in, with a byte for each.
 priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
     let parts: Vec<str> = []

@@ -62,7 +62,9 @@ priv fn need_element(krate: Crate, what: str, element: TypeUse) fails { RustImpo
     let fits = match element {
         .Scalar(_) => true
         .Named { name, .. } => is_c_struct(krate, krate.known(name)?.def)
-        _ => false
+        .Unit | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
+        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     }
     if !fits { fail LeftOut { why: "$what, whose elements Blood lays out differently" } }
 }

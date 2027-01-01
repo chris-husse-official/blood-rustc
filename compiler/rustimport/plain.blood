@@ -29,7 +29,9 @@ priv fn is_c_struct(krate: Crate, def: TypeDef) -> bool {
     fields.len() > 0 && fields.all({ f => match f.type {
         .Scalar(_) => true
         .Named { name, .. } => krate.index.lookup(name) is .Some(i) && is_c_struct(krate, krate.types[i].def)
-        _ => false
+        .Unit | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
+        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     } })
 }
 

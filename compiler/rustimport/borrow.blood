@@ -67,10 +67,7 @@ pub fn Call.lender(call: Call, krate: Crate, f: Function, sources: Vec<Source>, 
 pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_field: bool) -> str fails { RustImportFault, LeftOut } {
     let param = f.params[source.param]
     let name = call.called[source.param]
-    let of = match param.type {
-        .Named { name: of, .. } => of.clone()
-        _ => lent_object(param.type)
-    }
+    let of = if param.type is .Named { name: of, .. } { of.clone() } else { lent_object(param.type) }
     let known: Option<Known> = if of == "" { .None } else { .Some(Crate.known(krate, of)?.to_owned()) }
     for (other, kept) in call.passed_on {
         if other != source { continue }
@@ -86,7 +83,9 @@ pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_fie
         // Rust gives up its right to change a `&mut` slice when it lends the slice back to be read.
         .Slice { mutable, .. } => !mutable || !as_field
         .Ref { .. } => known is .Some(k) && k.def.kind is .Object { .. }
-        _ => false
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } => false
+        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     }
     if !lends { fail LeftOut { why: "borrows from `${param.name}`, of which Blood passes a copy" } }
     if !as_field { return name.clone() }

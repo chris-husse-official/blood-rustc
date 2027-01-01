@@ -1,0 +1,90 @@
+/// The names in the source: what Rust calls a thing where Blood can, and otherwise one that nothing else has.
+namespace blood.rustimport
+
+/// The service in the rendered namespace: `needs { geom.Rust }`. Named alike for every crate, so that it
+/// doesn't change with the types a crate exposes.
+priv const SERVICE: str = "Rust"
+
+/// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
+priv fn fresh(mut taken: Set<str>, wanted: str) -> str {
+    let name = wanted.clone()
+    while taken.contains(name) { name.push("_") }
+    taken.insert(name.clone())
+    name
+}
+
+/// The same for a name that bodies use.
+priv fn head(mut taken: Set<str>, mut heads: Set<str>, wanted: str) -> str {
+    let name = fresh(mut taken, wanted)
+    heads.insert(name.clone())
+    name
+}
+
+priv fn need_name(name: str) fails { LeftOut } {
+    if !blood.codec.nominal_ident_ok(name) { fail LeftOut { why: "`$name` cannot be a name in Blood" } }
+}
+
+/// `name` without the `r#` that lets it be a name.
+priv fn plain_name(name: str) -> str { blood.codec.normalize_raw_ident_path(name) }
+
+/// `list` between `<` and `>`, and nothing if it is empty.
+priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std.text.join(list, ", ")}>" } }
+
+priv fn type_at(index: Map<str, u64>, name: str) -> u64 fails { RustImportFault } {
+    match index.lookup(name) {
+        .Some(i) => i
+        .None => fail bad_view("the type `$name` is not among its types")
+    }
+}
+
+/// The function's name in Rust, without the crate.
+priv fn rust_name(f: Function) -> str {
+    match f.owner { .Some(owner) => "$owner::${f.name}", .None => f.name.clone() }
+}
+
+/// The symbol without what all symbols of the crate start with, and `""` if it isn't one of them.
+priv fn symbol_rest(krate: str, symbol: str) -> str {
+    let prefix = "__blood_${krate}__"
+    if symbol.starts_with(prefix) { symbol[prefix.len()..].clone() } else { "" }
+}
+
+/// The wrapper's name in the service: its symbol without what all symbols of the crate start with.
+priv fn op_name(krate: Crate, symbol: str) -> str fails { RustImportFault } {
+    let rest = symbol_rest(krate.name, symbol)
+    // Of the functions that Rust's crate doesn't have itself.
+    let op = if rest.starts_with("0") { "op$rest" } else { rest }
+    if !blood.codec.nominal_ident_ok(op) { fail bad_view("the symbol `$symbol` is not one of `${krate.name}`") }
+    op
+}
+
+/// The name of `f` as a method of its type, or of what Rust lends of one.
+priv fn function_path(f: Function, by: Shared) -> str {
+    let .Some(owner) = f.owner else { return blood.print.escape_ident(f.name) }
+    let of = match by { .Ref => ref_name(owner), .Mut => mut_name(owner), _ => owner.clone() }
+    blood.print.escape_path("$of.${f.name}")
+}
+
+/// Whether the function can keep its name.
+priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, LeftOut } {
+    need_name(f.name)?
+    if blood.resolve.item_copy_word(f.name) != "" {
+        fail LeftOut { why: "Blood keeps the name `${f.name}` for itself: expose it through a free function with another name" }
+    }
+    let .Some(owner) = f.owner else {
+        if krate.heads.contains(f.name) { fail LeftOut { why: "has the name of an exposed type" } }
+        return
+    }
+    let known = krate.known(owner)?
+    match known.def.kind {
+        .Object { .. } if f.name == "release" => {
+            fail LeftOut { why: "`release` is the name of Blood's own way to drop a `$owner`: expose it through a free function" }
+        }
+        .Object { .. } if f.name == "as_ref" && known.is_lent => {
+            fail LeftOut { why: "`as_ref` is the name of Blood's own way to a `${ref_name(owner)}`: expose it through a free function" }
+        }
+        .Enum { variants } => for v in variants {
+            if v.name == f.name { fail LeftOut { why: "has the name of a variant of `$owner`" } }
+        }
+        _ => ()
+    }
+}
