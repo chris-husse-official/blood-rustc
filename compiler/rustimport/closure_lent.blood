@@ -1,0 +1,22 @@
+/// Closures that Rust only calls during the call: `impl Fn(A) -> R`, `&dyn Fn(A) -> R`.
+///
+/// - The caller's closure is an ordinary Blood parameter, so it cannot be kept, and it captures what any closure may.
+///   Rust cannot keep it, either: rustc checks that for the closure that the wrapper makes of it.
+/// - The closure may call the crate again. What the outer call has lent as `mut` is out of its reach: the checker
+///   refuses a closure that captures it.
+/// - The callback has no allocation of its own: its environment is a part of the caller's frame.
+///
+/// What crosses when Rust calls it is in `closures.blood`.
+namespace blood.rustimport
+
+/// Adds the `i`-th parameter, which takes a closure for the time of the call.
+fn Call.add_lent_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    let made = Call.open_literal(mut call, krate, c, mut streaming)?
+    Call.close_literal(mut call, krate, c, "$name(${std.text.join(made.passed, ", ")})", mut made)?
+    call.params.push("$name: (${std.text.join(made.types, ", ")}) -> ${made.gives}")
+    call.lends_closure = true
+    if made.gets_mut() { call.lends_mut = true }
+    call.declared.push(declared_callback(krate, made, i))
+    call.passed.push(callback(krate, made, made.body()))
+}
