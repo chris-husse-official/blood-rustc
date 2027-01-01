@@ -24,19 +24,26 @@ namespace blood.rustimport
 /// The function that starts `f`, with the name it has for Rust and Blood.
 priv fn starting(f: Function) -> Function { Function { name: "start_${f.name}", ..f.clone() } }
 
+/// What the source of an operation repeats.
+priv struct Operation {
+    priv name: str
+    /// Its type, and the bounds of the type parameters of that.
+    priv type: str
+    priv bounds: str
+    /// What takes it apart, after the field `pin`.
+    priv others: str
+    /// The types of what it has until it ends, and the values.
+    priv held: Vec<str>
+    priv given_back: Vec<str>
+}
+
 /// The type of the operation, its methods, and the functions that start it: `f` can be a method of what Rust lends, too.
 priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
-    let started = blood.print.escape_ident(start.type)
-    let type = operation_type(f, start)
     let given_types = [ "$t: std.Serde" for t in result_params(f)]
     given_types.append_move(move element_parameters(f.elements))
-    let bounds = angled(given_types)
-    let held_types = result_params(f)
-    held_types.append_move(move held_parameters(f.elements))
     let of = "`${krate.name}::${rust_name(f)}`"
-    let starter = starting(f)
     need_name("${start.type}")?
-    need_function_name(krate, starter)?
+    need_function_name(krate, starting(f))?
 
     // The result, by `wait`: first, because it can have no place in Blood. It borrows from nothing
     // that has to stay, or `f` could not be started.
@@ -49,24 +56,8 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     Call.tie_result(wait, krate, ended, mut given)?
     wait.declared.push("operation: u64")
     wait.passed.push(operation.clone())
+    need_started_params(krate, f, start)?
 
-    for i in start.lent {
-        if i >= f.params.len() { fail bad_view("`${rust_name(f)}` lends a parameter it does not have") }
-        let is_lent = match f.params[i].type {
-            .Ref { mutable, .. } => !mutable
-            .Option(some) => some.view() is .Ref { mutable: false, .. }
-            _ => false
-        }
-        if !is_lent { fail bad_view("`${rust_name(f)}` lends a parameter that is no `&T`") }
-    }
-    for i in start.taken {
-        let is_changed = i < f.params.len() && match f.params[i].type {
-            .Ref { mutable, .. } => mutable && Crate.known(krate, lent_object(f.params[i].type))?.def.kind is .Object { .. }
-            .Slice { mutable, .. } => mutable
-            _ => false
-        }
-        if !is_changed { fail bad_view("`${rust_name(f)}` takes a parameter that is no `&mut`") }
-    }
     // Nothing goes to `source` before it is known that Blood can have all of it.
     let (starters, its_ops): (str, Vec<str>) = ("", [])
     let held = put_start(krate, f, start, .Own, mut streaming, mut starters, mut its_ops)?
@@ -75,53 +66,86 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
         for by in lent_forms(krate, f)? { let _ = put_start(krate, f, start, by, mut streaming, mut starters, mut its_ops)? }
     }
     ops.append_move(move its_ops)
-    let fields = std.text.join([ "    priv lender_$i: [${krate.lender}]\n" for i in start.lent], "")
-    for k in 0..held.len() { fields.push("    priv held_${start.taken[k]}: ${held[k]}\n") }
-    source.push("""
-
-/// A call of $of that goes on in Rust. It ends with `wait` or `cancel`.
-pub linear struct $started${angled(held_types)} {
-    priv operation: u64
-    priv pin: std.Unshared
-$fields}
-
-""")
+    put_operation_struct(krate, f, start, held, mut source)
     source.push(starters)
 
     let others = std.text.join([ ", lender_$i: _" for i in start.lent], "")
     for i in start.taken { others.push(", held_$i: held_$i") }
     given.held = [ "move held_$i" for i in start.taken]
-    if !held.is_empty() {
-        let types = held.clone()
-        let result = if ended.result is .Unit { "" } else { result_text(ended.result) }
-        let failure = match (given.failure, given.back) { (.Some(e), _) => blood.print.escape_ident(e.def.name), (_, .Some(back)) => type_text(back), _ => "" }
-        if failure != "" { types.push("std.Result<${if result == "" { "()" } else { result }}, $failure>") } else if result != "" { types.push(result) }
-        given.returns = " -> ${group(types)}"
-        given.fails_with = ""
+    if !held.is_empty() { give_back(ended, held, mut given) }
+    let o = Operation {
+        name: blood.print.escape_ident(start.type), type: operation_type(f, start), bounds: angled(given_types), others, held: move held
+        given_back: given.held.clone()
     }
     source.push("""
 
 /// Waits for the result of $of.
-pub fn $started.wait$bounds(move $this: $type)${given.returns} needs { $SERVICE }${given.fails_with} {
-    let $started { operation: $operation, pin: _$others } = move $this
+pub fn ${o.name}.wait${o.bounds}(move $this: ${o.type})${given.returns} needs { $SERVICE }${given.fails_with} {
+    let ${o.name} { operation: $operation, pin: _${o.others} } = move $this
 
 """)
     Call.put_body(mut wait, krate, ended, given, start.wait, mut streaming, mut source)?
     ops.push(wrapper_op(krate, op_name(krate, start.wait)?, wait.declared, start.wait))
+    put_controls(krate, o, mut source)?
+}
 
+/// Fails if the view says of a parameter that the operation goes on to use it, or to change it, and it is no such parameter.
+priv fn need_started_params(krate: Crate, f: Function, start: Start) fails { RustImportFault, LeftOut } {
+    for i in start.lent {
+        if i >= f.params.len() { fail bad_view("`${rust_name(f)}` lends a parameter it does not have") }
+        let type = f.params[i].type
+        let is_lent = type is .Ref { mutable: false, .. } || type is .Option(some) && some.view() is .Ref { mutable: false, .. }
+        if !is_lent { fail bad_view("`${rust_name(f)}` lends a parameter that is no `&T`") }
+    }
+    for i in start.taken {
+        let is_changed = i < f.params.len() && (f.params[i].type is .Slice { mutable: true, .. }
+            || f.params[i].type is .Ref { mutable: true, .. } && Crate.known(krate, lent_object(f.params[i].type))?.def.kind is .Object { .. })
+        if !is_changed { fail bad_view("`${rust_name(f)}` takes a parameter that is no `&mut`") }
+    }
+}
+
+/// `held` are the types of what it has until it ends.
+priv fn put_operation_struct(krate: Crate, f: Function, start: Start, held: Vec<str>, mut source: str) {
+    let types = result_params(f)
+    types.append_move(move held_parameters(f.elements))
+    let fields = std.text.join([ "    priv lender_$i: [${krate.lender}]\n" for i in start.lent], "")
+    for k in 0..held.len() { fields.push("    priv held_${start.taken[k]}: ${held[k]}\n") }
+    source.push("""
+
+/// A call of `${krate.name}::${rust_name(f)}` that goes on in Rust. It ends with `wait` or `cancel`.
+pub linear struct ${blood.print.escape_ident(start.type)}${angled(types)} {
+    priv operation: u64
+    priv pin: std.Unshared
+$fields}
+
+""")
+}
+
+/// Makes `wait` give what the operation has, the types `held`, in front of the result of `f`: a failure would lose it.
+priv fn give_back(f: Function, held: Vec<str>, mut given: Given) {
+    let types = held.clone()
+    let result = if f.result is .Unit { "" } else { result_text(f.result) }
+    let failure = match (given.failure, given.back) { (.Some(e), _) => blood.print.escape_ident(e.def.name), (_, .Some(back)) => type_text(back), _ => "" }
+    if failure != "" { types.push("std.Result<${if result == "" { "()" } else { result }}, $failure>") } else if result != "" { types.push(result) }
+    given.returns = " -> ${group(types)}"
+    given.fails_with = ""
+}
+
+/// The methods that are the same for every operation: to ask whether it has ended, to wait for a while, and to cancel it.
+priv fn put_controls(krate: Crate, o: Operation, mut source: str) fails { RustImportFault } {
     let .Some(shared) = krate.operations else { fail bad_view("it has no `operations`") }
     let (wait_for, cancel) = ("$SERVICE.${op_name(krate, shared.wait_for)?}", "$SERVICE.${op_name(krate, shared.cancel)?}")
     source.push("""
 
 /// Whether `wait` would return at once.
-pub fn $started.is_finished$bounds(this: $type) -> bool needs { $SERVICE } {
+pub fn ${o.name}.is_finished${o.bounds}(this: ${o.type}) -> bool needs { $SERVICE } {
     let reply = $wait_for(this.operation, 0)
     assert reply.status == 0
     reply.word != 0
 }
 
 /// Waits, but not longer than `timeout`. Says whether `wait` would return at once.
-pub fn $started.wait_timeout$bounds(this: $type, timeout: std.time.Duration) -> bool needs { $SERVICE } {
+pub fn ${o.name}.wait_timeout${o.bounds}(this: ${o.type}, timeout: std.time.Duration) -> bool needs { $SERVICE } {
     let token = std.rust.wait_begins()
     let reply = $wait_for(this.operation, std.num.max(timeout.ns, 0).to_u64())
     std.rust.wait_ends(token)
@@ -130,23 +154,23 @@ pub fn $started.wait_timeout$bounds(this: $type, timeout: std.time.Duration) -> 
 }
 
 /// The same, until the caller's task is cancelled: that ends the wait early. `None` is no limit.
-pub fn $started.wait_cancel$bounds(this: $type, timeout: std.Option<std.time.Duration>) -> bool needs { $SERVICE } {
+pub fn ${o.name}.wait_cancel${o.bounds}(this: ${o.type}, timeout: std.Option<std.time.Duration>) -> bool needs { $SERVICE } {
     (try ${krate.wait_any}([this.pending()], timeout)) is .Ok(.Some(_))
 }
 
 /// For `${krate.wait_any}`: the operation stays as it is until then.
-pub fn $started.pending$bounds(this: $type) -> ${krate.pending} from { this } {
+pub fn ${o.name}.pending${o.bounds}(this: ${o.type}) -> ${krate.pending} from { this } {
     ${krate.pending} { operation: this.operation, pin: std.Pinned {}, lender: ${krate.lender_of}(this, 0, 0) }
 }
 
 /// Ends the operation where it is, and drops what it has. Rust doesn't use its arguments any more when this returns.
-pub fn $started.cancel$bounds(move this: $type)${if held.is_empty() { "" } else { " -> ${group(held)}" }} needs { $SERVICE } {
-    let $started { operation, pin: _$others } = move this
+pub fn ${o.name}.cancel${o.bounds}(move this: ${o.type})${if o.held.is_empty() { "" } else { " -> ${group(o.held)}" }} needs { $SERVICE } {
+    let ${o.name} { operation, pin: _${o.others} } = move this
     let token = std.rust.wait_begins()
     let reply = $cancel(operation)
     std.rust.wait_ends(token)
     assert reply.status == 0
-${if held.is_empty() { "" } else { "    ${group(given.held)}\n" }}}
+${if o.held.is_empty() { "" } else { "    ${group(o.given_back)}\n" }}}
 
 """)
 }
