@@ -1,0 +1,37 @@
+/// Ranges and lists of pairs in the rendered source. `e2e/forms` runs such source against Rust.
+namespace blood.rustimport
+
+priv const NUMBER: str = "{\"kind\": \"bound\", \"of\": {\"kind\": \"usize\"}}"
+
+/// Two arguments are what Blood's own functions take for a range.
+test "a_range_is_two_arguments" {
+    let range = "{\"kind\": \"tuple\", \"parts\": [$NUMBER, $NUMBER]}"
+    let r = render(demo_view("", demo_fn("", "cut", demo_param("line", range), demo_returns(NUMBER))))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("pub fn cut(line_from: std.Bound<u64>, line_to: std.Bound<u64>) -> std.Bound<u64> needs { Rust } {")
+    assert r.source.contains("    let line = (line_from, line_to)\n")
+    assert r.source.contains("        .Unbounded => { line_words[2] = 2 }\n")
+    // A bound that is not one of two is a value as any other.
+    let one = render(demo_view("", demo_fn("", "above", demo_param("at", NUMBER), demo_returns(U64))))?
+    assert one.source.contains("pub fn above(at: std.Bound<u64>) -> u64 needs { Rust } {")
+}
+
+test "a_list_of_pairs" {
+    let pairs = "{\"kind\": \"rows\", \"of\": {\"kind\": \"tuple\", \"parts\": [${demo_element("K")}, ${demo_element("V")}]}}"
+    let r = render(demo_view("", demo_elements(BOTH, demo_fn("", "turned", demo_param("pairs", pairs), demo_returns(pairs)))))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("(move pairs: std.Vec<(K, V)>) -> std.Vec<(K, V)> needs { Rust } {")
+    // Rust frees what Blood has made, and Blood what Rust has: each row has the words of both values.
+    assert r.source.contains("std.rust.words_block(count * 16)") && r.source.contains("std.rust.vec<u64>(")
+    assert r.source.contains("list.push_linear(move (std.rust.take<K>(rows, first), std.rust.take<V>(rows, first + 8)))")
+}
+
+/// A text of Blood's in a row is copied for Rust, which frees it.
+test "a_text_next_to_a_value" {
+    let pair = "{\"kind\": \"tuple\", \"parts\": [{\"kind\": \"string\"}, ${demo_element("V")}]}"
+    let one = "{\"name\": \"V\", \"needs\": []}"
+    let r = render(demo_view("", demo_elements(one, demo_fn("", "named", demo_param("pair", pair), demo_returns(U64)))))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("(move pair: (str, V)) -> u64 needs { Rust } {")
+    assert r.source.contains("std.rust.give_copy<u8>(part0_0, mut pair_words, 0)")
+}

@@ -102,12 +102,16 @@ priv enum TypeUse {
     /// `core::cmp::Ordering`
     Ordering
     Option { some: Box<TypeUse> }
+    /// `core::ops::Bound`, which is `std.Bound`. Never of a borrow or an object.
+    Bound { some: Box<TypeUse> }
     /// One of the view's types. If it is generic: `of` which type parameters of the function.
     Named { name: str, of: Vec<str> }
     /// A value of the type that Blood gives for this type parameter.
     Element { name: str }
     /// A `Vec` of such values: see `lists.blood`.
     ElementList { name: str }
+    /// A `Vec` of something that has such values in it, as of pairs: see `rows.blood`.
+    Rows { of: Box<TypeUse> }
     /// A result or a parameter that crosses in a stream. Lists other than [[OwnedList]], boxes, `Result`s, maps and
     /// sets stand in no other place.
     Stream { of: Box<TypeUse> }
@@ -386,9 +390,11 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "slice" => .Slice { mutable: c.field("mut")?.as_bool()?, element: Box.new(read_type_use(c.field("of")?)?) }
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
+        "bound" => .Bound { some: Box.new(read_type_use(c.field("of")?)?) }
         "closure" => .Closure { of: Box.new(read_closure(c)?) }
         "named" => .Named { name: c.field("name")?.as_str()?, of: read_names(c)? }
         "element" => .Element { name: read_name(c)? }
+        "rows" => .Rows { of: Box.new(read_type_use(c.field("of")?)?) }
         "values" => .ElementList { name: read_name(c)? }
         "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?)?) }
         "char" => .Char

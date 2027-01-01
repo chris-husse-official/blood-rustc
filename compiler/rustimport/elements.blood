@@ -218,8 +218,8 @@ priv fn glue_source(g: Glue) -> str {
 /// Whether a value of the type has one of a type parameter in it, which moves with it.
 priv fn holds_element(type: TypeUse) -> bool {
     match type {
-        .Element(_) | .ElementList(_) => true
-        .Option(some) => holds_element(some.view())
+        .Element(_) | .ElementList(_) | .Rows(_) => true
+        .Option(some) | .Bound(some) => holds_element(some.view())
         .Tuple(parts) => parts.any({ part => holds_element(part) })
         .Array { of, .. } => holds_element(of.view())
         _ => false
@@ -244,7 +244,7 @@ priv fn mentions(type: TypeUse, name: str) -> bool {
     match type {
         .Element { name: own } | .ElementList { name: own } => own == name
         .Slice { element, .. } => mentions(element.view(), name)
-        .Option(some) => mentions(some.view(), name)
+        .Option(some) | .Bound(some) | .Rows(some) => mentions(some.view(), name)
         .Tuple(parts) => parts.any({ part => mentions(part, name) })
         .Array { of, .. } => mentions(of.view(), name)
         .Ref { to, .. } => mentions(to.view(), name)
@@ -295,6 +295,17 @@ priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, w
             lines.append_move(["    }", "    .None => ()", "}"])
             lines
         }
+        .Bound(some) => {
+            let held = fresh(mut names, "some")
+            let lines: Vec<str> = ["match move $value {"]
+            for (variant, number) in [("Included", 0u64), ("Excluded", 1)] {
+                lines.append_move(["    .$variant($held) => {", "        $words[$at] = $number"])
+                for line in moved_in(mut names, krate, some.view(), held, words, base, offset + 1) { lines.push("        $line") }
+                lines.push("    }")
+            }
+            lines.append_move(["    .Unbounded => { $words[$at] = 2 }", "}"])
+            lines
+        }
         .Tuple(parts) => {
             let held: Vec<str> = [fresh(mut names, "${base}part${offset}_$i") for i in 0..parts.len()]
             let (lines, next): (Vec<str>, u64) = (["let (${std.text.join(held, ", ")}) = move $value"], offset)
@@ -311,6 +322,7 @@ priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, w
             lines.append_move(["    $next += ${words_of(krate, of.view())}", "}"])
             lines
         }
+        .Rows(row) => put_rows(mut names, krate, row.view(), value, words, base, offset)
         .ElementList(name) => ["std.rust.put_list<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)"]
         _ => ["std.rust.put<${type_text(type)}>(move $value, mut $words, $at)"]
     }
