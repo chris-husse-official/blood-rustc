@@ -21,7 +21,7 @@ priv fn put_rows(mut names: Set<str>, krate: Crate, row: TypeUse, value: str, wo
     let width = words_of(krate, row)
     let lines: Vec<str> = [
         "let $count = $value.len()"
-        "let $block = std.rust.block($count * $width)"
+        "let $block = std.rust.words_block($count * $width)"
         "let $next = $block"
         "for $one in move $value {"
         "    let $room: [u64; $width] = [0; $width]"

@@ -692,15 +692,14 @@ priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut s
     put_words_functions(krate, known, made, lines, mut source)
 }
 
-/// The two functions that take a plain value out of words and put it into words that are all 0. Rust takes back
-/// no value that owns a list, so there is only the first one for it.
+/// The two functions that take a plain value out of words and put it into words that are all 0. One that owns a list goes
+/// back to Rust only next to a value of a type parameter: see [[moved_in]].
 priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: Vec<str>, mut source: str) {
     let name = blood.print.escape_ident(known.def.name)
-    let owns = owns_list(krate, .Named { name: known.def.name.clone(), of: [] })
     source.push("\npriv fn ${known.decode}(words: [u64], at: u64) -> $name {\n")
     for line in made { source.push("    $line\n") }
     source.push("}\n")
-    if owns { return }
+    if krate.glues.is_empty() && owns_list(krate, .Named { name: known.def.name.clone(), of: [] }) { return }
     source.push("\npriv fn ${known.encode}(value: $name, mut words: [u64], at: u64) {\n")
     for line in lines { source.push("    $line\n") }
     source.push("}\n")
@@ -862,6 +861,9 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
             }
             lines
         }
+        // A copy, which Rust frees.
+        .OwnedText => ["std.rust.give_copy<u8>($value, mut $words, $at)"]
+        .OwnedList { .. } => ["std.rust.give_copy($value, mut $words, $at)"]
         .Ordering => ["$words[$at] = match $value { .Less => 0, .Equal => 1, .Greater => 2 }"]
         .Option(some) => {
             let lines: Vec<str> = ["if $value is .Some(some) {", "    $words[$at] = 1"]

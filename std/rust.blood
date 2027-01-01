@@ -18,7 +18,7 @@ pub fn vec<T: std.Copy>(address: u64, length: u64, capacity: u64) -> std.Vec<T> 
 }
 
 /// The address of a block of `malloc` with room for `words` words, for Rust to free.
-pub fn block(words: u64) -> u64 {
+pub fn words_block(words: u64) -> u64 {
     let at = malloc(8 * std.num.max(words, 1))
     assert at != 0
     at

@@ -46,6 +46,16 @@ pub fn give<T: ?Discard>(move value: T, room: u64) { store_at<T>(room, move valu
 @inline
 pub fn give_words(words: [u64], room: u64) { copy_bytes(room, 0, words_address(words), 0, 8 * words.len()) }
 
+/// Puts where a copy of `list` is into the two words from `at` on, for Rust to free. Nothing is copied of an empty one.
+pub fn give_copy<T: std.Copy>(list: [T], mut words: [u64], at: u64) {
+    if list.len() == 0 { return }
+    let bytes = list.len() * std.mem.size_of<T>()
+    let block = std.rust.words_block(bytes / 8 + 1)
+    copy_bytes(block, 0, list_address(list), 0, bytes)
+    words[at] = block
+    words[at + 1] = list.len()
+}
+
 /// A state that cannot just be dropped, with the function that ends it. It is the state of the closure for Rust.
 pub linear struct Ending<S> { pub state: S, pub end: fn(move S) }
 
