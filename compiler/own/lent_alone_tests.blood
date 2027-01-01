@@ -121,6 +121,9 @@ test "what_a_type_parameter_lends_is_alone_if_it_may_be_an_object" {
         "pub fn f<T>(mut t: T, g: |mut T| -> [u8], h: |T| -> u64) -> u64 { let v = g(mut t); let n = h(t); n + use8(v) }",
         "pub fn f<T>(mut xs: [T], g: |mut [T]| -> [u8], h: |[T]| -> u64) -> u64 { let v = g(mut xs); let n = h(xs); n + use8(v) }",
         "pub fn with<T>(mut t: T, g: |mut T| -> [u8]) -> [u8] from { t, g } { g(mut t) }\npub fn f<T>(mut t: T, g: |mut T| -> [u8], h: |T| -> u64) -> u64 { let v = with(mut t, g); let n = h(t); n + use8(v) }",
+        // A plain function that a caller gives, as itself or in a struct.
+        "pub fn with<T>(mut t: T, g: fn(mut T) -> [u8]) -> [u8] from { t } { g(mut t) }\npub fn f<T>(mut t: T, g: fn(mut T) -> [u8], h: fn(T) -> u64) -> u64 { let v = with(mut t, g); let n = h(t); n + use8(v) }",
+        "pub struct Ops<T> { pub g: fn(mut T) -> [u8] }\npub fn with<T>(mut t: T, o: Ops<T>) -> [u8] from { t } { let g = o.g; g(mut t) }\npub fn f<T>(mut t: T, o: Ops<T>, h: fn(T) -> u64) -> u64 { let v = with(mut t, o); let n = h(t); n + use8(v) }",
         "pub trait Lends { fn part(mut t: Self) -> [u8] from { t } }\npub trait Seen { fn seen(t: Self) -> u64 }\npub fn f<T: Lends + Seen>(mut t: T) -> u64 { let v = Lends.part(mut t); let n = Seen.seen(t); n + use8(v) }",
         "pub trait Lends { fn part(mut t: Self) -> [u8] from { t } }\npub trait Seen { fn seen(t: Self) -> u64 }\npub fn with<T: Lends>(mut t: T) -> [u8] from { t } { Lends.part(mut t) }\npub fn f<T: Lends + Seen>(mut t: T) -> u64 { let v = with(mut t); let n = Seen.seen(t); n + use8(v) }",
     ], "live_view")?
@@ -131,6 +134,7 @@ pub fn count<T>(p: Pool<T>) -> u64 { p.hits }
 pub fn both<T>(x: view T, n: u64) -> u64 { n }
 pub trait Order { fn before(a: Self, b: Self) -> bool }
 pub fn least<T: Order>(mut p: Pool<T>) -> view T from { p } { p.hits += 1; p.one }
+pub fn nth<T>(mut p: Pool<T>, next: fn(u64) -> u64) -> view T from { p } { p.hits = next(p.hits); p.one }
 """
     alone_fns(pool, [
         "pub fn f<T>(mut p: Pool<T>) -> u64 { let v = at(mut p); both(v, count(p)) }",
@@ -138,6 +142,8 @@ pub fn least<T: Order>(mut p: Pool<T>) -> view T from { p } { p.hits += 1; p.one
         "pub fn f<T: Order>(mut p: Pool<T>) -> bool { let v = at(mut p); Order.before(v, p.one) }",
         "pub fn f<T: Order>(mut p: Pool<T>) -> bool { let v = least(mut p); Order.before(v, p.one) }",
         "pub fn f(mut p: Pool<u64>) -> u64 { let v = at(mut p); both(v, count(p)) }",
+        // A function that takes no `T` can't change one.
+        "pub fn f<T>(mut p: Pool<T>, next: fn(u64) -> u64) -> u64 { let v = nth(mut p, next); both(v, count(p)) }",
     ], "accepted")?
 }
 

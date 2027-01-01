@@ -24,12 +24,12 @@ priv fn flow_lends_alone(ctx: FlowLoanCtx, mut memo: TypeMemo, op: blood.cfg.OpI
 }
 
 /// Whether the call `op` may use a value of a type parameter as what it is: it is a callback or a trait's operation, or
-/// is given one that takes such a value to change.
+/// is given one, or a function that takes one.
 priv fn flow_uses_open(ctx: FlowLoanCtx, op: blood.cfg.OpId, args: [blood.cfg.Arg]) -> bool {
     let blood.cfg.Op.Call { callee, .. } = ctx.g.ops.rows[blood.Ordinal.index(op)] else { return false }
     for arg in args {
         let ti = blood.Ordinal.index(sg_arg_ty(ctx.g, arg))
-        if ti >= ctx.d.type_own.len() || ctx.d.type_own[ti].has_closure { return true }
+        if ti >= ctx.d.type_own.len() || ctx.d.type_own[ti].has_closure || flow_holds_open_fn(ctx, sg_arg_ty(ctx.g, arg)) { return true }
     }
     let .Slot { slot } = callee else { return true }
     let .Some(row) = blood.row_at(ctx.env, blood.SlotPath { slots: [slot] }) else { return true }
@@ -44,6 +44,24 @@ priv fn flow_uses_open(ctx: FlowLoanCtx, op: blood.cfg.OpId, args: [blood.cfg.Ar
         }
     }
     false
+}
+
+/// Whether a value of type `ty` is a function whose type names a type parameter, or may hold one: by the type itself
+/// and what the struct or enum it names declares, not by what is nested deeper in that.
+priv fn flow_holds_open_fn(ctx: FlowLoanCtx, ty: blood.TyId) -> bool {
+    let types = ctx.g.types
+    match types.nodes[blood.Ordinal.index(ty)] {
+        .Fn => sg_ty_has_param(types, ty, false)
+        .View { elem } | .Mut { elem } | .Slice { elem } | .Buf { elem } | .Array { elem, .. } => flow_holds_open_fn(ctx, elem)
+        .Tuple { items } => items.any({ item => flow_holds_open_fn(ctx, item) })
+        .Named { slot, args } => {
+            if args.any({ arg => flow_holds_open_fn(ctx, arg) }) { return true }
+            if !sg_ty_has_param(types, ty, false) { return false }
+            let .Some(row) = blood.row_at(ctx.env, slot) else { return true }
+            row.to_u64() >= ctx.env.sig_count() || ctx.env.sig_view(row.to_u64()).types.nodes.any({ node => node is .Fn })
+        }
+        _ => false
+    }
 }
 
 /// Whether an `alone` borrow keeps the place `path` from being read, too: if its value may lead to a linear one, or is
