@@ -329,6 +329,97 @@ fn k2_seed_ring_batch_eligible(
     limit > 1u64 && t.span.count <= limit
 }
 
+/// Whether a seeded test on a direct x64 image can go through [[k2_run_x64_seed_rounds]].
+fn k2_x64_seed_rounds_eligible(t: blood.runner.SelectedTest, policy: blood.runner.TestPolicy, exec: K2Exec) -> bool needs { std.os.Libc } {
+    if policy.output || !(policy.source is .Default | .Seeds) { return false }
+    if !(t.abi.kind is .SeedRing { .. }) || t.span.count == 0u64 || t.span.count > 64u64 { return false }
+    if t.span.count - 1u64 > std.u64.MAX - t.span.start { return false }
+    exec is .Image(.X64(_), _, _) && k2_cohort_lane(t, .Assemble(.X64), policy) is .Some(.Direct(.X64))
+        && std.os.linux() && blood.drive_core.env_text("BLOOD_DEV_JIT") != "0"
+}
+
+/// What the rounds saw of one seeded test: `.None` for `stopped` when every seed has passed.
+priv struct K2SeedRounds {
+    ms: u64
+    stopped: Option<blood.runner.TestObservation>
+    /// Why a seed failed, unless that was a timeout: a rerun that passes must not hide it.
+    first: Option<str>
+}
+
+/// Runs seeded tests of one x64 image side by side: a round is one seed of each, in one worker. A worker links the whole
+/// image when it starts, which is most of the time of a short case, so a worker for every case is slow. A test has its
+/// next seed only after the last one has passed, as host effects must not run ahead of a failure.
+/// `.None` when a round could not run at all.
+priv fn k2_run_x64_seed_rounds(
+    mut h: K2TestHost,
+    img: blood.dev_x64.Image,
+    program: str,
+    queued: Vec<K2QueuedNative>,
+    group: Vec<u64>,
+    cwd: str,
+    mut batch_dir: str,
+) -> Option<Vec<K2SeedRounds>> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    let seen: Vec<K2SeedRounds> = [K2SeedRounds { ms: 0u64, stopped: .None, first: .None } for _ in group]
+    let run_env: Option<Vec<str>> = .None
+    let temp: Option<blood.runner.HostTempScope> = blood.runner.test_host_temp_begin(cwd)
+    defer blood.runner.test_host_temp_finish_opt(move temp)
+    let temp_env: Option<Vec<str>> = .Some(blood.runner.test_host_env_for_store(h.policy.store_env, cwd))
+    let case_id: u64 = 0u64
+    let round: u64 = 0u64
+    while true {
+        let active = [k for k in 0u64..group.len() if seen[k].stopped is .None && round < queued[group[k]].t.span.count]
+        if active.len() == 0u64 { return .Some(seen) }
+        let cmds: Vec<std.sys.Command> = Vec.with_capacity(active.len())
+        for k in active {
+            let item = queued[group[k]]
+            let v = k2_exec_validated(item.exec)
+            let tier: blood.query.TestTier = if item.t.process { .HostEffectful } else { item.t.cone.tier }
+            let words = match blood.runner.selected_words(item.t, h.policy.source, item.t.span.start + round) {
+                .Ok((words, _)) => words
+                .Err(_) => return .None
+            }
+            let label = if tier.cacheable() { "seed-$case_id" } else { "" }
+            let cmd_opt = if blood.runner.test_host_temp_needed(tier) {
+                if temp is .Some(scope) {
+                    let dir = blood.runner.HostTempScope.create_slot_dir(scope, case_id) ?? return .None
+                    temp_env = match std.mem.replace(mut temp_env, .None) {
+                        .Some(env) => .Some(blood.runner.test_env_with_temp_dir(move env, dir))
+                        .None => .None
+                    }
+                }
+                blood.runner.build_native_case_cmd(program, v.dispatch, words, tier, item.t.limit_ms, label, "k2-batch", cwd, mut batch_dir, mut temp_env)
+            } else {
+                if !tier.cacheable() && run_env is .None {
+                    run_env = .Some(blood.runner.test_host_env_for_store(h.policy.store_env, cwd))
+                }
+                blood.runner.build_native_case_cmd(program, v.dispatch, words, tier, item.t.limit_ms, label, "k2-batch", cwd, mut batch_dir, mut run_env)
+            }
+            case_id += 1u64
+            let cmd = cmd_opt ?? return .None
+            blood.runner.apply_selected_child_env(mut cmd, blood.runner.resolved_guard(item.t, h.policy), blood.runner.resolved_sanitizer(item.t, h.policy))
+            cmds.push(cmd)
+        }
+        let done_paths = blood.runner.arm_native_test_cmds(mut cmds, cwd, "k2-batch", mut batch_dir) ?? return .None
+        defer blood.runner.cleanup_test_done_paths(done_paths)
+        let width = k2_parallel_dispatch_width(std.os.cpu_count(), h.policy.jobs, cmds.len())
+        let .Ran(ran) = blood.dev_x64.run_worker_checked(img, cmds, if width < 1u64 { 1u64 } else { width }) else { return .None }
+        for i in 0u64..active.len() {
+            let k = active[i]
+            let t = queued[group[k]].t
+            let row = ran.batch.outputs[i]
+            let completion = blood.runner.consume_test_done_slot(mut done_paths, i)
+            let obs = k2_observe_batch_row(t, row, h.policy, completion, program)
+            seen[k].ms += row.elapsed_ms
+            if !(obs.stop is .Complete) {
+                seen[k].first = k2_seed_ring_non_timeout_detail(t, row, completion)
+                seen[k].stopped = .Some(obs)
+            }
+        }
+        round += 1u64
+    }
+    .None
+}
+
 fn k2_seed_ring_args(dispatch: u32, start: u64, count: u64) -> Vec<str> {
     ["-r", "${dispatch}", "${start}", "${count}"]
 }
@@ -449,6 +540,7 @@ fn k2_batch_eligible(t: blood.runner.SelectedTest, cut: Option<str>, policy: blo
     let tier: blood.query.TestTier = if t.process { .HostEffectful } else { t.cone.tier }
     // `.Seeds` is accepted only for `SeedRing`; `.Single` still requires `policy.source is .Default`.
     if t.abi.kind is .SeedRing { .. } {
+        if k2_x64_seed_rounds_eligible(t, policy, exec) { return true }
         return k2_seed_ring_batch_eligible(t, tier, policy, exec, blood.drive_core.env_text("BLOOD_SEED_BATCH"))
     }
     if !(t.abi.kind is .Single) || t.span.count != 1u64 || !(policy.source is .Default) {
@@ -612,8 +704,47 @@ fn k2_flush_native_batch(mut disk: blood.drive_core.Disk, owner: blood.store_v2.
     // Resolve cwd once before iterating groups so relative cohort executables are absolutized
     // before `std.sys.in_dir` enters `case-$cid` (matching `selected_test_exec.blood:366-367`).
     let cwd = provide { std.sys.FsSys } { std.sys.cwd() ?? "" }
-    for group in groups {
+    for whole in groups {
         if r.stopped { break }
+        let seeded = [qi for qi in whole if queued[qi].t.abi.kind is .SeedRing { .. } && queued[qi].exec is .Image(.X64(_), _, _)]
+        if seeded.len() > 0u64 && queued[seeded[0]].exec is .Image(.X64(img), _, _) {
+            if !k2_live(owner, pin) {
+                for qi in whole { r.choices[queued[qi].choice_idx].refusal = .Some(K2_SUPERSEDED_EXEC_MSG) }
+                continue
+            }
+            let _ = blood.drive_core.advance_span(mut prof, mut phase, .TestRun)
+            // One by one, as without a batch, when a failure has to stop the others.
+            let rounds: Option<Vec<K2SeedRounds>> = if h.fail_fast { .None } else {
+                k2_run_x64_seed_rounds(mut h, img, k2_native_batch_program(queued[seeded[0]].exec, cwd), queued, seeded, cwd, mut batch_dir)
+            }
+            for k in 0u64..seeded.len() {
+                if r.stopped { break }
+                let item = queued[seeded[k]]
+                let first: Option<str> = .None
+                if rounds is .Some(seen) {
+                    if seen[k].stopped is .None {
+                        k2_record_obs_timing(mut h, item.t.name, .Complete, seen[k].ms)
+                        k2_profile_batch_row(mut h, mut prof, item.t.name, seen[k].ms, seeded.len())
+                        r.choices[item.choice_idx].observation = .Some(blood.runner.TestObservation { engine: item.t.engine, stop: .Complete, ran: item.t.span.count })
+                        k2_verdict_settle(mut h, item.remembered, r.choices[item.choice_idx])
+                        continue
+                    }
+                    first = seen[k].first.clone()
+                }
+                // Again alone, which names the seed and how to replay it.
+                try {
+                    let rerun = k2_observe(mut disk, owner, pin, mut h, cold, mut native_memo, item.path, item.exec.clone(), item.t.clone(), .None, mut prof, mut phase)?
+                    r.choices[item.choice_idx].observation = .Some(k2_seed_ring_reconcile_rerun(item.t, first, rerun, h.policy))
+                    k2_verdict_settle(mut h, item.remembered, r.choices[item.choice_idx])
+                    if h.fail_fast && k2_choice_is_failure(r.choices[item.choice_idx]) { r.stopped = true }
+                } catch {
+                    HostRefusal { text, .. } => r.choices[item.choice_idx].refusal = .Some(text)
+                }
+            }
+            if r.stopped { break }
+        }
+        let group = [qi for qi in whole if !(queued[qi].t.abi.kind is .SeedRing { .. } && queued[qi].exec is .Image(.X64(_), _, _))]
+        if group.len() == 0u64 { continue }
         if group.len() == 1u64 && !(queued[group[0]].exec is .Image(.X64(_), _, _)) {
             let item = queued[group[0]]
             try {

@@ -372,7 +372,7 @@ pub fn selected_engine_name(engine: TestEngine) -> str {
     match engine { .Vm => "vm", .Native => "native", .Release => "release", .Guarded => "guarded", .Auto => "auto" }
 }
 
-fn selected_words(t: SelectedTest, source: CaseSource, seed: u64, attempt: u64 = 0u64) -> std.Result<(Vec<u64>, Option<std.Tape>), str> {
+pub fn selected_words(t: SelectedTest, source: CaseSource, seed: u64, attempt: u64 = 0u64) -> std.Result<(Vec<u64>, Option<std.Tape>), str> {
     let .SeedRing { widths, .. } = t.abi.kind else { return .Ok(([], .None)) }
     let draws: SimDraws = match source {
         .Replay(w) => .Witness { draws: w.draws.clone() },
