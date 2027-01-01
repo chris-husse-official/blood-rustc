@@ -73,7 +73,7 @@ test "a view whose values don't fit is refused" {
         (demo_values("", demo_generic(read, demo_type("a b", false, true))), "not a Rust name")
         (demo_values("", one).replace("__blood_demo__0describe", "describe"), "not one of `demo`")
     ] {
-        let told = try { "accepted: ${render(view)?.source}" } catch { RustImportFault.BadView { at } => at, _ => "another fault" }
+        let told = try { "accepted: ${render(view)?.source}" } catch { RustImportFault.BadView { at } => at, RustImportFault.Unsupported { item, why } => "unsupported `$item`: $why" }
         std.r#test.assert_msg(told.contains(why), "no `$why` in `$told`")
     }
 }

@@ -201,7 +201,7 @@ priv fn glue_source(g: Glue) -> str {
             "ord" => "        3 => std.rust.cmp_values<T>(a, b)\n"
             "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"
             "show" => "        10 => std.rust.show_value<T>(a, b)\n        11 => std.rust.end_shown(a)\n"
-            "default" => "        12 => std.rust.make_value<T>(a)\n"
+            "default" => "        12 => std.rust.put_default<T>(a)\n"
             "write" => "        16 => std.rust.write_value<T>(a, b)\n"
             _ => "        19 => std.rust.read_value<T>(a, b)\n"
         })

@@ -58,8 +58,8 @@ pub fn selection_provider(link: blood.query.LinkInputs) -> blood.Hash {
 /// constants themselves. A delta owns every direct body, so unlike [[selection_provider]] this
 /// names no plain unit: not one that came or went, nor one with a C call, whose names a delta
 /// checks against [[DevShape]]. It names no test either, only what every test of the list fits: how many words a case
-/// takes. [[selection_list]] is the list. Zero when a constant has no symbol of its own.
-pub fn selection_shape(link: blood.query.LinkInputs) -> (blood.Hash, DevConsts) {
+/// takes. [[selection_list]] is the list. `.None` when a constant has no symbol of its own.
+pub fn selection_shape(link: blood.query.LinkInputs) -> Option<(blood.Hash, DevConsts)> {
     let consts = DevConsts {}
     let named = Set.new<blood.ingest.Lineage>()
     for node in link.graph { for lin in node.summary.consts { let _ = named.insert(lin) } }
@@ -85,7 +85,7 @@ pub fn selection_shape(link: blood.query.LinkInputs) -> (blood.Hash, DevConsts) 
     for node in link.graph {
         if unit_ids.contains(node.summary.id) { continue }
         if node.node is .Member { def } && named.contains(def) {
-            let sym = blood.link.unit_const_sym(node.summary.id) ?? return (blood.zero_hash(), DevConsts {})
+            let sym = blood.link.unit_const_sym(node.summary.id) ?? return .None
             digests.insert(def, node.summary.unit_digest)
             let name = compiler.sym_ident(compiler.unit_sym_text(sym))
             consts.defs.insert(name.clone(), def)
@@ -104,12 +104,12 @@ pub fn selection_shape(link: blood.query.LinkInputs) -> (blood.Hash, DevConsts) 
         if node.summary.consts.len() == 0u64 { continue }
         read.clear()
         for lin in node.summary.consts {
-            let digest = digests.lookup(lin) ?? return (blood.zero_hash(), DevConsts {})
+            let digest = digests.lookup(lin)?
             bind.Pack.pack(digest, mut read.items)
         }
-        consts.by_unit.insert(node.summary.id, blood.digest("b2.query.image-consts.v1", read.view_of()))
+        consts.by_unit.insert(node.summary.id, blood.image_digest(.Consts, read.view_of()))
     }
-    (blood.digest("b2.query.image-shape.v1", buf.view_of()), consts)
+    .Some((blood.image_digest(.Shape, buf.view_of()), consts))
 }
 
 /// What a program is entered by: its `main`, or its tests with their case plans.
@@ -117,7 +117,7 @@ priv fn selection_list(link: blood.query.LinkInputs) -> blood.Hash {
     let buf: Vec<u8> = []
     bind.Pack.pack(link.request, mut buf.items)
     bind.Pack.pack(link.cases, mut buf.items)
-    blood.digest("b2.query.image-list.v1", buf.view_of())
+    blood.image_digest(.List, buf.view_of())
 }
 
 /// `row.counted` is sealed into `row.stamp` via `stage_unit` (while `selection_provider` seals
@@ -134,7 +134,7 @@ priv fn selected_stamp_into_with(
     mut hasher: std.hash.Blake3,
 ) -> blood.Hash {
     let stamp = match consts.by_unit.lookup(row.id) {
-        .Some(read) => blood.digest("b2.query.image-reader.v1", blood_core.packed((row.stamp, read)).view_of())
+        .Some(read) => blood.image_digest(.Reader, blood_core.packed((row.stamp, read)).view_of())
         .None => row.stamp
     }
     dev_source_stamp_view_into(stamp, row.process, true, true, false, sources.get_view(row.id), mut buf, mut hasher)
@@ -352,7 +352,7 @@ priv fn selection_hot_eligible(contract: DevContract, stream: DevStream, seal: D
 /// comes back: it loses its stamp.
 priv fn selection_adopt_shape(contract: DevContract, all_rows: Vec<blood.query.DevRow>, mut idx: DevSnapshot) -> bool needs { std.os.Libc } {
     if !(idx.image is .X64) || idx.standalone_entry is .Some || idx.dynamic is .Some || idx.layer1 is .Some { return false }
-    if contract.shape == blood.zero_hash() || idx.directory.shape.key != contract.shape { return false }
+    if contract.shape is .None || idx.directory.shape.key != contract.shape { return false }
     let table = idx.directory.shape.table
     if idx.directory.shape.list != contract.list && table == 0 { return false }
     let reached = Set.with_capacity<blood.Hash>(all_rows.len())
@@ -391,7 +391,7 @@ priv fn selection_adopt_shape(contract: DevContract, all_rows: Vec<blood.query.D
         for id in next {
             let .Some(body) = idx.directory.bodies.lookup(id) else { return false }
             // The table keeps its cases: [[x64_patch_cases]] gives them their bodies.
-            if body.symbol == "" || body.signature == blood.digest(CASE_ABI_DOMAIN, []) { continue }
+            if body.symbol == "" || body.signature == dev_case_abi() { continue }
             let .Some(entry) = idx.entries.lookup(body.symbol) else { return false }
             traps.push(blood.dev_x64.trap_unit(entry))
             idx.directory.bodies.insert(id, DevBody { stamp: blood.zero_hash(), ..body })
@@ -1480,7 +1480,7 @@ priv fn dev_cohort_streams(cohort: Option<DevCohort>, contract: DevContract, opt
     if !(contract.backend is .X64) { return [] }
     let out: Vec<DevStream> = []
     for key in keys {
-        out.push(dev_stream_for(("b2.query.test-cohort-last.v1", key), contract.purpose, opts, identity.emitter, identity.image, path, false, package) ?? return [])
+        out.push(dev_stream_for(blood.image_digest(.Cohort, blood_core.packed(key).view_of()), contract.purpose, opts, identity.emitter, identity.image, path, false, package) ?? return [])
     }
     out
 }
@@ -1495,9 +1495,12 @@ priv fn dev_image_backend(purpose: blood.drive_core.EmitPurpose, req_target: str
     .Some(backend)
 }
 
-priv fn dev_image_shape(link: blood.query.LinkInputs, backend: DevBackend) -> (blood.Hash, blood.Hash, DevConsts) {
-    if !(backend is .X64) { return (blood.zero_hash(), blood.zero_hash(), DevConsts {}) }
-    let (shape, consts) = selection_shape(link)
+priv fn dev_image_shape(link: blood.query.LinkInputs, backend: DevBackend) -> (Option<blood.Hash>, blood.Hash, DevConsts) {
+    if !(backend is .X64) { return (.None, blood.zero_hash(), DevConsts {}) }
+    let (shape, consts): (Option<blood.Hash>, DevConsts) = match selection_shape(link) {
+        .Some((shape, consts)) => (.Some(shape), consts)
+        .None => (.None, DevConsts {})
+    }
     (shape, selection_list(link), consts)
 }
 
@@ -1506,7 +1509,7 @@ priv fn dev_case_miss<T>(what: str) -> Option<T> needs { std.os.Libc } {
     .None
 }
 
-priv fn dev_image_contract(cs: blood.query.QuerySession, move target: DevTarget, backend: DevBackend, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, identity: BinaryIdentity, provider: blood.Hash, move shaped: (blood.Hash, blood.Hash, DevConsts)) -> DevContract {
+priv fn dev_image_contract(cs: blood.query.QuerySession, move target: DevTarget, backend: DevBackend, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, identity: BinaryIdentity, provider: blood.Hash, move shaped: (Option<blood.Hash>, blood.Hash, DevConsts)) -> DevContract {
     let (shape, list, consts) = move shaped
     DevContract {
         selection: target, backend, purpose, emitter: identity.emitter.clone(), target: opts.target.clone(),

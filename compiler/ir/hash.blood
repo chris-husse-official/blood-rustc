@@ -111,6 +111,38 @@ pub fn Hash.from_hex(text: str) -> Hash fails { std.Malformed } {
 /// BLAKE3 in derive-key mode under `domain`, as a digest: the one keyed hash every stage calls.
 pub fn digest(domain: str, bytes: [u8]) -> Hash { hash_from_bytes(std.hash.blake3_derive_key(domain, bytes)) }
 
+/// What a digest about a native image of `--dev` stands for.
+@derive(Copy, Eq)
+pub enum ImageFacet {
+    /// What its provider is built from, apart from direct functions and constants.
+    Shape
+    /// The bytes of the constants that one unit reads.
+    Consts
+    /// A unit, with those bytes.
+    Reader
+    /// What the program is entered by.
+    List
+    /// One case of the table of tests, by its number.
+    Case
+    /// How a case is called.
+    CaseAbi
+    /// The tests of a package that run as one program, whichever they are at the moment.
+    Cohort
+}
+
+/// Digest of one facet of a native image. No two facets share a domain.
+pub fn image_digest(facet: ImageFacet, bytes: [u8]) -> Hash {
+    digest(match facet {
+        .Shape => "blood.image.shape.v1"
+        .Consts => "blood.image.consts.v1"
+        .Reader => "blood.image.reader.v1"
+        .List => "blood.image.list.v1"
+        .Case => "blood.image.case.v1"
+        .CaseAbi => "blood.image.case-abi.v1"
+        .Cohort => "blood.image.cohort.v1"
+    }, bytes)
+}
+
 /// Plain BLAKE3 of a file's `bytes`, for a digest that a tool outside the compiler recorded. It has no
 /// domain, so it is never a key: keys use [[digest]].
 pub fn file_digest(bytes: [u8]) -> Hash { hash_from_bytes(std.hash.blake3(bytes)) }

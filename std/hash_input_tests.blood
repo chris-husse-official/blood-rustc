@@ -43,7 +43,7 @@ test "keys whose digests are the same give different words" {
     assert std.Hash.hash(one) == std.Hash.hash(two) && words_of(one) != words_of(two)
 }
 
-@derive(std.Hash, std.Eq)
+@derive(std.Copy, std.Hash, std.Eq)
 priv struct HashedNumbers { priv a: u64, priv b: u64 }
 
 priv type HashedPort = u16 where self > 0

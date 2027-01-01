@@ -16,7 +16,7 @@ priv struct Config {
     dark: std.Option<bool>,
 }
 
-@derive(std.Serde, std.Eq)
+@derive(std.Copy, std.Serde, std.Eq)
 priv struct Place { x: i64, y: i64 }
 
 @derive(std.Serde, std.Eq)
@@ -26,7 +26,7 @@ priv struct Pin { label: str, @std.Json(flatten: true) at: Place }
 @std.Json(transparent: true)
 priv struct Name { of: str }
 
-@derive(std.Serde, std.Eq)
+@derive(std.Copy, std.Serde, std.Eq)
 priv enum Figure { Empty, Circle(f64), Line(i32, i32), Box { w: u8, h: u8 } }
 
 @derive(std.Serde, std.Eq)
@@ -166,7 +166,7 @@ priv fn described<T: std.Serde>() -> std.Vec<u64> {
     std.serde.Shapes.finish(move shapes, root).words.view_of().to_vec()
 }
 
-@derive(std.Serde, std.Eq)
+@derive(std.Copy, std.Serde, std.Eq)
 @std.Json(tag: "t", content: "c")
 priv enum Beside { None, One(u8), Two(u8, u8) }
 

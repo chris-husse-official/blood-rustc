@@ -16,14 +16,14 @@ pub struct DevCase {
     pub result: blood.dev_x64.CaseResult
 }
 
-priv const CASE_ABI_DOMAIN: str = "b2.x64.case-abi.v1"
+priv fn dev_case_abi() -> blood.Hash { blood.image_digest(.CaseAbi, []) }
 
-priv fn dev_case_id(index: u64) -> blood.Hash { blood.digest("b2.x64.case.v1", blood_core.packed(index).view_of()) }
+priv fn dev_case_id(index: u64) -> blood.Hash { blood.image_digest(.Case, blood_core.packed(index).view_of()) }
 
 /// Give the cases of the table a row each, as functions that the program doesn't reach.
 priv fn dev_add_cases(mut dir: DevDirectory, move cases: Vec<DevCase>, words: u64) {
     let table = blood.dev_x64.case_capacity(cases.len())
-    let signature = blood.digest(CASE_ABI_DOMAIN, [])
+    let signature = dev_case_abi()
     let ids: Vec<blood.Hash> = [dev_case_id(i) for i in 0..table]
     for i in 0..table {
         dir.bodies.insert(ids[i], DevBody { symbol: blood.dev_x64.case_symbol(i), owner: "", stamp: blood.zero_hash(), signature, uses: 0 })
@@ -103,6 +103,12 @@ priv fn dev_input_case_result(input: compiler.UnitInput, words: u64) -> Option<b
     let target = compiler.target_from_triple(input.target) ?? return .None
     let abis = compiler.entry_test_abis_for(compiler.unit_input_module(input, input.function), target, [input.function.def]) ?? return .None
     dev_case_result(abis.results[0], words)
+}
+
+/// Adds `more` to `units`, which stay in the order of their slots; no two have the same.
+priv fn x64_add_units(mut units: Vec<blood.dev.DevUnit>, move more: Vec<blood.dev.DevUnit>) {
+    units.append_move(move more)
+    units.sort_by(|a: blood.dev.DevUnit, b: blood.dev.DevUnit| -> Ordering { a.entry.slot.cmp(b.entry.slot) })
 }
 
 /// The body of every case: its test, or a trap for one past the list.

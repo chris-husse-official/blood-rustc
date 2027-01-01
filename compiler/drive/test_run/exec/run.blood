@@ -554,7 +554,7 @@ fn k2_prepare_choice_cohort(
             let _ = blood.drive_core.advance_span(mut prof, mut phase, .Emit)
             let capture: NativeProofCapture = if env.cold { .Off } else { k2_verdicts_proof_capture(disk, h, native, env.hit.id) }
             let (assembled, link_obs) = try {
-                qv2_host_batch_image(mut cs, mut disk, h.identity, move sub_batch, .Test, native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
+                qv2_host_batch_image(mut cs, mut disk, h.identity, move sub_batch, native, sources, dev_cache, dest, Option<blood.emit.DevBackend>.Some(backend), t.name, capture)?
             } catch {
                 f => {
                     k2_verdicts_invalidate_native_routes(mut h.verdicts, native, .Declined)

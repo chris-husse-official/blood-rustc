@@ -15,7 +15,7 @@ layer Local.Pure: Local { fn note(x: u64) -> u64 { x } }
 fn helper(x: u64) -> u64 needs { Log } { Log.note(x) }
 """
 
-priv fn kept_verdict(body: str) -> str fails { std.Malformed, std.NotFound, blood.Rejected, blood.Unsupported } {
+priv fn kept_verdict(body: str) -> str fails { std.Malformed, std.NotFound } {
     try { compile_probe_closed_from("$KEPT_LIBRARY\n$body", ".run", .RustLibrary)?.verdict } catch {
         blood.Rejected { diags } => "not a program: ${blood.code_name(diags[0].code)}"
         blood.Unsupported { feature, .. } => "unsupported ${blood.feature_name(feature)}"

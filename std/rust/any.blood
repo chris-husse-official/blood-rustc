@@ -73,6 +73,7 @@ priv fn shown_address<T: ?Discard>(shown: Shown<T>) -> u64 = @intrinsic("atomic_
 
 /// Room for the bits of any value of up to [[MOST_WORDS]] words, whatever alignment it needs.
 @align(64)
+@derive(Copy)
 priv struct Room { priv words: [u64; 8] }
 
 /// Whether a `T` that is small needs more alignment than its words have.
@@ -300,7 +301,7 @@ pub fn end_shown(room: u64) -> u64 {
 
 /// Puts the default value of the type to `to`, which Rust owns from there on.
 @inline
-pub fn make_value<T: std.Default + ?Discard>(to: u64) -> u64 {
+pub fn put_default<T: std.Default + ?Discard>(to: u64) -> u64 {
     store_at<T>(to, move std.Default.default<T>())
     0
 }

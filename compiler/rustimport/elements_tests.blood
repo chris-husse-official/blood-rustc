@@ -61,7 +61,7 @@ test "a_type_that_rust_has_too" {
     let source = render(demo_exact(view, "u64"))?.source
     assert source.contains("priv fn size_of<T: ?std.Discard>() -> u64 {\n    if std.mem.same_type<T, u64>() { return 19 }\n    std.rust.size_of<T>()\n}")
     assert source.contains("Table__drop(size_of<K>() | std.rust.size_of<V>() << 8, ") && source.contains("Table__new(size_of<K>() | std.rust.size_of<V>() << 8, ")
-    assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, _ => "another fault" } == "the exact type `str` of size 19"
+    assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, RustImportFault.Unsupported { item, why } => "unsupported `$item`: $why" } == "the exact type `str` of size 19"
 }
 
 priv fn demo_conn(sync: bool) -> str { "{\"name\": \"Conn\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Conn__drop\", \"send\": true, \"sync\": $sync}" }
@@ -117,7 +117,7 @@ test "texts_and_defaults" {
     let fill = demo_fn("", "fill", demo_param("n", "{\"kind\": \"u64\"}"), demo_returns(OF_T))
     let source = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": [\"default\", \"show\"]}", fill)))?.source
     assert source.contains("+ std.Default + std.Show>") && source.contains("std.rust.code_of(default_show_glue<T>)")
-    assert source.contains("10 => std.rust.show_value<T>(a, b)") && source.contains("11 => std.rust.end_shown(a)") && source.contains("12 => std.rust.make_value<T>(a)")
+    assert source.contains("10 => std.rust.show_value<T>(a, b)") && source.contains("11 => std.rust.end_shown(a)") && source.contains("12 => std.rust.put_default<T>(a)")
 }
 
 /// Rust copies the words and tells nobody, so all of the value has to be there.

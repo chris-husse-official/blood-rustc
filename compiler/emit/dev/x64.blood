@@ -2107,7 +2107,7 @@ priv fn x64_provider_shape(contract: DevContract, objects: Vec<compiler.ObjImage
 /// The constants `objects` read that the provider in `dir` doesn't hold with their current bytes.
 priv fn x64_missing_consts(contract: DevContract, dir: DevDirectory, objects: Vec<compiler.ObjImage>) -> Set<str> {
     let missing = Set.new<str>()
-    if dir.shape.key == blood.zero_hash() { return missing }
+    if dir.shape.key is .None { return missing }
     for image in objects {
         for r in image.relocs {
             if contract.consts.by_symbol.lookup(r.symbol) is .Some(now) && dir.shape.consts.lookup(r.symbol) != .Some(now) {
@@ -2264,10 +2264,7 @@ priv fn x64_install(move projection: DevProjection, dir: DevDirectory, roots: De
     let exports = projection.exports
     let native = projection.request.source.link_args.len() != 0
     let staged = x64_units(move projection.objects, native, mut entries, mut exports)?
-    if dir.shape.table != 0 {
-        staged.append_move(x64_case_units(dir.shape, entries)?)
-        staged.sort_by(|a: blood.dev.DevUnit, b: blood.dev.DevUnit| -> Ordering { a.entry.slot.cmp(b.entry.slot) })
-    }
+    if dir.shape.table != 0 { x64_add_units(mut staged, x64_case_units(dir.shape, entries)?) }
     let root = projection.request.cache.clone()
     let (built, used_l1): (blood.dev_x64.Provision, Option<ResolvedLayer1>) = match move projection.layer1 {
         .Some(l1) if projection.simple_main_no_site => {

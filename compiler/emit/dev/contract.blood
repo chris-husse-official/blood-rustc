@@ -15,11 +15,11 @@ pub struct DevBody {
 }
 
 /// What an x64 provider holds besides function bodies. An edit that keeps `key` can add, drop and
-/// change direct functions and constants without a new provider. A zero `key` allows none of that.
+/// change direct functions and constants without a new provider. Without a `key` it allows none of that.
 @derive(bind.Pack)
 pub struct DevShape {
     /// [[selection_shape]] of the program the provider was built for.
-    pub key: blood.Hash = blood.zero_hash()
+    pub key: Option<blood.Hash> = .None
     /// Constants the provider exposes to direct code, by linker symbol, with the digest of their
     /// baked bytes.
     pub consts: Map<str, blood.Hash> = Map.new()
@@ -189,8 +189,8 @@ pub struct DevContract {
     pub selection: DevTarget
     pub fence: blood.Hash
     pub provider: blood.Hash
-    /// [[selection_shape]] and the constants of an x64 selection; zero and empty for another backend.
-    pub shape: blood.Hash = blood.zero_hash()
+    /// [[selection_shape]] and the constants of an x64 selection; none for another backend.
+    pub shape: Option<blood.Hash> = .None
     /// [[selection_list]] of an x64 selection, which `shape` leaves out.
     pub list: blood.Hash = blood.zero_hash()
     pub consts: DevConsts = DevConsts {}

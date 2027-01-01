@@ -204,8 +204,8 @@ priv fn flow_seed_source(
             let verbatim = source is .Held && flow_verbatim_move_intrinsic(op_row)
             if !(transfer is .MoveWhole) && !verbatim {
                 flow_seed_moved(
-                    ctx, mut memo, mut loans, mut type_borrow_checked, op, args, args[input.to_u64()],
-                    formal, kind, targets, target_steps, seed,
+                    ctx, mut memo, mut loans, mut type_borrow_checked, op, args,
+                    blood.ParamPath { input, steps: formal }, kind, targets, target_steps, seed,
                 )
             }
             return false
@@ -258,12 +258,13 @@ priv fn flow_verbatim_move_intrinsic(op: blood.cfg.Op) -> bool {
 /// Escape seeds keep `kind` unclamped so `flow_escape_source` matches `want_kind`.
 priv fn flow_seed_moved(
     ctx: FlowLoanCtx, mut memo: TypeMemo, mut loans: LoanTable,
-    mut type_borrow_checked: Vec<bool>, op: blood.cfg.OpId, args: [blood.cfg.Arg], arg: blood.cfg.Arg,
-    steps: Vec<blood.PathStep>, kind: blood.LoanKind, targets: Vec<blood.TyId>,
+    mut type_borrow_checked: Vec<bool>, op: blood.cfg.OpId, args: [blood.cfg.Arg],
+    at: blood.ParamPath, kind: blood.LoanKind, targets: Vec<blood.TyId>,
     target_steps: Vec<blood.PathStep>, seed: SeedOrigin,
 ) {
+    let arg = args[at.input.to_u64()]
     let .Some(base) = flow_arg_path(ctx.g, ctx.d, arg) else { return }
-    let .Some(path) = flow_extend(ctx.d, base, steps) else { return }
+    let .Some(path) = flow_extend(ctx.d, base, at.steps) else { return }
     // Skip only a bare `ScopeFrame`; `path_has_scope_frame` also matches composites holding other
     // handles and over-approximates to `true` on `OriginRes.Cut`.
     if path_is_scope_frame(ctx.d, path) { return }
@@ -272,7 +273,7 @@ priv fn flow_seed_moved(
         flow_note_borrow_free(ctx, src_ty, mut loans, mut type_borrow_checked)
     }
     let .Some(shape) = flow_hands_out(
-        ctx.g, ctx.env, ctx.d, loans, mut memo, src_ty, steps, targets, target_steps,
+        ctx.g, ctx.env, ctx.d, loans, mut memo, src_ty, at.steps, targets, target_steps,
     ) else { return }
     let lent = if seed is .Result && shape is .ReadOnly { blood.LoanKind.View } else { kind }
     let src = LoanSource.Reborrow { root: ctx.d.tree.paths[blood.Ordinal.index(path)].root }

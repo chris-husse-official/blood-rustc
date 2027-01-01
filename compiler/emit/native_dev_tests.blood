@@ -602,8 +602,8 @@ test "the image shape names what direct code can't replace, and digests each con
         cones: [],
     }
     link.graph[0].summary.consts = [blood.ingest.Lineage { hi: 1u64, lo: 3u64 }]
-    let (shape, consts) = selection_shape(link.clone())
-    assert shape != blood.zero_hash() && consts.by_symbol.len() == 1u64 && consts.by_unit.len() == 1u64
+    let (shape, consts) = selection_shape(link) ?? return assert false
+    assert consts.by_symbol.len() == 1u64 && consts.by_unit.len() == 1u64
 
     // A delta owns every function, one that is new or calls C included.
     let more = link.clone()
@@ -613,16 +613,17 @@ test "the image shape names what direct code can't replace, and digests each con
         ..row.clone()
     })
     more.graph[0].summary.unit_digest = blood.Hash { a: 2u64, b: 0u64, c: 0u64, d: 0u64 }
-    let (same, same_consts) = selection_shape(more.clone())
+    let (same, same_consts) = selection_shape(more) ?? return assert false
     assert same == shape && same_consts.by_unit == consts.by_unit
-    assert selection_provider(more.clone()) != selection_provider(link.clone())
+    assert selection_provider(more) != selection_provider(link)
     // Whether a call into it can count steps is written into the provider's declarations.
     more.units[1].counted = true
-    assert selection_shape(more).0 != shape
+    let (counted, _) = selection_shape(more) ?? return assert false
+    assert counted != shape
 
     let edited = link.clone()
     edited.graph[1].summary.unit_digest = blood.Hash { a: 2u64, b: 0u64, c: 0u64, d: 0u64 }
-    let (kept, new_consts) = selection_shape(edited)
+    let (kept, new_consts) = selection_shape(edited) ?? return assert false
     assert kept == shape && new_consts.by_symbol != consts.by_symbol && new_consts.by_unit != consts.by_unit
     // The reader's own stamp doesn't move with the constant; what the image keeps does.
     let buf: Vec<u8> = []
@@ -632,7 +633,8 @@ test "the image shape names what direct code can't replace, and digests each con
     assert selected_stamp_into_with(row, sources, new_consts, mut buf, mut hasher) != old
 
     link.graph[2].summary.unit_digest = blood.Hash { a: 2u64, b: 0u64, c: 0u64, d: 0u64 }
-    assert selection_shape(link).0 != shape
+    let (other, _) = selection_shape(link) ?? return assert false
+    assert other != shape
 }
 
 test "a counted unit's MakeFn target outside the step cone keeps its pure effect like an uncounted shard" {

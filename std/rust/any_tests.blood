@@ -156,9 +156,9 @@ test "the text of a value for Rust" {
 
 test "a default value for Rust" {
     let there = words_of()
-    let _ = make_value<Vec<str>>(words_address(there.view_of()))
+    let _ = put_default<Vec<str>>(words_address(there.view_of()))
     assert take<Vec<str>>(there.view_of(), 0).is_empty()
-    let _ = make_value<u64>(words_address(there.view_of()))
+    let _ = put_default<u64>(words_address(there.view_of()))
     assert there[0] == 0 && there.len() == 8
 }
 
