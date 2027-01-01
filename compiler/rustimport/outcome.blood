@@ -30,7 +30,7 @@ priv fn put_failure(krate: Crate, f: Function, given: Given, out: str, mut strea
     }
     if given.back is .Some(back) {
         let parts = given.held.clone()
-        parts.push(".Err(${whole(mut streaming, krate, back, out, given.back_rest)?})")
+        parts.push(".Err(${given_value(mut streaming, krate, back, out, given.back_rest)?})")
         source.push("    if ${given.reply}.status == 1 { return ${group(parts)} }\n")
     }
 }

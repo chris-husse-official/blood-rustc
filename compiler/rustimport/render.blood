@@ -185,7 +185,7 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
     put_failure(krate, f, given, out, mut streaming, mut source)?
     let is_unit = f.result is .Unit
-    let result = whole(mut streaming, krate, f.result, out, given.rest)?
+    let result = given_value(mut streaming, krate, f.result, out, given.rest)?
     if !given.held.is_empty() {
         let parts = given.held.clone()
         if can_fail { parts.push(".Ok($result)") } else if !is_unit { parts.push(result) }

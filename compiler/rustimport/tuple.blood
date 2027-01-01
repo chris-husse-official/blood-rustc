@@ -71,3 +71,10 @@ priv fn tuple_moved_in(mut names: Set<str>, krate: Crate, parts: Vec<TypeUse>, v
     }
     lines
 }
+
+priv fn read_tuple(c: std.json.Cursor) -> TypeUse fails { RustImportFault, std.json.Bad } {
+    let parts: Vec<TypeUse> = []
+    let list = c.field("parts")?
+    while list.next_elem()? is .Some(part) { parts.push(read_type_use(part)?) }
+    .Tuple { parts }
+}

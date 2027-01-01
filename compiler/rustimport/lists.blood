@@ -45,3 +45,11 @@ pub fn Call.add_changed_list(mut call: Call, element: str, i: u64) {
     call.pass("@ptr mut a$i: [u64]", "mut $words")
     call.settle("std.rust.change_list<$type>(mut $name, $words)")
 }
+
+/// The element of a list that Rust gives away.
+priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
+    let name = c.field("kind")?.as_str()?
+    let scalar = blood_scalar(name)
+    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
+    scalar
+}

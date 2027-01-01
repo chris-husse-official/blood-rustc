@@ -115,6 +115,6 @@ priv fn reply_source(name: str) -> str {
 priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } else { "(${std.text.join(list, ", ")})" } }
 
 /// An expression for the whole value of a result or an error, whose words are in `out`, or say there where its stream is.
-priv fn whole(mut streaming: Streaming, krate: Crate, type: TypeUse, out: str, rest: [str]) -> str fails { RustImportFault } {
+priv fn given_value(mut streaming: Streaming, krate: Crate, type: TypeUse, out: str, rest: [str]) -> str fails { RustImportFault } {
     if type is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, type, out, "", 0, rest)? }
 }

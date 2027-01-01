@@ -343,14 +343,6 @@ priv fn read_params(list: std.json.Cursor) -> Vec<Field> fails { RustImportFault
     params
 }
 
-/// The element of a list that Rust gives away.
-priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
-    let name = c.field("kind")?.as_str()?
-    let scalar = blood_scalar(name)
-    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
-    scalar
-}
-
 priv fn read_variants(c: std.json.Cursor) -> Vec<Variant> fails { RustImportFault, std.json.Bad } {
     let variants: Vec<Variant> = []
     let list = c.field("variants")?
@@ -387,12 +379,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "duration" => .Duration
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
         "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?)?), error: Box.new(read_type_use(c.field("error")?)?) }
-        "tuple" => {
-            let parts: Vec<TypeUse> = []
-            let list = c.field("parts")?
-            while list.next_elem()? is .Some(part) { parts.push(read_type_use(part)?) }
-            .Tuple { parts }
-        }
+        "tuple" => read_tuple(c)?
         "array" => .Array { of: Box.new(read_type_use(c.field("of")?)?), len: c.field("len")?.as_u64()? }
         "map" => .Map {
             key: Box.new(read_type_use(c.field("key")?)?), value: Box.new(read_type_use(c.field("value")?)?), sorted: c.field("sorted")?.as_bool()?
