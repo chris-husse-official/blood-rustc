@@ -315,9 +315,14 @@ priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines:
         .OwnedText => lines.push("$to.text($value)")
         .Boxed(of) => {
             let (type, is_list) = (type_text(of.view()), of.view() is .List { .. })
-            // The binding says what is looked at: of the expression alone the checker takes what the use expects.
-            lines.push("let boxed: ${if of.view() is .Scalar(_) { type } else { "view $type" }} = $value.view()")
-            writing(mut s, of.view(), if is_list { "boxed[..]" } else { "boxed" }, to, mut lines)
+            // The binding says what is looked at: of the expression alone the checker takes what the use expects. It is in a
+            // block of its own, because a parameter that is still to come may have its name.
+            lines.push("{")
+            lines.push("    let boxed: ${if of.view() is .Scalar(_) { type } else { "view $type" }} = $value.view()")
+            let inner: Vec<str> = []
+            writing(mut s, of.view(), if is_list { "boxed[..]" } else { "boxed" }, to, mut inner)
+            for line in inner { lines.push("    $line") }
+            lines.push("}")
         }
         // In place, as it is read: a method for each optional type would be a third more of them.
         .Option(some) => {
