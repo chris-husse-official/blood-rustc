@@ -219,7 +219,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             []
         }
         .Ref { mutable, to } => {
-            if !(to.view() is .Element(_)) { need_lent(krate, mutable, to.view())? } else if mutable { need_place(krate)? }
+            if !(to.view() is .Element(_)) { need_lent(krate, mutable, to.view())? }
             []
         }
     }

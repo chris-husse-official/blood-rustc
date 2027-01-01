@@ -20,7 +20,7 @@ priv fn parts_given(krate: Crate, variants: Vec<Variant>) -> Vec<TypeUse> {
 }
 
 /// The enum with the type of each part.
-priv fn parts_text(name: str, variants: Vec<Variant>) -> str { "${blood.print.escape_ident(name)}${angled([result_text(f.type) for f in held_fields(variants)])}" }
+priv fn parts_text(name: str, variants: Vec<Variant>) -> str { "${blood.print.escape_path(name)}${angled([result_text(f.type) for f in held_fields(variants)])}" }
 
 /// As many as the largest variant needs, and one for its number.
 priv fn parts_words(krate: Crate, variants: Vec<Variant>) -> u64 {
@@ -65,9 +65,9 @@ priv fn need_parts(krate: Crate, variants: Vec<Variant>) -> Vec<Known> fails { R
 /// `std.Option`: then a `match` outside of this source may take it apart, and it has to be used if a part has to.
 priv fn put_parts(krate: Crate, f: Function, name: str, variants: Vec<Variant>, mut source: str) fails { LeftOut } {
     if variants.is_empty() { fail LeftOut { why: "is an enum without variants, which Blood does not have" } }
-    need_name(name)?
+    need_path(name)?
     let parameters = ["T$i" for i in 0..held_fields(variants).len()]
-    source.push("\n/// What a `${krate.name}::${(f.owner ?? "").clone()}` is.\npub enum ${blood.print.escape_ident(name)}${angled(parameters)} {\n")
+    source.push("\n/// What a `${krate.name}::${(f.owner ?? "").clone()}` is.\npub enum ${blood.print.escape_path(name)}${angled(parameters)} {\n")
     let before: u64 = 0
     for v in variants {
         need_name(v.name)?

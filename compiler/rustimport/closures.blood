@@ -7,7 +7,7 @@
 ///
 /// - What Rust lends to the closure is tied to `here`, a local of the literal. So the checker refuses every way for it to
 ///   outlive that one call: to be stored in something captured, or to be returned. An object that Rust lends as `&mut` is
-///   a `TMut` that the literal holds and releases, and the closure gets `mut` of it.
+///   a `T.Mut` that the literal holds and releases, and the closure gets `mut` of it.
 /// - What Rust gives away, the literal moves into storage of Blood's before it calls the closure. The closure gets it as
 ///   `move`, unless it borrows from Rust: nothing can then stop the closure from keeping it, so the closure gets `mut`
 ///   of it, and the literal releases it.

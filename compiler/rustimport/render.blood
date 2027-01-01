@@ -139,7 +139,7 @@ priv fn put_forms(krate: Crate, view: View, f: Function, mut streaming: Streamin
     }
 }
 
-/// Adds `f`, and its wrapper to `ops`. As the method of a `TRef` or a `TMut`, it takes `self` as `by` says, and a
+/// Adds `f`, and its wrapper to `ops`. As the method of a `T.Ref` or a `T.Mut`, it takes `self` as `by` says, and a
 /// `&self` method already has its wrapper.
 priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
     need_function_name(krate, f)?

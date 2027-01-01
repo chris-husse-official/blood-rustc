@@ -42,7 +42,7 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     let given_types = [ "$t: std.Serde" for t in result_params(f)]
     given_types.append_move(move element_parameters(f.elements))
     let of = "`${krate.name}::${rust_name(f)}`"
-    need_name("${start.type}")?
+    need_path(start.type)?
     need_function_name(krate, starting(f))?
 
     // The result, by `wait`: first, because it can have no place in Blood. It borrows from nothing
@@ -74,7 +74,7 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     given.held = [ "move held_$i" for i in start.taken]
     if !held.is_empty() { give_back(ended, held, mut given) }
     let o = Operation {
-        name: blood.print.escape_ident(start.type), type: operation_type(f, start), bounds: angled(given_types), others, held: move held
+        name: blood.print.escape_path(start.type), type: operation_type(f, start), bounds: angled(given_types), others, held: move held
         given_back: given.held.clone()
     }
     source.push("""
@@ -113,7 +113,7 @@ priv fn put_operation_struct(krate: Crate, f: Function, start: Start, held: Vec<
     source.push("""
 
 /// A call of `${krate.name}::${rust_name(f)}` that goes on in Rust. It ends with `wait` or `cancel`.
-pub linear struct ${blood.print.escape_ident(start.type)}${angled(types)} {
+pub linear struct ${blood.print.escape_path(start.type)}${angled(types)} {
     priv operation: u64
     priv pin: std.Unshared
 $fields}
@@ -179,12 +179,12 @@ ${if o.held.is_empty() { "" } else { "    ${group(o.given_back)}\n" }}}
 priv fn operation_type(f: Function, start: Start) -> str {
     let types = result_params(f)
     for e in f.elements { types.push(blood.print.escape_ident(e.name)) }
-    "${blood.print.escape_ident(start.type)}${angled(types)}"
+    "${blood.print.escape_path(start.type)}${angled(types)}"
 }
 
 /// The function that starts `f`, with `self` as `by` says. Returns the types of what the operation has until it ends.
 priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) -> Vec<str> fails { RustImportFault, LeftOut } {
-    let started = blood.print.escape_ident(start.type)
+    let started = blood.print.escape_path(start.type)
     let type = operation_type(f, start)
     let call = Call.new(krate, f)
     Call.name_params(mut call, f)
@@ -213,7 +213,7 @@ priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut strea
         lenders.push(", lender_$i: ${krate.lender_of}($owner, 0, 0)")
     }
     for i in start.taken { lenders.push(", held_$i: move ${call.called[i]}") }
-    // A clause would name the `Option` or the `TRef`. Without one, the checker finds the object behind it.
+    // A clause would name the `Option` or the `T.Ref`. Without one, the checker finds the object behind it.
     let from = if names.len() > 0 && !hands_on { " from { ${std.text.join(names, ", ")} }" } else { "" }
     let op = op_name(krate, start.symbol)?
     source.push("""

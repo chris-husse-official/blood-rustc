@@ -28,7 +28,7 @@ struct Call {
     /// The statements behind the call: see [[Call.settle]].
     priv after: Vec<str>
     /// What a parameter borrows, where it isn't in the field of that name: it is moved into the call, may be absent,
-    /// or is a `TRef`. With the parameter and the lifetime. See [[Call.pass_on]].
+    /// or is a `T.Ref`. With the parameter and the lifetime. See [[Call.pass_on]].
     priv passed_on: Vec<(Source, str)>
     /// The type parameters: [[Call.new]] and [[Call.add_elements]] write those of the function. A parameter may have one of
     /// its own: an object that Rust may have lent, and a closure that Rust keeps.

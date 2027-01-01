@@ -36,22 +36,22 @@ test "lists_that_rust_looks_at" {
 test "lists_that_rust_lends" {
     let page = demo_fn("Table", "page", demo_param("self", demo_table(false)), "\"result\": {\"kind\": \"option\", \"of\": {\"kind\": \"slice\", \"mut\": false, \"of\": ${demo_element("V")}}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let source = render(demo_view(TABLE, demo_elements(BOTH, page)))?.source
-    assert source.contains("(this: Table<K, V>) -> std.Option<Values<V>> from { this } needs { Rust } {")
-    assert source.contains(".Some(Values { address: out[1], count: out[2], step: out[3], lender_0: lend_str(this, 0, 0) })")
-    assert source.contains("pub struct Values<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv count: u64\n    /// How many bytes one is after the other.\n    priv step: u64\n    priv lender_0: view str\n}")
-    let taken = render(demo_view("$TABLE, {\"name\": \"Values\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
-    assert why_skipped(taken, "Table::page").contains("needs the name `Values`")
+    assert source.contains("(this: Table<K, V>) -> std.Option<Rust.Values<V>> from { this } needs { Rust } {")
+    assert source.contains(".Some(Rust.Values { address: out[1], count: out[2], step: out[3], lender_0: lend_str(this, 0, 0) })")
+    assert source.contains("pub struct Rust.Values<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv count: u64\n    /// How many bytes one is after the other.\n    priv step: u64\n    priv lender_0: view str\n}")
+    let both = render(demo_view("$TABLE, {\"name\": \"Values\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
+    assert both.skipped.is_empty() && both.source.contains("pub struct Rust.Values<T") && both.source.contains("pub struct Values {")
 }
 
 test "lists_that_rust_lends_to_change" {
     let page = demo_fn("Table", "page", demo_param("self", demo_table(true)), "\"result\": {\"kind\": \"slice\", \"mut\": true, \"of\": ${demo_element("V")}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let source = render(demo_view(TABLE, demo_elements(BOTH, page)))?.source
-    assert source.contains("(mut this: Table<K, V>) -> Places<V> from { this } needs { Rust } {")
-    assert source.contains("pin: std.Linear.new(), lender_0: lend_str(this, 0, 0) }") && source.contains("pub struct Places<T: ") && source.contains("pub struct Place<T: ")
-    assert !source.contains("pub struct Values<")
+    assert source.contains("(mut this: Table<K, V>) -> Rust.Places<V> from { this } needs { Rust } {")
+    assert source.contains("pin: std.Linear.new(), lender_0: lend_str(this, 0, 0) }") && source.contains("pub struct Rust.Places<T: ") && source.contains("pub struct Rust.Place<T: ")
+    assert !source.contains("pub struct Rust.Values<")
     for name in ["Place", "Places"] {
-        let taken = render(demo_view("$TABLE, {\"name\": \"$name\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
-        assert why_skipped(taken, "Table::page").contains("needs the name `$name`")
+        let both = render(demo_view("$TABLE, {\"name\": \"$name\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
+        assert both.skipped.is_empty() && both.source.contains("pub struct Rust.$name<T") && both.source.contains("pub struct $name {")
     }
     let cut = demo_fn("Rope", "lent", demo_param("self", demo_ref("Rope", true)), demo_slice_from_0(true, demo_named("Cut")))
     assert why_skipped(render(demo_view(OPAQUE, cut))?, "Rope::lent") == "returns a slice, whose elements Blood lays out differently"

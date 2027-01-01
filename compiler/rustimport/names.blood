@@ -5,6 +5,11 @@ namespace blood.rustimport
 /// doesn't change with the types a crate exposes.
 priv const SERVICE: str = "Rust"
 
+/// What Blood adds to the types of the crate never has a name that the crate could have as well, because it is always inside of
+/// something: what belongs to a type is inside of that, `Entry.Variant`, and everything else inside of the service, `Rust.Place`.
+/// No type of Rust's has types inside of it. So the crate may call its own types whatever it likes, but `Rust`.
+priv fn inside(owner: str, name: str) -> str { "$owner.$name" }
+
 /// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
 priv fn fresh(mut taken: Set<str>, wanted: str) -> str {
     let name = wanted.clone()
@@ -22,6 +27,11 @@ priv fn head(mut taken: Set<str>, mut heads: Set<str>, wanted: str) -> str {
 
 priv fn need_name(name: str) fails { LeftOut } {
     if !blood.codec.nominal_ident_ok(name) { fail LeftOut { why: "`$name` cannot be a name in Blood" } }
+}
+
+/// The same for a name inside of another one.
+priv fn need_path(path: str) fails { LeftOut } {
+    for name in path.split(".") { need_name(name)? }
 }
 
 /// `name` without the `r#` that lets it be a name.
@@ -74,6 +84,7 @@ priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, L
         if krate.heads.contains(f.name) { fail LeftOut { why: "has the name of an exposed type" } }
         return
     }
+    if krate.heads.contains(inside(owner, f.name)) { fail LeftOut { why: "has the name of a type that Blood puts inside of `$owner`" } }
     let known = krate.known(owner)?
     match known.def.kind {
         .Object { .. } if f.name == "release" => {

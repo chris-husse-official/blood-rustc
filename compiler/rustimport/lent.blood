@@ -1,9 +1,9 @@
 /// Objects that Rust lends: `&Obj` and `&mut Obj` in what a function gives, and the functions that take either.
 ///
-/// - What Rust lends of an object `T` is a `TRef`: its bytes as a slice that `rust_lend` made, wherever they are, and
+/// - What Rust lends of an object `T` is a `T.Ref`: its bytes as a slice that `rust_lend` made, wherever they are, and
 ///   lenders as in any value that borrows, with the one of the `&` first. It has the `&self` methods of `T`; other
-///   functions take either through a sealed trait, `AnyT`. Nothing drops it, moves out of it or gets it as `mut`.
-/// - What Rust lends as `&mut` is a `TMut`, with all methods of `T`. It is `linear`: `release` ends the borrow. A
+///   functions take either through a sealed trait, `T.Any`. Nothing drops it, moves out of it or gets it as `mut`.
+/// - What Rust lends as `&mut` is a `T.Mut`, with all methods of `T`. It is `linear`: `release` ends the borrow. A
 ///   `&mut self` method gets `mut` of the slot with the address, by a wrapper of its own, so the checker sees the
 ///   write and LLVM is told nothing wrong about an object that Blood only knows as an address.
 /// - Where the lenders come from is in `borrow.blood`.
@@ -12,7 +12,7 @@ namespace blood.rustimport
 /// The type of what Rust lends of the object `to`.
 priv fn lent_text(mutable: bool, to: TypeUse) -> str {
     let of = type_text(to)
-    blood.print.escape_ident(if mutable { mut_name(of) } else { ref_name(of) })
+    blood.print.escape_path(if mutable { mut_name(of) } else { ref_name(of) })
 }
 
 /// An expression for what Rust lends of the object `name` at the address `word`, with its lenders.
@@ -24,30 +24,24 @@ priv fn need_lent(krate: Crate, mutable: bool, to: TypeUse) fails { RustImportFa
     let known = krate.known(name)?
     if !(known.def.kind is .Object { .. }) { fail bad_view("a reference to a `${type_text(to)}` in a result") }
     if !known.def.elements.is_empty() { fail LeftOut { why: "lends a `&$name`: Blood cannot borrow an object that has type parameters from another one" } }
-    for own in [if mutable { mut_name(name) } else { ref_name(name) }, any_name(name)] {
-        need_name(own)?
-        if krate.index.contains(own) { fail LeftOut { why: "lends a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
-    }
 }
 
-/// Whether a function lends the object `def`, or takes one that may be absent, and the crate leaves the names free that
-/// this takes: see [[need_result]].
+/// Whether a function lends the object `def`, or takes one that may be absent.
 priv fn is_lent(view: View, index: Map<str, u64>, def: TypeDef, mutable: bool) -> bool {
-    let own = if mutable { mut_name(def.name) } else { ref_name(def.name) }
     // Blood cannot yet lend a generic object as one of its own.
-    def.kind is .Object { .. } && def.elements.is_empty() && !index.contains(own) && !index.contains(any_name(def.name))
+    def.kind is .Object { .. } && def.elements.is_empty()
         && (handed_types(view).any({ type => lent_parts(type).any({ part => lent_object(part) == def.name && lent_mut(part) == mutable }) })
             || (!mutable && view.functions.any({ f => f.params.any({ p => p.type is .Option(_) && lent_object(p.type) == def.name && !lent_mut(p.type) }) })))
 }
 
 /// The type of an object `name` that Rust lends as `&`, not yet escaped.
-priv fn ref_name(name: str) -> str { "${name}Ref" }
+priv fn ref_name(name: str) -> str { inside(name, "Ref") }
 
 /// The same for `&mut`.
-priv fn mut_name(name: str) -> str { "${name}Mut" }
+priv fn mut_name(name: str) -> str { inside(name, "Mut") }
 
 /// The trait that the object and what Rust lends of it have in common.
-priv fn any_name(name: str) -> str { "Any$name" }
+priv fn any_name(name: str) -> str { inside(name, "Any") }
 
 /// The names that the source takes for an object that Rust lends: types, and functions that make them.
 priv fn lent_names(known: Known) -> Vec<str> {
@@ -72,7 +66,7 @@ priv fn shared_type(known: Known) -> str { if is_ever_lent(known) { "[i8]" } els
 /// The same of the object that Blood owns in `cell`.
 priv fn shared_cell(known: Known, cell: str) -> str { if is_ever_lent(known) { "bytes_${known.raw}($cell.view_of())" } else { "$cell.view_of()" } }
 
-/// The same of the object that a `TMut` called `name` stands for.
+/// The same of the object that a `T.Mut` called `name` stands for.
 priv fn shared_slot(known: Known, name: str) -> str { "lend_${known.raw}($name, $name.slot[0], ${object_size(known)})" }
 
 /// What an object has in common with what Rust lends of one.
@@ -107,7 +101,7 @@ priv fn borrow_lenders(known: Known) -> (str, str) {
 
 /// What Rust lends of an object as `&`.
 priv fn put_ref(krate: Crate, known: Known, mut source: str) {
-    let (borrowed, raw, any) = (blood.print.escape_ident(ref_name(known.def.name)), known.raw.clone(), any_name(known.def.name))
+    let (borrowed, raw, any) = (blood.print.escape_path(ref_name(known.def.name)), known.raw.clone(), any_name(known.def.name))
     let (params, fields) = borrow_lenders(known)
     // A `&T` may go to other threads if several may read the `T`.
     let shared = known.def.kind is .Object { threads, .. } && threads.sync
@@ -140,7 +134,7 @@ priv fn ref_${known.def.name}($params, address: u64) -> $borrowed {
     source.push("""
 
 /// The same of what Rust lends as `&mut`, which stays as it is meanwhile.
-pub fn ${blood.print.escape_ident(mut_name(known.def.name))}.as_ref(this: ${blood.print.escape_ident(mut_name(known.def.name))}) -> $borrowed {
+pub fn ${blood.print.escape_path(mut_name(known.def.name))}.as_ref(this: ${blood.print.escape_path(mut_name(known.def.name))}) -> $borrowed {
     $borrowed { cell: ${shared_slot(known, "this")}$pinned, lender_0: ${text_lender(krate)}(this, 0, 0)$lenders }
 }
 
@@ -150,7 +144,7 @@ pub fn ${blood.print.escape_ident(mut_name(known.def.name))}.as_ref(this: ${bloo
 /// What Rust lends of an object as `&mut`. The checker follows a `linear` value, so there is one at a time, and what
 /// is borrowed from it is gone before it changes or ends.
 priv fn put_mut(krate: Crate, known: Known, mut source: str) {
-    let (borrowed, raw, any) = (blood.print.escape_ident(mut_name(known.def.name)), known.raw.clone(), any_name(known.def.name))
+    let (borrowed, raw, any) = (blood.print.escape_path(mut_name(known.def.name)), known.raw.clone(), any_name(known.def.name))
     let (params, fields) = borrow_lenders(known)
     let rest = std.text.join([ "lender_$n: _" for n in 0..known.def.lifetimes + 1], ", ")
     let (linear, pin, end) = if is_shared(known) { ("", "pin", "\n    std.Linear.consume(move pin)\n") } else { ("linear ", "_", " ") }
@@ -178,7 +172,7 @@ priv fn mut_${known.def.name}($params, address: u64) -> $borrowed {
 """)
 }
 
-/// What the function takes for a `&T` or a `&mut T`: a `T`, a `TRef`, a `TMut`, or any of them if Rust lends some.
+/// What the function takes for a `&T` or a `&mut T`: a `T`, a `T.Ref`, a `T.Mut`, or any of them if Rust lends some.
 @derive(Copy)
 priv enum Shared { Own, Ref, Mut, Either }
 
@@ -196,16 +190,16 @@ priv fn lent_forms(krate: Crate, f: Function) -> Vec<Shared> fails { RustImportF
 
 // ---- as an argument
 
-/// The `self` of a method of a `TMut`, for a `&` or a `&mut`. The result borrows from `self`, and not from what that borrows:
+/// The `self` of a method of a `T.Mut`, for a `&` or a `&mut`. The result borrows from `self`, and not from what that borrows:
 /// this is the only `&mut`, too.
 pub fn Call.add_lent_mut(mut call: Call, known: Known, i: u64, mutable: bool) {
-    let (name, borrowed) = (call.called[i].clone(), blood.print.escape_ident(mut_name(known.def.name)))
+    let (name, borrowed) = (call.called[i].clone(), blood.print.escape_path(mut_name(known.def.name)))
     call.take(if mutable { "mut $name: $borrowed" } else { "$name: $borrowed" })
     if mutable { call.pass("@ptr mut a$i: [u64]", "mut $name.slot") } else { call.pass("@ptr a$i: ${shared_type(known)}", shared_slot(known, name)) }
     for n in 0..known.def.lifetimes { call.pass_on(i, .Some(n), "$name.lender_${n + 1}") }
 }
 
-/// The `self` of a method of a `TRef`.
+/// The `self` of a method of a `T.Ref`.
 pub fn Call.add_lent_ref(mut call: Call, known: Known, p: Field, i: u64) {
     let name = call.called[i].clone()
     call.take("$name: ${result_text(p.type)}")
@@ -223,11 +217,11 @@ pub fn Call.add_any(mut call: Call, known: Known, i: u64) {
     call.pass("@ptr a$i: ${shared_type(known)}", "$any.shared($name)")
 }
 
-/// A `&` of an object that may be absent, as its `TRef`: see [[Call.add_optional]].
+/// A `&` of an object that may be absent, as its `T.Ref`: see [[Call.add_optional]].
 pub fn Call.add_optional_ref(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
     let known = krate.known(lent_object(some))?
     if !(known.def.kind is .Object { .. }) { fail LeftOut { why: "takes `${p.name}`, a borrow of a copy inside an `Option`" } }
-    if !known.is_lent { fail LeftOut { why: "takes a `&${known.def.name}` inside an `Option`, and the crate has a type of the name that Blood gives it" } }
+    if !known.is_lent { fail LeftOut { why: "takes a `&${known.def.name}` inside an `Option`, which has type parameters" } }
     let name = call.called[i].clone()
     let cell = call.local("${plain_name(name)}_cell")
     call.take("$name: ${result_text(p.type)}")

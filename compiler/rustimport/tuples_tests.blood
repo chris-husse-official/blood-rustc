@@ -125,7 +125,7 @@ pub fn split(text: str) -> (view str, view str) needs { Rust } {
     (lend_str(text, out[0], out[1]), lend_str(text, out[2], out[3]))
 }
 """)
-    assert source.contains("pub fn Rope.both(this: Rope, text: str) -> (RopeRef, (std.Option<view str>, view str)) needs { Rust } {\n")
+    assert source.contains("pub fn Rope.both(this: Rope, text: str) -> (Rope.Ref, (std.Option<view str>, view str)) needs { Rust } {\n")
     assert source.contains("""
     (ref_Rope(lend_str(this, 0, 0), out[0]), (if out[1] == 0 { .None } else { .Some(lend_str(text, out[2], out[3])) }, lend_str(lent_by_both("", ""), out[4], out[5])))
 """)
@@ -185,16 +185,16 @@ test "variants_with_objects" {
         one_variant("Word", one_field("text", TEXT))
         one_variant("Gone", "")
     ]
-    let parts = "{\"kind\": \"parts\", \"name\": \"RopeVariant\", \"variants\": [${std.text.join(all, ", ")}]}"
+    let parts = "{\"kind\": \"parts\", \"name\": \"Rope.Variant\", \"variants\": [${std.text.join(all, ", ")}]}"
     let source = whole([demo_fn("", "split", demo_param("text", TEXT), "\"result\": $parts, \"error\": null, \"borrows\": [[{\"param\": 0}]]")])?
     assert source.contains("""
-pub enum RopeVariant<T0, T1, T2> {
+pub enum Rope.Variant<T0, T1, T2> {
     Two(T0, T1)
     Word { text: T2 }
     Gone
 }
 """)
-    assert source.contains("pub fn split(text: view str) -> RopeVariant<Rope, u64, view str> from { text } needs { Rust } {\n")
+    assert source.contains("pub fn split(text: view str) -> Rope.Variant<Rope, u64, view str> from { text } needs { Rust } {\n")
     assert source.contains("    let out: [u64; 3] = [0; 3]\n")
     assert source.contains("match out[0] { 0 => .Two(Rope { cell: move slot, pin: std.Pinned {} }, out[1]), 1 => .Word { text: lend_str(text, out[1], out[2]) }, _ => .Gone }\n")
 }

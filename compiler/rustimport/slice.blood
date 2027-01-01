@@ -48,11 +48,8 @@ priv fn slice_decoded(krate: Crate, mutable: bool, element: TypeUse, words: str,
 /// Fails if Blood can't take it: see [[need_result]].
 priv fn need_slice(krate: Crate, mutable: bool, element: TypeUse) fails { RustImportFault, LeftOut } {
     match lent_slice(mutable, element) {
-        .Places => {
-            need_places(krate)?
-            if !(element is .Element(_)) { need_element(krate, "returns a slice", element)? }
-        }
-        .Values => need_values(krate)?
+        .Places => if !(element is .Element(_)) { need_element(krate, "returns a slice", element)? }
+        .Values => ()
         .Block => need_element(krate, "returns a slice", element)?
     }
 }
@@ -139,12 +136,7 @@ pub fn Call.add_taken_block(mut call: Call, krate: Crate, p: Field, element: Typ
 // ---- values that Rust lends
 
 /// What a `&[T]` is that Rust lends.
-priv const VALUES: str = "Values"
-
-/// Refuses a crate that has something else of the name.
-priv fn need_values(krate: Crate) fails { LeftOut } {
-    if krate.index.contains(VALUES) { fail LeftOut { why: "returns a slice of values, for which Blood needs the name `$VALUES`, and the crate has a type of that name" } }
-}
+priv const VALUES: str = "$SERVICE.Values"
 
 /// It borrows, so nobody can keep it for longer than what lends it stays as it is.
 priv fn values_source(krate: Crate) -> str {

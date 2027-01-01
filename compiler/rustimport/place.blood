@@ -12,10 +12,10 @@
 namespace blood.rustimport
 
 /// What a `&mut` of a value is in Blood.
-priv const PLACE: str = "Place"
+priv const PLACE: str = "$SERVICE.Place"
 
 /// What a `&mut` slice is that Rust lends, of values of a type parameter or of what both languages have as themselves.
-priv const PLACES: str = "Places"
+priv const PLACES: str = "$SERVICE.Places"
 
 /// Whether `type` is a `&mut` of a value of a type parameter.
 priv fn is_place(type: TypeUse) -> bool { type is .Ref { mutable: true, to } && to.view() is .Element(_) }
@@ -32,18 +32,6 @@ priv fn place_decoded(word: str, lender: str) -> str { "$PLACE { address: $word,
 /// The same for places, whose three words start at `offset`.
 priv fn places_decoded(words: str, base: str, offset: u64, lender: str) -> str {
     "$PLACES { address: $words[${word_at(base, offset)}], count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], pin: std.Linear.new(), lender_0: $lender }"
-}
-
-/// Refuses a crate that has something else of the name.
-priv fn need_place(krate: Crate) fails { LeftOut } {
-    if krate.index.contains(PLACE) { fail LeftOut { why: "lends a `&mut` of a value, for which Blood needs the name `$PLACE`, and the crate has a type of that name" } }
-}
-
-/// The same for places, which come with the place of one.
-priv fn need_places(krate: Crate) fails { LeftOut } {
-    for name in [PLACES, PLACE] {
-        if krate.index.contains(name) { fail LeftOut { why: "returns a `&mut` slice, for which Blood needs the name `$name`, and the crate has a type of that name" } }
-    }
 }
 
 /// The type with its methods.

@@ -306,6 +306,14 @@ priv fn read_name(c: std.json.Cursor) -> str fails { RustImportFault, std.json.B
     name
 }
 
+/// The name of a type that Blood adds: two names, as it is always inside of something, see [[inside]].
+priv fn read_inside(c: std.json.Cursor, field: str) -> str fails { RustImportFault, std.json.Bad } {
+    let path = c.field(field)?.as_str()?
+    let names = path.split(".")
+    if names.len() != 2 || names.any({ name => !is_rust_name(name) }) { fail bad_view("`$path` is not a name inside of a type") }
+    path
+}
+
 /// Whether Rust can have the name. Blood needs more: see `nominal_ident_ok`.
 priv fn is_rust_name(name: str) -> bool {
     // Not even `r#` makes these a name.
@@ -368,7 +376,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
         "bound" => .Bound { some: Box.new(read_type_use(c.field("of")?)?) }
-        "parts" => .Parts { name: c.field("name")?.as_str()?, variants: read_variants(c)? }
+        "parts" => .Parts { name: read_inside(c, "name")?, variants: read_variants(c)? }
         "closure" => .Closure { of: Box.new(read_closure(c)?) }
         "named" => .Named { name: c.field("name")?.as_str()?, of: read_names(c)? }
         "element" => .Element { name: read_name(c)? }
@@ -433,8 +441,7 @@ priv fn read_function(c: std.json.Cursor) -> Function fails { RustImportFault, s
 }
 
 priv fn read_start(c: std.json.Cursor) -> Start fails { RustImportFault, std.json.Bad } {
-    let type = c.field("type")?.as_str()?
-    if !is_rust_name(type) { fail bad_view("`$type` is not a Rust name") }
+    let type = read_inside(c, "type")?
     let lent: Vec<u64> = []
     let list = c.field("lent")?
     while list.next_elem()? is .Some(i) { lent.push(i.as_u64()?) }

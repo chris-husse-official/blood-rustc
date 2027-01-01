@@ -80,9 +80,6 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         index.insert(t.clone(), i)
         heads.insert(t.clone())
     }
-    if lends_any(view, { part => is_place(part) || is_places(part) }) { heads.insert(PLACE.clone()) }
-    if lends_any(view, is_places) { heads.insert(PLACES.clone()) }
-    if lends_any(view, is_lent_values) { heads.insert(VALUES.clone()) }
     for f in view.functions {
         let .Some(start) = f.start else { continue }
         if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
@@ -121,7 +118,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         .Some(v) => .Some(ValueNames { shape_of: head(mut taken, mut heads, "shape_of"), symbols: v.clone() })
         .None => .None
     }
-    let (pending, wait_any): (str, str) = if view.operations is .Some(_) { (head(mut taken, mut heads, "Pending"), head(mut taken, mut heads, "wait_any")) } else { ("", "") }
+    let (pending, wait_any): (str, str) = if view.operations is .Some(_) { (inside(SERVICE, "Pending"), inside(inside(SERVICE, "Pending"), "wait_any")) } else { ("", "") }
     let apart = "called_"
     while taken.items().any({ t => t.starts_with(apart) }) || view.functions.any({ f => f.params.any({ p => p.name.starts_with(apart) }) }) { apart.push("_") }
     let size_of = if view.exact.is_empty() { "std.rust.size_of" } else { head(mut taken, mut heads, "size_of") }
@@ -136,6 +133,7 @@ priv fn known_types(view: View, index: Map<str, u64>, mut taken: Set<str>) -> Ve
             LeftOut { why } => (0, .Some(why))
             _ => ?
         }
+        if def.name == SERVICE { left_out = .Some("Blood keeps the name `$SERVICE` for the library itself: give it another one with a `pub type`") }
         types.push(Known {
             def: def.clone(), words, left_out,
             raw: fresh(mut taken, "${def.name}Raw"),

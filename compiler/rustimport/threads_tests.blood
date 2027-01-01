@@ -60,17 +60,17 @@ priv fn lending_view(says: str) -> str {
 
 /// The type of a `&mut` borrow, declared `linear` or with a mark that is.
 priv fn rope_mut(linear: str, pin: str) -> str {
-    "pub ${linear}struct RopeMut {\n    /// Where it is.\n    priv slot: [u64; 1]\n    priv pin: std.$pin\n    priv lender_0: view str\n}\n"
+    "pub ${linear}struct Rope.Mut {\n    /// Where it is.\n    priv slot: [u64; 1]\n    priv pin: std.$pin\n    priv lender_0: view str\n}\n"
 }
 
 test "a borrow goes where Rust lets a `&T` and a `&mut T` go" {
-    let shared = "pub struct RopeRef {\n    priv cell: [i8]\n    priv lender_0: view str\n}\n"
-    let pinned = "pub struct RopeRef {\n    priv cell: [i8]\n    priv pin: std.Pinned\n    priv lender_0: view str\n}\n"
+    let shared = "pub struct Rope.Ref {\n    priv cell: [i8]\n    priv lender_0: view str\n}\n"
+    let pinned = "pub struct Rope.Ref {\n    priv cell: [i8]\n    priv pin: std.Pinned\n    priv lender_0: view str\n}\n"
     has_all(render(lending_view(", \"send\": true, \"sync\": true"))?.source, [
         shared.clone(), rope_mut("", "Linear")
-        "    RopeRef { cell: lend_RopeRaw(lender_0, address, 8), lender_0 }\n"
-        "    RopeMut { slot: [address], pin: std.Linear.new(), lender_0 }\n"
-        "    let RopeMut { slot: _, pin: pin, lender_0: _ } = move this\n    std.Linear.consume(move pin)\n}\n"
+        "    Rope.Ref { cell: lend_RopeRaw(lender_0, address, 8), lender_0 }\n"
+        "    Rope.Mut { slot: [address], pin: std.Linear.new(), lender_0 }\n"
+        "    let Rope.Mut { slot: _, pin: pin, lender_0: _ } = move this\n    std.Linear.consume(move pin)\n}\n"
     ])
     // Several threads may read what no other thread may own, as a guard of a lock.
     has_all(render(lending_view(", \"send\": false, \"sync\": true"))?.source, [shared, rope_mut("linear ", "Pinned")])
