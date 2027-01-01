@@ -112,7 +112,7 @@ pub fn std.serde.Shapes.finish(move to: std.serde.Shapes, root: u64) -> std.serd
     std.serde.Sink { words, text: to.text.clone(), depth: 0 }
 }
 
-// The kinds of descriptions. `driver/src/serde_bridge.rs` has the same numbers.
+// The kinds of descriptions. `driver/src/kinds/serde/bridge/description.rs` has the same numbers.
 priv const SERDE_UNIT: u64 = 0
 priv const SERDE_BOOL: u64 = 1
 priv const SERDE_U8: u64 = 2

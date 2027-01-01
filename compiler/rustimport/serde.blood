@@ -3,7 +3,7 @@
 ///
 /// There is another way, for a type parameter with more in its bounds, or inside a generic of Rust's, such as an
 /// `IndexMap<K, V>`. Rust holds such a value as one that it cannot look into, and asks Blood for the words when it writes
-/// one: see `glue_source` in `elements.blood`, and `std/rust/any_serde.blood`.
+/// one: see `glue_source` in `glue.blood`, and `std/rust/any_serde.blood`.
 ///
 /// - The caller's type has `std.Serde`, which describes it. Rust keeps one description for each type and process, and
 ///   a call passes its number: Rust checks that, and all that it reads, and never sees how Blood lays out a value.

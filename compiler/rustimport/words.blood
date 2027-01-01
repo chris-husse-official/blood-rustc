@@ -93,7 +93,7 @@ priv fn ref_decoded(mutable: bool, to: TypeUse, word: str, lenders: str) -> str 
     }
 }
 
-/// The same for a value of a type of Blood's own, which serde wrote as a list of words and a text: see `values.blood`.
+/// The same for a value of a type of Blood's own, which serde wrote as a list of words and a text: see `serde.blood`.
 priv fn value_decoded(type: TypeUse, words: str, base: str, offset: u64) -> str {
     "std.serde.taken<${type_text(type)}>(${list_decoded("u64", words, base, offset)}, ${text_decoded(words, base, offset + 3)})"
 }

@@ -1,6 +1,6 @@
 /// What Rust's `serde` asks of a value that Rust keeps, as [[std.rust.drop_value]] and the others in `any.blood` do
 /// for the rest: its words and its text as [[std.serde.Sink]] has them, and a value from such words. The other side is
-/// `driver/src/serde_any.rs`.
+/// `driver/src/kinds/serde/any.rs`.
 namespace std.rust
 
 /// Puts into the seven words at `room` what [[end_sent]] ends, the type of the value, and where the words and the

@@ -1,7 +1,7 @@
 /// Closures as arguments: what those that Rust only calls during the call (`closure_lent.blood`) and those that it keeps
 /// (`closure_kept.blood`) have in common. Where a Rust function takes `impl Fn(A) -> R`, the function in the source takes
 /// `A -> R`, and the wrapper gets a C callback, made here from a literal around the caller's closure. The driver's
-/// `closures.rs` says what crosses when Rust calls it.
+/// `kinds/closure/mod.rs` says what crosses when Rust calls it.
 ///
 /// What makes it safe:
 ///
