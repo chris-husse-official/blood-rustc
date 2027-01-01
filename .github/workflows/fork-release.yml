@@ -1,0 +1,278 @@
+# Builds the compiler of this fork for every platform that Blood has releases for, and publishes it.
+# - The fork has taken over a new version of Blood (compiler/ir/version.blood has changed on its branch): a release by
+#   itself, v<version>-rust.1.
+# - Another release on the same version: push the tag v<version>-rust.<n>.
+# - A branch release/** only builds, and keeps the archives as artifacts of the run.
+# The version is always the one in compiler/ir/version.blood. The official release pinned in .github/release/seed.json
+# builds this compiler, on GitHub's own runners. The archives are made and checked by the scripts that Blood's own releases
+# use, without the training run (PGO) of those.
+name: release of the fork
+on:
+  push:
+    tags: ['v*-rust.*']
+    branches: [spike-rust-view, 'release/**']
+permissions:
+  contents: read
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs: { version: '${{ steps.plan.outputs.version }}', tag: '${{ steps.plan.outputs.tag }}' }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - id: plan
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          version=$(compiler_version .); tag=
+          case $GITHUB_REF in
+            refs/tags/*)
+              tag=$GITHUB_REF_NAME
+              [[ $tag == "v$version-rust."* ]] || { echo "::error::the tag $tag, but the compiler is $version"; exit 1; } ;;
+            refs/heads/release/*) ;;
+            *)
+              # Only for a version that has no release of the fork yet.
+              tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+              grep -q "^v$version-rust\." <<< "$tags" || tag=v$version-rust.1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"; echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Blood $version, ${tag:-nothing to publish}" | tee -a "$GITHUB_STEP_SUMMARY"
+  linux-x86_64:
+    needs: plan
+    if: needs.plan.outputs.tag != '' || startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang lld llvm libclang-rt-dev binutils file
+          .github/release/seed.sh linux-x86_64
+          tools/prepare-almalinux8-sysroot.sh "$RUNNER_TEMP/sysroot"
+          mkdir "$RUNNER_TEMP/prev" && touch "$RUNNER_TEMP/prev/none"
+      - name: Build
+        run: tools/build-linux-compiler-release.sh "$RUNNER_TEMP/seed/blood" "$RUNNER_TEMP/sysroot" "$RUNNER_TEMP/dist"
+        env: { BLOOD_JOBS: 4, BLOOD_RELEASE_LTO: thin, BLOOD_PREV_SIGS_DIR: '${{ runner.temp }}/prev' }
+      - name: Try it
+        run: tools/smoke-linux-compiler-release.sh --compile-run "$RUNNER_TEMP"/dist/blood-*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with: { name: linux-x86_64, path: '${{ runner.temp }}/dist/blood-*', compression-level: 0, if-no-files-found: error }
+
+  linux-arm64:
+    needs: plan
+    if: needs.plan.outputs.tag != '' || startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: docker/setup-qemu-action@v4
+        with: { platforms: arm64 }
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang lld llvm binutils file qemu-user libc6-arm64-cross
+          .github/release/seed.sh linux-x86_64
+          tools/prepare-almalinux8-sysroot.sh --arch aarch64 "$RUNNER_TEMP/sysroot"
+          mkdir "$RUNNER_TEMP/prev" "$RUNNER_TEMP/host" && touch "$RUNNER_TEMP/prev/none"
+      - name: Build this compiler for the runner, which then builds the one for arm64
+        run: |
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/host-ws" "$PWD"
+          cd "$RUNNER_TEMP/host-ws"
+          BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0 BLOOD_CC=clang "$RUNNER_TEMP/seed/blood" --db "$RUNNER_TEMP/host-db" build blood.drive.main -o "$RUNNER_TEMP/host/blood"
+          chmod -R u+rwX "$RUNNER_TEMP/host-ws" "$RUNNER_TEMP/host-db"; rm -rf "$RUNNER_TEMP/host-ws" "$RUNNER_TEMP/host-db"
+        env: { BLOOD_JOBS: 4 }
+      - name: Build
+        run: tools/build-linux-compiler-release.sh --target linux-arm64 "$RUNNER_TEMP/host/blood" "$RUNNER_TEMP/sysroot" "$RUNNER_TEMP/dist"
+        env: { BLOOD_JOBS: 4, BLOOD_RELEASE_LTO: thin, BLOOD_HOST_BLOOD: '${{ runner.temp }}/host/blood', BLOOD_PREV_SIGS_DIR: '${{ runner.temp }}/prev' }
+      - uses: actions/upload-artifact@v7
+        with: { name: linux-arm64, path: '${{ runner.temp }}/dist/blood-*', compression-level: 0, if-no-files-found: error }
+
+  linux-arm64-try:
+    needs: linux-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: linux-arm64, path: dist }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang lld
+          tools/smoke-linux-compiler-release.sh --compile-run dist/blood-*.tar.gz
+
+  macos-arm64:
+    needs: plan
+    if: needs.plan.outputs.tag != '' || startsWith(github.ref, 'refs/heads/release/')
+    runs-on: macos-15
+    timeout-minutes: 150
+    env: { BLOOD_JOBS: 2, BLOOD_THREADS: 3, COPYFILE_DISABLE: 1, BLOOD_STD_STORE: 0 }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: .github/release/seed.sh macos-arm64
+      - name: Build
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/stage"; ws="$RUNNER_TEMP/ws"; bdev="$RUNNER_TEMP/bdev"
+          mkdir -p "$stage" "$bdev/pkg" "$bdev/apps" "$RUNNER_TEMP/dist" "$RUNNER_TEMP/prev"; touch "$RUNNER_TEMP/prev/none"
+          sh tools/stage-bootstrap-ws.sh "$ws"
+          (cd "$ws" && BLOOD_LTO=thin "$RUNNER_TEMP/seed/blood" --db "$RUNNER_TEMP/db" build blood.drive.main -o "$stage/blood")
+          strip -x "$stage/blood"; codesign --force --sign - --timestamp=none "$stage/blood"
+          (cd "$ws" && "$stage/blood" build --std-store "$stage/std-store")
+          cp -R std "$bdev/std"; cp -R pkg/binfmt pkg/tar "$bdev/pkg/"; cp -R apps/bdev "$bdev/apps/bdev"
+          echo 'Workspace { members: ["std", "pkg/binfmt", "pkg/tar", "apps/bdev"] }' > "$bdev/workspace.blood"
+          (cd "$bdev" && BLOOD_CACHE_DIR="$RUNNER_TEMP/bdev-db" "$stage/blood" build bdev.main -o "$stage/blood-dev")
+          strip -x "$stage/blood-dev"; codesign --force --sign - --timestamp=none "$stage/blood-dev"
+          cp LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md "$stage/"
+          version=$("$stage/blood" --json --version | jq -er .version)
+          sh tools/stage-compiler-share.sh --stage --root "$PWD" --version "$version" --bdev "$stage/blood-dev" \
+            --share-out "$stage/share" --readme-out "$stage/README.md" --prev-dir "$RUNNER_TEMP/prev"
+          archive="$RUNNER_TEMP/dist/blood-$version-macos-arm64.tar.gz"
+          tar --format=pax --owner=0 --group=0 --numeric-owner --no-xattrs -czf "$archive" -C "$stage" \
+            blood blood-dev std-store share LICENSE README.md THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt
+          "$stage/blood-dev" release-check --strict --name blood --target macos-arm64 "$archive"
+      - name: Try it
+        run: |
+          set -euo pipefail
+          unset BLOOD_STD_STORE BLOOD_JOBS BLOOD_THREADS
+          mkdir "$RUNNER_TEMP/try"; cd "$RUNNER_TEMP/try"; tar -xzf "$RUNNER_TEMP"/dist/blood-*.tar.gz
+          codesign --verify --strict blood
+          ./blood new hello; cd hello; ../blood test; ../blood build hello.main -o hello; test "$(./hello)" = "hello from hello"
+      - uses: actions/upload-artifact@v7
+        with: { name: macos-arm64, path: '${{ runner.temp }}/dist/blood-*', compression-level: 0, if-no-files-found: error }
+
+  windows-x86_64:
+    needs: plan
+    if: needs.plan.outputs.tag != '' || startsWith(github.ref, 'refs/heads/release/')
+    runs-on: windows-2025
+    timeout-minutes: 180
+    defaults: { run: { shell: pwsh } }
+    # Any x86-64 processor, as in Blood's own release for Windows.
+    env: { BLOOD_CPU: x86-64, BLOOD_STD_STORE: 0, BLOOD_OBJ_CACHE: 0, NO_COLOR: 1 }
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: Tools
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($p in $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, 'C:\blood-ci-tools') {
+            New-Item -ItemType Directory -Force $p | Out-Null
+            try { Add-MpPreference -ExclusionPath $p } catch { Write-Warning "$p is scanned: $_" }
+          }
+          # The linker and the libraries of Visual Studio
+          $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          $before = $env:PATH -split ';'
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH -split ';' | Where-Object { $_ -and $_ -notin $before } | Out-File $env:GITHUB_PATH -Append
+          foreach ($v in 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir') {
+            "$v=$([Environment]::GetEnvironmentVariable($v))" | Out-File $env:GITHUB_ENV -Append
+          }
+          # The LLVM that Blood's own release uses
+          $own = Get-Content -Raw .github/workflows/windows.yml
+          $pin = { param($name) if ($own -notmatch "(?m)^  ${name}: `"(.+)`"") { throw "windows.yml has no $name" }; $Matches[1] }
+          $llvm = 'C:\blood-ci-tools\llvm'; $file = Join-Path $env:RUNNER_TEMP 'llvm.tar.xz'
+          curl.exe -fsSL --retry 3 -o $file "https://github.com/llvm/llvm-project/releases/download/llvmorg-$(& $pin LLVM_VERSION)/$(& $pin LLVM_WIN64_ARCHIVE)"
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne (& $pin LLVM_WIN64_SHA256)) { throw 'another LLVM than expected' }
+          New-Item -ItemType Directory $llvm | Out-Null; tar.exe -xf $file --strip-components=1 -C $llvm
+          if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          "$llvm\bin" | Out-File $env:GITHUB_PATH -Append
+          "BLOOD_LLVM_DLL=$llvm\bin\LLVM-C.dll", "BLOOD_LIBLLVM=$llvm\bin\LLVM-C.dll" | Out-File $env:GITHUB_ENV -Append
+          # The official Blood that builds this one
+          $env:GITHUB_REPOSITORY = 'anomalyco/blood'
+          pwsh -NoProfile -File .github/release/seed-windows.ps1 -Mode install
+          if ($LASTEXITCODE -ne 0) { throw 'no official Blood' }
+      - name: Stage
+        shell: bash
+        run: |
+          t=$(cygpath -u "$RUNNER_TEMP"); mkdir -p "$t/prev" "$t/bdev/pkg" "$t/bdev/apps"; touch "$t/prev/none"
+          sh tools/stage-bootstrap-ws.sh "$t/ws" "$(cygpath -u "$GITHUB_WORKSPACE")"
+          cp -R std "$t/bdev/std"; cp -R pkg/binfmt pkg/tar "$t/bdev/pkg/"; cp -R apps/bdev "$t/bdev/apps/bdev"
+          echo 'Workspace { members: ["std", "pkg/binfmt", "pkg/tar", "apps/bdev"] }' > "$t/bdev/workspace.blood"
+      - name: Build
+        run: |
+          $ErrorActionPreference = 'Stop'; $t = $env:RUNNER_TEMP; $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location "$t\ws"
+          $env:BLOOD_CACHE_DIR = "$t\db"
+          & $env:B0_BLOOD build blood.drive.main --target x86_64-pc-windows-msvc -o "$t\blood.exe"
+          $env:BLOOD_CACHE_DIR = "$t\std-db"
+          & "$t\blood.exe" build --std-store "$t\std-store"
+          Pop-Location; Push-Location "$t\bdev"
+          $env:BLOOD_CACHE_DIR = "$t\bdev-db"
+          & "$t\blood.exe" build bdev.main -o "$t\bdev.exe"
+          Pop-Location
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$("$RUNNER_TEMP/blood.exe" --json --version | jq -er .version | tr -d '\r'); echo "VERSION=$version" >> "$GITHUB_ENV"
+          sh tools/stage-compiler-share.sh --stage --root "$GITHUB_WORKSPACE" --version "$version" --bdev "$RUNNER_TEMP/bdev.exe" \
+            --share-out "$RUNNER_TEMP/share" --readme-out "$RUNNER_TEMP/README.md" --prev-dir "$RUNNER_TEMP/prev"
+          pwsh -NoProfile -File tools/install/package-windows.ps1 -Version "$version" -BloodExe "$RUNNER_TEMP/blood.exe" -BdevExe "$RUNNER_TEMP/bdev.exe" \
+            -StdStoreDir "$RUNNER_TEMP/std-store" -ReadmePath "$RUNNER_TEMP/README.md" -ShareDir "$RUNNER_TEMP/share" -OutDir "$RUNNER_TEMP/dist"
+      - name: Try it
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; $t = $env:RUNNER_TEMP
+          foreach ($v in 'BLOOD_STD_STORE', 'BLOOD_CPU', 'BLOOD_OBJ_CACHE') { Remove-Item "Env:$v" }
+          pwsh -NoProfile -File tools/install/install.ps1 -Version $env:VERSION -ArchivePath "$t\dist\blood-$($env:VERSION)-windows-x86_64.zip" -ChecksumsPath "$t\dist\SHA256SUMS.txt" -InstallRoot "$t\try" -NoPathUpdate -SkipDoctor
+          Set-Location $t; & "$t\try\bin\blood.exe" new hello; Set-Location hello
+          & "$t\try\bin\blood.exe" test; & "$t\try\bin\blood.exe" build hello.main -o hello.exe
+          if ((& .\hello.exe) -ne 'hello from hello') { throw 'another answer' }
+      - uses: actions/upload-artifact@v7
+        with: { name: windows-x86_64, path: '${{ runner.temp }}/dist/blood-*', compression-level: 0, if-no-files-found: error }
+
+  publish:
+    if: needs.plan.outputs.tag != ''
+    needs: [plan, linux-x86_64, linux-arm64-try, macos-arm64, windows-x86_64]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { path: dist, merge-multiple: true }
+      - env: { GH_TOKEN: '${{ github.token }}', TAG: '${{ needs.plan.outputs.tag }}', VERSION: '${{ needs.plan.outputs.version }}' }
+        run: |
+          set -euo pipefail
+          for p in linux-x86_64.tar.gz linux-arm64.tar.gz macos-arm64.tar.gz windows-x86_64.zip; do
+            test -f "dist/blood-$VERSION-$p" || { echo "::error::no blood-$VERSION-$p"; exit 1; }
+          done
+          for f in install.sh install.ps1 notes.md; do sed "s/@TAG@/$TAG/g; s/@VERSION@/$VERSION/g" ".github/fork/$f" > "dist/$f"; done
+          mv dist/notes.md .; cp tools/install/install.sh dist/blood-install.sh; cp tools/install/install.ps1 dist/blood-install.ps1
+          (cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "$TAG" --notes-file notes.md dist/*
+
+  # What the release's notes and the website tell people to type
+  install:
+    needs: [plan, publish]
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env: { FROM: 'https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}' }
+    steps:
+      - if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          if command -v apt-get; then sudo apt-get update -qq; sudo apt-get install -yqq --no-install-recommends clang lld; fi
+          curl -fsSL "$FROM/install.sh" | sh
+          export PATH="$HOME/.blood-rust/bin:$PATH"
+          cd "$RUNNER_TEMP"; blood new hello; cd hello; blood build hello.main -o hello; test "$(./hello)" = "hello from hello"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          irm "$env:FROM/install.ps1" | iex
+          & "$env:LOCALAPPDATA\Programs\Blood-rust\bin\blood.exe" --version
