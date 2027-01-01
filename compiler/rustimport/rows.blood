@@ -1,0 +1,39 @@
+/// Lists of what has values of a type parameter in it, as of pairs `(K, V)`.
+///
+/// Blood lays such a pair out in its own way and Rust in another, so neither can use the other's list. All rows cross in
+/// one block of `malloc`, each as the words that one alone would have. Whoever gets the block frees it.
+namespace blood.rustimport
+
+/// An expression for the list whose three words start at `offset`. In what Rust gives, the first word of the block is no
+/// part of a row.
+priv fn taken_rows(krate: Crate, row: TypeUse, words: str, base: str, offset: u64) -> str fails { RustImportFault } {
+    let (at, count, room) = ("$words[${word_at(base, offset)}]", "$words[${word_at(base, offset + 1)}]", "$words[${word_at(base, offset + 2)}]")
+    let (width, type) = (words_of(krate, row), type_text(row))
+    // No row has a name of the function's in it, so these may hide one.
+    let value = decoded(krate, row, "rows", "first", 0, [])?
+    "{ let rows = std.rust.vec<u64>($at, 1 + $count * $width, $room); let list = std.Vec.with_capacity<$type>($count); for row in 0..$count { let first = 1 + row * $width; list.push_linear(move $value) }; list }"
+}
+
+/// Statements that move the list `value` into the three words from `offset` on: see [[moved_in]].
+priv fn put_rows(mut names: Set<str>, krate: Crate, row: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let (count, block, next) = (fresh(mut names, "count"), fresh(mut names, "block"), fresh(mut names, "next"))
+    let (one, room) = (fresh(mut names, "one"), fresh(mut names, "row"))
+    let width = words_of(krate, row)
+    let lines: Vec<str> = [
+        "let $count = $value.len()"
+        "let $block = std.rust.block($count * $width)"
+        "let $next = $block"
+        "for $one in move $value {"
+        "    let $room: [u64; $width] = [0; $width]"
+    ]
+    for line in moved_in(mut names, krate, row, one, room, "", 0) { lines.push("    $line") }
+    lines.append_move([
+        "    std.rust.give_words($room, $next)"
+        "    $next += ${8 * width}"
+        "}"
+        "$words[${word_at(base, offset)}] = $block"
+        "$words[${word_at(base, offset + 1)}] = $count"
+        "$words[${word_at(base, offset + 2)}] = $count"
+    ])
+    lines
+}

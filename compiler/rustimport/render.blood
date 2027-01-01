@@ -368,7 +368,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
         }
         .Array { of, len } => array_words(field_words(view, index, of.view(), depth)?, len)?
         .OwnedText | .OwnedList { .. } => 3
-        .Option(some) => 1 + field_words(view, index, some.view(), depth)?
+        .Option(some) | .Bound(some) => 1 + field_words(view, index, some.view(), depth)?
         .Named { name, .. } => {
             let def = view.types[type_at(index, name)?]
             if !is_plain(def) { fail LeftOut { why: "holds the object `$name`" } }
@@ -377,7 +377,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
                 _ => ?
             }
         }
-        .Element(_) | .ElementList(_) => fail bad_view("a type holds a value of a type parameter in the open")
+        .Element(_) | .ElementList(_) | .Rows(_) => fail bad_view("a type holds a value of a type parameter in the open")
         .Text | .Slice { .. } | .Ref { .. } => fail LeftOut { why: "holds a borrow" }
     }
 }
@@ -421,7 +421,7 @@ priv fn plain_fields(def: TypeDef) -> Vec<Field> {
 priv fn owns_list(krate: Crate, type: TypeUse) -> bool {
     match type {
         .OwnedText | .OwnedList { .. } => true
-        .Option(some) => owns_list(krate, some.view())
+        .Option(some) | .Bound(some) => owns_list(krate, some.view())
         .Tuple(parts) => parts.any({ part => owns_list(krate, part) })
         .Array { of, .. } => owns_list(krate, of.view())
         .Named { name, .. } => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).any({ f => owns_list(krate, f.type) })
@@ -607,9 +607,11 @@ priv fn type_text(type: TypeUse) -> str {
         .OwnedText => "str"
         .OwnedList { element } => "std.Vec<$element>"
         .Option(some) => "std.Option<${type_text(some.view())}>"
+        .Bound(some) => "std.Bound<${type_text(some.view())}>"
         .Named { name, of } => "${blood.print.escape_ident(name)}${angled([blood.print.escape_ident(p) for p in of])}"
         .Element(name) => blood.print.escape_ident(name)
         .ElementList(name) => "std.Vec<${blood.print.escape_ident(name)}>"
+        .Rows(row) => "std.Vec<${type_text(row.view())}>"
         .Stream(of) => type_text(of.view())
         .Char => "std.text.Char"
         .Duration => "std.time.Duration"
@@ -710,11 +712,11 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
         .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
         .Slice { .. } if is_value_slice(type) => 3
         .Text | .Slice { .. } => 2
-        .OwnedText | .OwnedList { .. } | .ElementList(_) => 3
+        .OwnedText | .OwnedList { .. } | .ElementList(_) | .Rows(_) => 3
         .Element(_) => ELEMENT_WORDS
         // Where the words and the texts are.
         .Stream(_) | .Value { .. } => 6
-        .Option(some) => 1 + words_of(krate, some.view())
+        .Option(some) | .Bound(some) => 1 + words_of(krate, some.view())
         .Tuple(parts) => {
             let sum: u64 = 0
             for part in parts { sum += words_of(krate, part) }
@@ -758,6 +760,10 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             "std.rust.$from($word, $words[${word_at(base, offset + 1)}], $words[${word_at(base, offset + 2)}])"
         }
         .Option(some) => "if $word == 0 { .None } else { .Some(${decoded(krate, some.view(), words, base, offset + 1, rest)?}) }"
+        .Bound(some) => {
+            let value = decoded(krate, some.view(), words, base, offset + 1, rest)?
+            "if $word == 0 { .Included($value) } else if $word == 1 { .Excluded($value) } else { .Unbounded }"
+        }
         .Named { name, .. } => match krate.index.lookup(name) {
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
             _ => rest[0].clone()
@@ -769,6 +775,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             "$lend(${rest[0]}, $word, $words[${word_at(base, offset + 1)}])"
         }
         .Element(name) => "std.rust.take<${blood.print.escape_ident(name)}>($words, ${word_at(base, offset)})"
+        .Rows(row) => taken_rows(krate, row.view(), words, base, offset)?
         .ElementList(name) => "std.rust.take_list<${blood.print.escape_ident(name)}>($words, ${word_at(base, offset)})"
         .Ref { mutable: true, .. } if is_place(type) => "$PLACE { address: $word, pin: std.Linear.new(), lender_0: ${rest[0]} }"
         .Ref { to, .. } if to.view() is .Element(_) => "std.rust.lent<${type_text(to.view())}, str>(${rest[0]}, $word)"
@@ -860,6 +867,16 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
             let lines: Vec<str> = ["if $value is .Some(some) {", "    $words[$at] = 1"]
             for line in encoded(krate, some.view(), "some", words, base, offset + 1) { lines.push("    $line") }
             lines.push("}")
+            lines
+        }
+        .Bound(some) => {
+            let lines: Vec<str> = ["match $value {"]
+            for (variant, number) in [("Included", 0u64), ("Excluded", 1)] {
+                lines.append_move(["    .$variant(some) => {", "        $words[$at] = $number"])
+                for line in encoded(krate, some.view(), "some", words, base, offset + 1) { lines.push("        $line") }
+                lines.push("    }")
+            }
+            lines.append_move(["    .Unbounded => { $words[$at] = 2 }", "}"])
             lines
         }
         .Named { name, .. } => match krate.index.lookup(name) {
@@ -1210,6 +1227,14 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
         }
         .Closure(_) => fail bad_view("a closure that is no parameter")
         .Option(some) => need_result(krate, some.view())?
+        .Rows(row) => {
+            if need_result(krate, row.view())?.len() > 0 || !lent_parts(row.view()).is_empty() { fail bad_view("a list of borrows or objects") }
+            []
+        }
+        .Bound(some) => {
+            if need_result(krate, some.view())?.len() > 0 || !lent_parts(some.view()).is_empty() { fail bad_view("a bound that is a borrow or an object") }
+            []
+        }
         .Named { name, .. } => {
             let known = krate.known(name)?
             if is_plain(known.def) { [] } else { [known.to_owned()] }
@@ -1309,9 +1334,19 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             else if lends_element(some.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
             else if is_optional(krate, some.view())? { Call.add_optional(mut call, krate, p, some.view(), i, lends)? } else { call.add_plain(krate, p, p.type, i)? }
         }
-        .Element(_) | .ElementList(_) => call.add_element(krate, p.type, i)
-        .Tuple(_) | .Array { .. } if holds_element(p.type) => call.add_element(krate, p.type, i)
-        .Unit | .Ordering | .Char | .Duration | .Tuple(_) | .Array { .. } => call.add_plain(krate, p, p.type, i)?
+        .Element(_) | .ElementList(_) | .Rows(_) => call.add_element(krate, p.type, i)
+        .Tuple(ends) if ends.len() == 2 && ends[0] is .Bound(_) && ends[1] is .Bound(_) => {
+            // A range, whose ends are two arguments, as in Blood's own `BTreeMap`.
+            let (from, to) = (fresh(mut call.names, "${plain_name(name)}_from"), fresh(mut call.names, "${plain_name(name)}_to"))
+            let mode = if holds_element(p.type) { "move " } else { "" }
+            call.before.push("let $name = ($mode$from, $mode$to)")
+            if mode != "" { call.add_element(krate, p.type, i) } else { call.add_plain(krate, p, p.type, i)? }
+            call.params.truncate(call.params.len() - 1)
+            call.params.push("$mode$from: ${type_text(ends[0])}")
+            call.params.push("$mode$to: ${type_text(ends[1])}")
+        }
+        .Tuple(_) | .Array { .. } | .Bound(_) if holds_element(p.type) => call.add_element(krate, p.type, i)
+        .Unit | .Ordering | .Char | .Duration | .Tuple(_) | .Array { .. } | .Bound(_) => call.add_plain(krate, p, p.type, i)?
         .Value { .. } => call.add_value(krate, p.type, i)
         .Named { name: of, .. } => {
             let known = krate.known(of)?

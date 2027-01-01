@@ -132,9 +132,9 @@ priv fn put_helper(krate: Crate, h: Helper, mut streaming: Streaming, mut source
 /// Whether Blood gets a value of its own, which is moved into the closure.
 priv fn is_given(krate: Crate, type: TypeUse) -> bool {
     match type {
-        .OwnedText | .OwnedList { .. } | .Element(_) | .ElementList(_) => true
+        .OwnedText | .OwnedList { .. } | .Element(_) | .ElementList(_) | .Rows(_) => true
         .Stream(of) => !is_copied(krate, of.view())
-        .Option(some) => is_given(krate, some.view())
+        .Option(some) | .Bound(some) => is_given(krate, some.view())
         .Tuple(_) | .Array { .. } => owns_list(krate, type) || holds_element(type)
         .Named { name, .. } => is_object(krate, name) || owns_list(krate, type)
         _ => false
@@ -437,7 +437,7 @@ priv fn Call.answered(mut call: Call, krate: Crate, a: Answered, value: str, sta
     let lines: Vec<str> = ["let $words: [u64; $count] = [0; $count]"]
     lines.append_move(move encoded(krate, a.type, value, words, "", 0))
     let is_tagged = match a.type {
-        .Option(_) | .Ordering => true
+        .Option(_) | .Bound(_) | .Ordering => true
         .Named { name, .. } => krate.index.lookup(name) is .Some(i) && krate.types[i].def.kind is .Enum { .. }
         _ => false
     }

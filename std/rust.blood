@@ -17,6 +17,15 @@ pub fn vec<T: std.Copy>(address: u64, length: u64, capacity: u64) -> std.Vec<T> 
     std.Vec<T> { items: from_parts<T>(data, length, cap) }
 }
 
+/// The address of a block of `malloc` with room for `words` words, for Rust to free.
+pub fn block(words: u64) -> u64 {
+    let at = malloc(8 * std.num.max(words, 1))
+    assert at != 0
+    at
+}
+
+priv fn malloc(bytes: u64) -> u64 = @intrinsic("rt_alloc")
+
 /// The same for a text. Rust promises that its bytes are UTF-8.
 pub fn text(address: u64, length: u64, capacity: u64) -> str {
     if length == 0 {

@@ -76,7 +76,7 @@ priv fn stream_name(type: TypeUse) -> str {
         .Set { of, sorted } => "${if sorted { "BTreeSet" } else { "Set" }}_${stream_name(of.view())}"
         .OwnedList { element } => "Block_$element"
         .Stream(of) => stream_name(of.view())
-        .Slice { .. } | .Ref { .. } | .Element(_) | .ElementList(_) | .Value { .. } | .Closure(_) => ""
+        .Bound(_) | .Slice { .. } | .Ref { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Value { .. } | .Closure(_) => ""
     }
 }
 
@@ -94,7 +94,7 @@ priv fn unstreamed(type: TypeUse) -> TypeUse { match type { .Stream(of) => of.vi
 priv fn is_copied(krate: Crate, type: TypeUse) -> bool {
     match type {
         .Unit | .Scalar(_) | .Char | .Duration | .Ordering => true
-        .Option(some) => is_copied(krate, some.view())
+        .Option(some) | .Bound(some) => is_copied(krate, some.view())
         .Outcome { ok, error } => is_copied(krate, ok.view()) && is_copied(krate, error.view())
         .Tuple(parts) => parts.all({ part => is_copied(krate, part) })
         .Array { of, .. } => is_copied(krate, of.view())

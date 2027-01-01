@@ -21,7 +21,7 @@ priv fn has_list(type: TypeUse) -> bool {
     match type {
         .ElementList(_) => true
         .Slice { .. } => is_value_slice(type)
-        .Option(some) => has_list(some.view())
+        .Option(some) | .Bound(some) | .Rows(some) => has_list(some.view())
         .Tuple(parts) => parts.any({ part => has_list(part) })
         .Array { of, .. } => has_list(of.view())
         .Ref { to, .. } => has_list(to.view())
