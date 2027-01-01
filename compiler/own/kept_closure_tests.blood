@@ -1,7 +1,7 @@
 /// A closure that a Rust library may keep: a plain `fn` value that can use the services its thread can.
 namespace blood.own
 
-priv fn raw_verdict(src: str) -> str fails { std.Malformed, std.NotFound, blood.Rejected, blood.Unsupported } {
+priv fn raw_verdict(src: str) -> str fails { std.Malformed, std.NotFound, blood.Rejected } {
     try { ps_verdict(src, ".run")? } catch { blood.Unsupported { feature, .. } => "unsupported ${blood.feature_name(feature)}", _ => ? }
 }
 

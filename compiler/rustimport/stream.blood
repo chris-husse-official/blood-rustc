@@ -314,11 +314,11 @@ priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines:
         .Ordering => lines.push("$to.words.push(match $value { .Less => 0, .Equal => 1, .Greater => 2 })")
         .OwnedText => lines.push("$to.text($value)")
         .Boxed(of) => {
-            let (type, is_list) = (type_text(of.view()), of.view() is .List { .. })
+            let (inside, is_list) = (type_text(of.view()), of.view() is .List { .. })
             // The binding says what is looked at: of the expression alone the checker takes what the use expects. It is in a
             // block of its own, because a parameter that is still to come may have its name.
             lines.push("{")
-            lines.push("    let boxed: ${if of.view() is .Scalar(_) { type } else { "view $type" }} = $value.view()")
+            lines.push("    let boxed: ${if of.view() is .Scalar(_) { inside } else { "view $inside" }} = $value.view()")
             let inner: Vec<str> = []
             writing(mut s, of.view(), if is_list { "boxed[..]" } else { "boxed" }, to, mut inner)
             for line in inner { lines.push("    $line") }
