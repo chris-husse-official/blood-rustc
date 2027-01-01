@@ -69,10 +69,11 @@ priv enum TypeKind {
     Struct { fields: Vec<Field> }
     /// Crosses as the number of the variant and its fields.
     Enum { variants: Vec<Variant> }
-    /// Stays in storage of `size` bytes that Blood owns, until the wrapper `drop` ends it.
-    Object { size: u64, drop: str, threads: Threads }
+    /// Stays in storage of `size` bytes that Blood owns, until the wrapper `drop` ends it. It is aligned to a word, and
+    /// to `align` if that is more.
+    Object { size: u64, align: u64, drop: str, threads: Threads }
     /// As an object, but `Copy`: Blood holds the bytes themselves, and nothing drops them.
-    Inline { size: u64, threads: Threads }
+    Inline { size: u64, align: u64, threads: Threads }
 }
 
 /// What rustc says about a type for every lifetime: `send`, its values may move to another thread; `sync`, several
@@ -267,8 +268,8 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
             }
             .Enum { variants }
         }
-        "object" => .Object { size: c.field("size")?.as_u64()?, drop: c.field("drop")?.as_str()?, threads: read_threads(c)? }
-        "inline" => .Inline { size: c.field("size")?.as_u64()?, threads: read_threads(c)? }
+        "object" => .Object { size: c.field("size")?.as_u64()?, align: read_align(c)?, drop: c.field("drop")?.as_str()?, threads: read_threads(c)? }
+        "inline" => .Inline { size: c.field("size")?.as_u64()?, align: read_align(c)?, threads: read_threads(c)? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
     }
     let lifetimes = c.opt_u64("lifetimes")? ?? 0
@@ -282,6 +283,16 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
         is_streamed: read_mark(c, "stream")?, is_recursive: read_mark(c, "recursive")?, is_key: read_mark(c, "key")?
     }
 }
+
+/// A power of two, as rustc gives it: a word or more.
+priv fn read_align(c: std.json.Cursor) -> u64 fails { RustImportFault, std.json.Bad } {
+    let align = c.opt_u64("align")? ?? 8
+    if align < 8 || align > MOST_ALIGN || (align & (align - 1)) != 0 { fail bad_view("byte ${c.offset()}: a type aligned to $align") }
+    align
+}
+
+/// What `@align` takes, which is also the most that Rust does.
+priv const MOST_ALIGN: u64 = 1 << 29
 
 /// Whether the mark `name` is there.
 priv fn read_mark(c: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
