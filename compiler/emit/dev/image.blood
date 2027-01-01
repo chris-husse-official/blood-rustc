@@ -10,12 +10,13 @@ pub fn dev_arm64_candidate(purpose: blood.drive_core.EmitPurpose, target: str, o
 }
 
 /// Keep the latest summary line in `BLOOD_DEV_STATS` while appending every `decline=` event
-/// chronologically to `$path.declines`.
+/// chronologically to `$path.declines`, and the last line of each image to `$path.images`.
 priv fn dev_stats(line: str) needs { std.os.Libc } {
     let path = blood.drive_core.env_text("BLOOD_DEV_STATS")
     if blood.drive_core.dev_stats_path_ok(path) && blood.drive_core.dev_capture_process() {
         let clean = line.replace("\r", " ").replace("\n", " ")
         if clean.contains("decline=") { let _ = blood.drive_core.dev_stats_append("$path.declines", clean) }
+        if clean.contains(" direct_roots=") { let _ = blood.drive_core.dev_stats_append("$path.images", clean) }
         std.os.replace_file(path, std.bytes.of_str("$clean\n"), .RenameOnly) ?? ()
     }
 }
