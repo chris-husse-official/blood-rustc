@@ -288,24 +288,8 @@ priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, w
     if !holds_element(type) { return encoded(krate, type, value, words, base, offset) }
     let at = word_at(base, offset)
     match type {
-        .Option(some) => {
-            let held = fresh(mut names, "some")
-            let lines: Vec<str> = ["match move $value {", "    .Some($held) => {", "        $words[$at] = 1"]
-            for line in moved_in(mut names, krate, some.view(), held, words, base, offset + 1) { lines.push("        $line") }
-            lines.append_move(["    }", "    .None => ()", "}"])
-            lines
-        }
-        .Bound(some) => {
-            let held = fresh(mut names, "some")
-            let lines: Vec<str> = ["match move $value {"]
-            for (variant, number) in [("Included", 0u64), ("Excluded", 1)] {
-                lines.append_move(["    .$variant($held) => {", "        $words[$at] = $number"])
-                for line in moved_in(mut names, krate, some.view(), held, words, base, offset + 1) { lines.push("        $line") }
-                lines.push("    }")
-            }
-            lines.append_move(["    .Unbounded => { $words[$at] = 2 }", "}"])
-            lines
-        }
+        .Option(some) => option_moved_in(mut names, krate, some.view(), value, words, base, offset)
+        .Bound(some) => bound_moved_in(mut names, krate, some.view(), value, words, base, offset)
         .Tuple(parts) => tuple_moved_in(mut names, krate, parts, value, words, base, offset)
         .Array { of, len } => array_moved_in(mut names, krate, type, of.view(), len, value, words, base, offset)
         .Rows(row) => put_rows(mut names, krate, row.view(), value, words, base, offset)

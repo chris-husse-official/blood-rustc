@@ -170,11 +170,6 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     Rendered { source, unit_path: "${krate.name}.bview.blood", skipped }
 }
 
-/// The one place where the text of a `str` argument becomes bytes for Rust.
-priv fn text_bytes_source(name: str) -> str {
-    "\n/// The bytes of `text` itself, for Rust to read during one call.\npriv fn $name(text: str) -> [u8] from { text } { text }\n"
-}
-
 /// `status` is 0 for a result, 1 for the error, 2 for a panic. A result of more words has the others in `out`.
 priv fn reply_source(name: str) -> str {
     "\n/// How a call ended, and the first word of what it gives.\n@repr(C) @derive(std.Copy)\npriv struct $name { priv status: u64, priv word: u64 }\n"
@@ -705,6 +700,11 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     }
 }
 
+/// The three words from `offset` on, as arguments.
+priv fn three_words(words: str, base: str, offset: u64) -> str {
+    "$words[${word_at(base, offset)}], $words[${word_at(base, offset + 1)}], $words[${word_at(base, offset + 2)}]"
+}
+
 /// An expression for the value whose words start at `offset`, which takes over each buffer among them once. The words
 /// don't say all of a borrow or an opaque value. `rest` has one more thing for each of [[lent_parts]]: the argument that
 /// a text or a slice is borrowed from, or the lenders of an object that Rust lends. For an opaque value it is the value
@@ -713,22 +713,16 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
     let word = "$words[${word_at(base, offset)}]"
     match type {
         .Scalar(name) => scalar_of_word(name, word)
-        // Traps if it is no character.
-        .Char => "std.text.Char($word.to_u32())"
-        .Duration => "std.time.Duration { ns: $word.to_i64() }"
+        .Char => char_of_word(word)
+        .Duration => duration_of_word(word)
         .Tuple(parts) => tuple_decoded(krate, parts, words, base, offset, rest)?
         .Array { of, len } => array_decoded(krate, of.view(), len, words, base, offset, rest)?
         .Parts { variants, .. } => parts_decoded(krate, variants, words, base, offset, rest)?
-        .Ordering => "if $word == 0 { .Less } else if $word == 1 { .Equal } else { .Greater }"
-        .OwnedText | .OwnedList { .. } => {
-            let from = if type is .OwnedList { element } { "vec<$element>" } else { "text" }
-            "std.rust.$from($word, $words[${word_at(base, offset + 1)}], $words[${word_at(base, offset + 2)}])"
-        }
-        .Option(some) => "if $word == 0 { .None } else { .Some(${decoded(krate, some.view(), words, base, offset + 1, rest)?}) }"
-        .Bound(some) => {
-            let value = decoded(krate, some.view(), words, base, offset + 1, rest)?
-            "if $word == 0 { .Included($value) } else if $word == 1 { .Excluded($value) } else { .Unbounded }"
-        }
+        .Ordering => ordering_of_word(word)
+        .OwnedText => text_decoded(words, base, offset)
+        .OwnedList { element } => list_decoded(element, words, base, offset)
+        .Option(some) => option_decoded(krate, some.view(), words, base, offset, rest)?
+        .Bound(some) => bound_decoded(krate, some.view(), words, base, offset, rest)?
         .Named { name, .. } => match krate.index.lookup(name) {
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
             _ => rest[0].clone()
@@ -754,34 +748,12 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
     }
 }
 
-/// An expression for the scalar whose word is `word`.
-priv fn scalar_of_word(name: str, word: str) -> str {
-    match name {
-        "u64" => word.clone()
-        "bool" => "$word != 0"
-        "f64" => "std.f64.from_bits($word)"
-        "f32" => "std.f32.from_bits($word.to_u32())"
-        _ => "$word.to_$name()"
-    }
-}
-
-/// An expression for the word of a scalar.
-priv fn scalar_word(name: str, value: str) -> str {
-    match name {
-        "u64" => value.clone()
-        "bool" => "if $value { 1 } else { 0 }"
-        "f64" => "$value.to_bits()"
-        "f32" => "$value.to_bits().to_u64()"
-        _ => "$value.to_u64()"
-    }
-}
-
 /// Expressions for the words of `value`, one each, if it is only scalars, and structs, tuples and arrays of them.
 priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> {
     match type {
         .Scalar(name) => .Some([scalar_word(name, value)])
-        .Char => .Some(["$value.to_u64()"])
-        .Duration => .Some(["$value.ns.to_u64()"])
+        .Char => .Some([char_word(value)])
+        .Duration => .Some([duration_word(value)])
         .Tuple(parts) => flat_parts(krate, tuple_parts(parts, value))
         .Array { of, len } => flat_parts(krate, array_parts(of.view(), len, value))
         .Named { name, .. } => {
@@ -823,30 +795,15 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
     let at = word_at(base, offset)
     match type {
         .Scalar(name) => ["$words[$at] = ${scalar_word(name, value)}"]
-        .Char => ["$words[$at] = $value.to_u64()"]
-        .Duration => ["$words[$at] = $value.ns.to_u64()"]
+        .Char => ["$words[$at] = ${char_word(value)}"]
+        .Duration => ["$words[$at] = ${duration_word(value)}"]
         .Tuple(parts) => encoded_parts(krate, tuple_parts(parts, value), words, base, offset)
         .Array { of, len } => encoded_parts(krate, array_parts(of.view(), len, value), words, base, offset)
-        // A copy, which Rust frees.
-        .OwnedText => ["std.rust.give_copy<u8>($value, mut $words, $at)"]
-        .OwnedList { .. } => ["std.rust.give_copy($value, mut $words, $at)"]
-        .Ordering => ["$words[$at] = match $value { .Less => 0, .Equal => 1, .Greater => 2 }"]
-        .Option(some) => {
-            let lines: Vec<str> = ["if $value is .Some(some) {", "    $words[$at] = 1"]
-            for line in encoded(krate, some.view(), "some", words, base, offset + 1) { lines.push("    $line") }
-            lines.push("}")
-            lines
-        }
-        .Bound(some) => {
-            let lines: Vec<str> = ["match $value {"]
-            for (variant, number) in [("Included", 0u64), ("Excluded", 1)] {
-                lines.append_move(["    .$variant(some) => {", "        $words[$at] = $number"])
-                for line in encoded(krate, some.view(), "some", words, base, offset + 1) { lines.push("        $line") }
-                lines.push("    }")
-            }
-            lines.append_move(["    .Unbounded => { $words[$at] = 2 }", "}"])
-            lines
-        }
+        .OwnedText => [text_encoded(value, words, at)]
+        .OwnedList { .. } => [list_encoded(value, words, at)]
+        .Ordering => ["$words[$at] = ${ordering_word(value)}"]
+        .Option(some) => option_encoded(krate, some.view(), value, words, base, offset)
+        .Bound(some) => bound_encoded(krate, some.view(), value, words, base, offset)
         .Named { name, .. } => match krate.index.lookup(name) {
             .Some(i) => ["${krate.types[i].encode}($value, mut $words, $at)"]
             .None => []
@@ -1141,7 +1098,7 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             []
         }
         .Bound(some) => {
-            if need_result(krate, some.view())?.len() > 0 || !lent_parts(some.view()).is_empty() { fail bad_view("a bound that is a borrow or an object") }
+            need_bound(krate, some.view())?
             []
         }
         .Named { name, .. } => {
@@ -1194,17 +1151,8 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
     let name = call.called[i].clone()
     let type = type_text(p.type)
     match p.type {
-        .Scalar(_) => {
-            call.params.push("$name: $type")
-            call.declared.push("a$i: $type")
-            call.passed.push(name)
-        }
-        // Rust makes its own of what it takes by value.
-        .Text | .OwnedText => {
-            call.params.push("$name: str")
-            call.declared.push("@ptr a$i: [u8], a${i}_len: u64")
-            call.passed.push("${krate.text_bytes}($name), $name.len()")
-        }
+        .Scalar(name) => call.add_scalar(name, i)
+        .Text | .OwnedText => call.add_text(krate, i)
         .Slice { mutable, element } if is_value_slice(p.type) => call.add_value_slice(element.view(), i, mutable)
         .Slice { mutable, element } => {
             need_element(krate, "takes the slice `${p.name}`", element.view())?
@@ -1213,32 +1161,14 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             call.declared.push("@ptr ${mode}a$i: $type, a${i}_len: u64")
             call.passed.push("$mode$name, $name.len()")
         }
-        .OwnedList { element } => {
-            call.params.push("$name: [${blood_scalar(element)}]")
-            call.declared.push("@ptr a$i: [${blood_scalar(element)}], a${i}_len: u64")
-            call.passed.push("$name, $name.len()")
-        }
+        .OwnedList { element } => call.add_list(element, i)
         .Closure(c) => Call.add_closure(mut call, krate, c.view(), i, mut streaming)?
         .Stream(of) => call.add_streamed(krate, of.view(), i, mut streaming)?
         .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `$type` crosses outside of a stream")
         .Parts { .. } => fail bad_view("the parameter `${p.name}` takes an enum apart")
-        .Option(some) => {
-            if holds_element(some.view()) { call.add_element(krate, p.type, i) }
-            else if is_value_slice(some.view()) { Call.add_optional(mut call, krate, p, some.view(), i, lends)? }
-            else if lends_element(some.view()) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
-            else if is_optional(krate, some.view())? { Call.add_optional(mut call, krate, p, some.view(), i, lends)? } else { call.add_plain(krate, p, p.type, i)? }
-        }
+        .Option(some) => call.add_option(krate, p, some.view(), i, lends)?
         .Element(_) | .ElementList(_) | .Rows(_) => call.add_element(krate, p.type, i)
-        .Tuple(ends) if ends.len() == 2 && ends[0] is .Bound(_) && ends[1] is .Bound(_) => {
-            // A range, whose ends are two arguments, as in Blood's own `BTreeMap`.
-            let (from, to) = (fresh(mut call.names, "${plain_name(name)}_from"), fresh(mut call.names, "${plain_name(name)}_to"))
-            let mode = if holds_element(p.type) { "move " } else { "" }
-            call.before.push("let $name = ($mode$from, $mode$to)")
-            if mode != "" { call.add_element(krate, p.type, i) } else { call.add_plain(krate, p, p.type, i)? }
-            call.params.truncate(call.params.len() - 1)
-            call.params.push("$mode$from: ${type_text(ends[0])}")
-            call.params.push("$mode$to: ${type_text(ends[1])}")
-        }
+        .Tuple(ends) if is_range(ends) => call.add_range(krate, p, ends, i)?
         .Tuple(_) | .Array { .. } | .Bound(_) if holds_element(p.type) => call.add_element(krate, p.type, i)
         .Unit | .Ordering | .Char | .Duration | .Tuple(_) | .Array { .. } | .Bound(_) => call.add_plain(krate, p, p.type, i)?
         .Value { .. } => call.add_value(krate, p.type, i)

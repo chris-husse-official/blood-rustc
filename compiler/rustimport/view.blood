@@ -352,17 +352,6 @@ priv fn read_params(list: std.json.Cursor) -> Vec<Field> fails { RustImportFault
     params
 }
 
-/// The scalar in Blood for one in Rust, and `""` if `name` is none.
-priv fn blood_scalar(name: str) -> str {
-    match name {
-        "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => name.clone()
-        // They cross with 64 bits on every target; the wrapper refuses a number that Rust's have no room for.
-        "usize" => "u64"
-        "isize" => "i64"
-        _ => ""
-    }
-}
-
 /// The element of a list that Rust gives away.
 priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
     let name = c.field("kind")?.as_str()?

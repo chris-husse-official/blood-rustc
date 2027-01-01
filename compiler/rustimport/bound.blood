@@ -1,0 +1,55 @@
+/// The ends of a range: `core::ops::Bound` is `std.Bound`, never of a borrow or an object.
+///
+/// It crosses as a number, 0 for `Included`, 1 for `Excluded` and 2 for `Unbounded`, and the words of the value. A parameter
+/// that is a range, so a tuple of two of them, is two parameters in Blood.
+namespace blood.rustimport
+
+priv fn bound_decoded(krate: Crate, some: TypeUse, words: str, base: str, offset: u64, rest: [str]) -> str fails { RustImportFault } {
+    let word = "$words[${word_at(base, offset)}]"
+    let value = decoded(krate, some, words, base, offset + 1, rest)?
+    "if $word == 0 { .Included($value) } else if $word == 1 { .Excluded($value) } else { .Unbounded }"
+}
+
+priv fn bound_encoded(krate: Crate, some: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let at = word_at(base, offset)
+    let lines: Vec<str> = ["match $value {"]
+    for (variant, number) in [("Included", 0u64), ("Excluded", 1)] {
+        lines.append_move(["    .$variant(some) => {", "        $words[$at] = $number"])
+        for line in encoded(krate, some, "some", words, base, offset + 1) { lines.push("        $line") }
+        lines.push("    }")
+    }
+    lines.append_move(["    .Unbounded => { $words[$at] = 2 }", "}"])
+    lines
+}
+
+/// The same for one that holds a value of a type parameter: see [[moved_in]].
+priv fn bound_moved_in(mut names: Set<str>, krate: Crate, some: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let (at, held) = (word_at(base, offset), fresh(mut names, "some"))
+    let lines: Vec<str> = ["match move $value {"]
+    for (variant, number) in [("Included", 0u64), ("Excluded", 1)] {
+        lines.append_move(["    .$variant($held) => {", "        $words[$at] = $number"])
+        for line in moved_in(mut names, krate, some, held, words, base, offset + 1) { lines.push("        $line") }
+        lines.push("    }")
+    }
+    lines.append_move(["    .Unbounded => { $words[$at] = 2 }", "}"])
+    lines
+}
+
+/// Fails if Blood can't take it: see [[need_result]].
+priv fn need_bound(krate: Crate, some: TypeUse) fails { RustImportFault, LeftOut } {
+    if need_result(krate, some)?.len() > 0 || !lent_parts(some).is_empty() { fail bad_view("a bound that is a borrow or an object") }
+}
+
+/// Whether a tuple is a range.
+priv fn is_range(parts: Vec<TypeUse>) -> bool { parts.len() == 2 && parts[0] is .Bound(_) && parts[1] is .Bound(_) }
+
+/// A range, whose ends are two arguments, as in Blood's own `BTreeMap`.
+pub fn Call.add_range(mut call: Call, krate: Crate, p: Field, ends: Vec<TypeUse>, i: u64) fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    let (from, to) = (call.local("${plain_name(name)}_from"), call.local("${plain_name(name)}_to"))
+    let mode = if holds_element(p.type) { "move " } else { "" }
+    call.prepare("let $name = ($mode$from, $mode$to)")
+    if mode != "" { call.add_element(krate, p.type, i) } else { call.add_plain(krate, p, p.type, i)? }
+    call.take_instead("$mode$from: ${type_text(ends[0])}")
+    call.take("$mode$to: ${type_text(ends[1])}")
+}

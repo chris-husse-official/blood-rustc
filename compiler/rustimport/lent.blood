@@ -244,3 +244,19 @@ pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_fie
     if !as_field { return name.clone() }
     "${text_lender(krate)}($name, 0, 0)"
 }
+
+/// A `&` of an object that may be absent, as its `TRef`: see [[Call.add_optional]].
+pub fn Call.add_optional_ref(mut call: Call, krate: Crate, p: Field, some: TypeUse, mutable: bool, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
+    if mutable { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }
+    let known = krate.known(lent_object(some))?
+    if !(known.def.kind is .Object { .. }) { fail LeftOut { why: "takes `${p.name}`, a borrow of a copy inside an `Option`" } }
+    if !known.is_lent { fail LeftOut { why: "takes a `&${known.def.name}` inside an `Option`, and the crate has a type of the name that Blood gives it" } }
+    let name = call.called[i].clone()
+    let cell = call.local("${plain_name(name)}_cell")
+    call.take("$name: ${result_text(p.type)}")
+    call.prepare("let $cell: [i8] = if $name is .Some(some) { some.cell } else { [] }")
+    call.pass("@ptr a$i: [i8]", cell)
+    if !lends { return }
+    call.add_lender(name, "some.lender_0", Source { param: i, lifetime: .None })
+    for n in 0..known.def.lifetimes { call.add_lender(name, "some.lender_${n + 1}", Source { param: i, lifetime: .Some(n) }) }
+}

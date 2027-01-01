@@ -1,0 +1,15 @@
+/// Slices.
+namespace blood.rustimport
+
+/// A `&[u64]` that may be absent: see [[Call.add_optional]].
+pub fn Call.add_optional_block(mut call: Call, krate: Crate, p: Field, mutable: bool, element: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
+    if mutable { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }
+    need_element(krate, "takes the slice `${p.name}`", element)?
+    let name = call.called[i].clone()
+    let held = call.local("${plain_name(name)}_slice")
+    let type = "[${type_text(element)}]"
+    call.take("$name: std.Option<$type>")
+    call.prepare("let $held = $name ?? []")
+    call.pass("@ptr a$i: $type, a${i}_len: u64", "$held, $held.len()")
+    if lends { call.add_lender(name, "${text_lender(krate)}(some, 0, 0)", Source { param: i, lifetime: .None }) }
+}

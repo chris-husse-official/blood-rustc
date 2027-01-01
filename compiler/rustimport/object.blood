@@ -1,0 +1,53 @@
+/// Objects: types of the crate with private fields, which Blood keeps and only Rust looks into.
+///
+/// - One that is not `Copy` is a struct around a private `Box` with room for the value. `release` drops it. Passed by value
+///   it is gone after the call; passed as a `&` or a `&mut` its storage is lent for the call.
+/// - A `Copy` one holds the bytes themselves, and nothing drops it. It is passed as words, if they are few.
+/// - In a result an object has no words: Rust writes it into a slot that the call passes along.
+/// - A mark in the struct tells Blood's checker what threads may do with it: see [[pin_type]].
+/// - One that borrows has a private field for each lifetime: see `borrow.blood`.
+///
+/// What Rust lends of an object is in `lent.blood`.
+namespace blood.rustimport
+
+/// A `Copy` object that may be absent: see [[Call.add_optional]].
+pub fn Call.add_optional_inline(mut call: Call, known: Known, p: Field, i: u64, lends: bool) {
+    let name = call.called[i].clone()
+    let raw = call.local("${plain_name(name)}_raw")
+    call.take("$name: ${type_text(p.type)}")
+    call.prepare("let $raw = if $name is .Some(some) { some.raw } else { ${empty_storage(known)} }")
+    call.pass_inline(known, raw, i)
+    for n in 0..known.def.lifetimes {
+        if lends { call.add_lender(name, "some.lender_$n", Source { param: i, lifetime: .Some(n) }) }
+    }
+}
+
+/// The same for one that is not `Copy`. The value is gone after the call. Without one, the wrapper still needs an address: a
+/// box, since the checker lets no view leave the payload of an `Option`, and an empty box has no form of its own.
+pub fn Call.add_optional_object(mut call: Call, known: Known, p: Field, i: u64) {
+    let name = call.called[i].clone()
+    let short = plain_name(name)
+    // The name is taken, though only a `Copy` object needs the local.
+    let _ = call.local("${short}_raw")
+    let type = blood.print.escape_ident(known.def.name)
+    let taken: Vec<str> = [call.local("${short}_cell")]
+    let inner: Vec<str> = ["cell"]
+    let none: Vec<str> = [empty_storage(known)]
+    // A literal inside a tuple is a `str`, whatever the other arm gives.
+    let nothing = call.local("${short}_nothing")
+    if known.def.lifetimes > 0 { call.prepare("let $nothing: view str = \"\"") }
+    for n in 0..known.def.lifetimes {
+        let kept = call.local("${short}_lender_$n")
+        taken.push(kept.clone())
+        inner.push("lender_$n")
+        none.push(nothing.clone())
+        call.pass_on(i, .Some(n), kept)
+    }
+    call.take("move $name: ${type_text(p.type)}")
+    call.prepare("let ${group(taken)} = match move $name {")
+    let (pin, end) = if is_shared(known) { ("pin", "std.Linear.consume(move pin); ") } else { ("_", "") }
+    call.prepare("    .Some(some) => { let $type { ${std.text.join(inner, ", ")}, pin: $pin } = move some; $end${group(inner)} }")
+    call.prepare("    .None => ${group(none)}")
+    call.prepare("}")
+    call.pass("@ptr mut a$i: [${known.raw}]", "mut ${taken[0]}.view_of_mut()")
+}

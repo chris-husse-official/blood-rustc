@@ -1,0 +1,56 @@
+/// Values of one word: numbers, `bool` and `char`, and with them `core::cmp::Ordering` as `std.Ordering`, and
+/// `core::time::Duration` as `std.time.Duration`.
+///
+/// Numbers are parameters of the wrapper as they are. In words each takes a whole one: a float as its bits, a `char` as its
+/// number, an `Ordering` as 0, 1 or 2 in the order of its variants, and a `Duration` as its nanoseconds. `()` has no words.
+namespace blood.rustimport
+
+/// The scalar in Blood for one in Rust, and `""` if `name` is none.
+priv fn blood_scalar(name: str) -> str {
+    match name {
+        "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => name.clone()
+        // They cross with 64 bits on every target; the wrapper refuses a number that Rust's have no room for.
+        "usize" => "u64"
+        "isize" => "i64"
+        _ => ""
+    }
+}
+
+/// An expression for the scalar whose word is `word`.
+priv fn scalar_of_word(name: str, word: str) -> str {
+    match name {
+        "u64" => word.clone()
+        "bool" => "$word != 0"
+        "f64" => "std.f64.from_bits($word)"
+        "f32" => "std.f32.from_bits($word.to_u32())"
+        _ => "$word.to_$name()"
+    }
+}
+
+/// An expression for the word of a scalar.
+priv fn scalar_word(name: str, value: str) -> str {
+    match name {
+        "u64" => value.clone()
+        "bool" => "if $value { 1 } else { 0 }"
+        "f64" => "$value.to_bits()"
+        "f32" => "$value.to_bits().to_u64()"
+        _ => "$value.to_u64()"
+    }
+}
+
+/// Traps if it is no character.
+priv fn char_of_word(word: str) -> str { "std.text.Char($word.to_u32())" }
+priv fn char_word(value: str) -> str { "$value.to_u64()" }
+
+priv fn duration_of_word(word: str) -> str { "std.time.Duration { ns: $word.to_i64() }" }
+priv fn duration_word(value: str) -> str { "$value.ns.to_u64()" }
+
+priv fn ordering_of_word(word: str) -> str { "if $word == 0 { .Less } else if $word == 1 { .Equal } else { .Greater }" }
+priv fn ordering_word(value: str) -> str { "match $value { .Less => 0, .Equal => 1, .Greater => 2 }" }
+
+/// A number or a `bool`, as it is.
+pub fn Call.add_scalar(mut call: Call, type: str, i: u64) {
+    let name = call.called[i].clone()
+    call.take("$name: $type")
+    call.pass("a$i: $type", name)
+}

@@ -193,3 +193,17 @@ pub fn Call.add_changed_list(mut call: Call, element: str, i: u64) {
     call.passed.push("mut $words")
     call.after.push("std.rust.change_list<$type>(mut $name, $words)")
 }
+
+/// An expression for the list of numbers whose three words start at `offset`.
+priv fn list_decoded(element: str, words: str, base: str, offset: u64) -> str { "std.rust.vec<$element>(${three_words(words, base, offset)})" }
+
+/// A copy, which Rust frees.
+priv fn list_encoded(value: str, words: str, at: str) -> str { "std.rust.give_copy($value, mut $words, $at)" }
+
+/// A list of numbers that Rust takes by value, of which it makes its own.
+pub fn Call.add_list(mut call: Call, element: str, i: u64) {
+    let name = call.called[i].clone()
+    let type = blood_scalar(element)
+    call.take("$name: [$type]")
+    call.pass("@ptr a$i: [$type], a${i}_len: u64", "$name, $name.len()")
+}
