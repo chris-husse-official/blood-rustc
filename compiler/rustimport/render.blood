@@ -379,6 +379,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
         }
         .Element(_) | .ElementList(_) | .Rows(_) => fail bad_view("a type holds a value of a type parameter in the open")
         .Text | .Slice { .. } | .Ref { .. } => fail LeftOut { why: "holds a borrow" }
+        .Parts { .. } => fail bad_view("a field takes an enum apart")
     }
 }
 
@@ -408,11 +409,7 @@ priv fn is_plain(def: TypeDef) -> bool { def.kind is .Struct { .. } | .Enum { ..
 priv fn plain_fields(def: TypeDef) -> Vec<Field> {
     match def.kind {
         .Struct { fields } => fields.clone()
-        .Enum { variants } => {
-            let all: Vec<Field> = []
-            for v in variants { all.append_cloned(v.fields) }
-            all
-        }
+        .Enum { variants } => held_fields(variants)
         _ => []
     }
 }
@@ -429,6 +426,13 @@ priv fn owns_list(krate: Crate, type: TypeUse) -> bool {
     }
 }
 
+/// The fields of all variants.
+priv fn held_fields(variants: Vec<Variant>) -> Vec<Field> {
+    let all: Vec<Field> = []
+    for v in variants { all.append_cloned(v.fields) }
+    all
+}
+
 /// The texts, slices and objects that a result borrows, below any number of `Option`s and tuples, in its order.
 priv fn lent_parts(type: TypeUse) -> Vec<TypeUse> {
     match type {
@@ -437,6 +441,11 @@ priv fn lent_parts(type: TypeUse) -> Vec<TypeUse> {
         .Tuple(parts) => {
             let all: Vec<TypeUse> = []
             for part in parts { all.append_move(move lent_parts(part)) }
+            all
+        }
+        .Parts { variants, .. } => {
+            let all: Vec<TypeUse> = []
+            for part in held_fields(variants) { all.append_move(move lent_parts(part.type)) }
             all
         }
         _ => []
@@ -451,6 +460,11 @@ priv fn given_parts(krate: Crate, type: TypeUse) -> Vec<TypeUse> {
         .Tuple(parts) => {
             let all: Vec<TypeUse> = []
             for part in parts { all.append_move(move given_parts(krate, part)) }
+            all
+        }
+        .Parts { variants, .. } => {
+            let all: Vec<TypeUse> = []
+            for part in held_fields(variants) { all.append_move(move given_parts(krate, part.type)) }
             all
         }
         .Named { name, .. } => if krate.index.lookup(name) is .Some(i) && !is_plain(krate.types[i].def) { [type.clone()] } else { [] }
@@ -610,6 +624,7 @@ priv fn type_text(type: TypeUse) -> str {
         .OwnedList { element } => "std.Vec<$element>"
         .Option(some) => "std.Option<${type_text(some.view())}>"
         .Bound(some) => "std.Bound<${type_text(some.view())}>"
+        .Parts { .. } => result_text(type)
         .Named { name, of } => "${blood.print.escape_ident(name)}${angled([blood.print.escape_ident(p) for p in of])}"
         .Element(name) => blood.print.escape_ident(name)
         .ElementList(name) => "std.Vec<${blood.print.escape_ident(name)}>"
@@ -639,6 +654,7 @@ priv fn result_text(type: TypeUse) -> str {
         .Slice { element, .. } if is_value_slice(type) => "$VALUES<${type_text(element.view())}>"
         .Option(some) => "std.Option<${result_text(some.view())}>"
         .Ref { mutable, to } if to.view() is .Element(_) => if mutable { "$PLACE<${type_text(to.view())}>" } else { "view ${type_text(to.view())}" }
+        .Parts { name, variants, .. } => "${blood.print.escape_ident(name)}${angled([result_text(f.type) for f in held_fields(variants)])}"
         .Tuple(parts) => "(${std.text.join([result_text(part) for part in parts], ", ")})"
         .Ref { mutable, to } => {
             let of = type_text(to.view())
@@ -723,6 +739,15 @@ priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
             for part in parts { sum += words_of(krate, part) }
             sum
         }
+        .Parts { variants, .. } => {
+            let most: u64 = 0
+            for v in variants {
+                let sum: u64 = 0
+                for f in v.fields { sum += words_of(krate, f.type) }
+                most = std.num.max(most, sum)
+            }
+            1 + most
+        }
         .Array { of, len } => words_of(krate, of.view()) * len
         .Named { name, .. } => match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 }
         _ => 0
@@ -754,6 +779,22 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             let values: Vec<str> = []
             for i in 0..len { values.push(decoded(krate, of.view(), words, base, offset + i * words_of(krate, of.view()), rest)?) }
             "[${std.text.join(values, ", ")}]"
+        }
+        .Parts { variants, .. } => {
+            let (arms, lent): (Vec<str>, u64) = ([], 0)
+            for number in 0..variants.len() {
+                let fields = variants[number].fields
+                let (values, at): (Vec<str>, u64) = ([], offset + 1)
+                for f in fields {
+                    let own = given_parts(krate, f.type).len()
+                    values.push(decoded(krate, f.type, words, base, at, rest[lent..lent + own])?)
+                    at += words_of(krate, f.type)
+                    lent += own
+                }
+                let variant = blood.print.escape_path("T.${variants[number].name}")[1..]
+                arms.push("${if number + 1 == variants.len() { "_" } else { "$number" }} => $variant${fields_text(fields, { _, i => values[i].clone() })}")
+            }
+            "match $word { ${std.text.join(arms, ", ")} }"
         }
         .Ordering => "if $word == 0 { .Less } else if $word == 1 { .Equal } else { .Greater }"
         .OwnedText | .OwnedList { .. } => {
@@ -985,9 +1026,27 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
     // In place, the closure of the caller is part of the callback, so Rust reaches it with one call. Not with a `mut`:
     // in place, that is Rust's own, and no closure inside of the caller's could capture it.
     let hint = if call.lends_closure && !call.lends_mut { "@inline\n" } else { "" }
+    if f.result is .Parts { name, variants, .. } && by is .Own { put_parts(krate, f, name, variants, mut source)? }
     source.push("\n/// `${krate.name}::${rust_name(f)}`\n${hint}pub fn ${function_path(f, by)}${call.signature()}${given.returns} needs { $SERVICE }${given.fails_with} {\n")
     call.put_body(krate, f, given, symbol, mut streaming, mut source)?
     if !f.ends && (by is .Own || changes) { ops.push(wrapper_op(krate, op_name(krate, symbol)?, call.declared, symbol)) }
+}
+
+/// The type that only `f` gives: what the variants of an enum of Rust's hold. Each part is a type parameter, as in
+/// `std.Option`: then a `match` outside of this source may take it apart, and it has to be used if a part has to.
+priv fn put_parts(krate: Crate, f: Function, name: str, variants: Vec<Variant>, mut source: str) fails { LeftOut } {
+    if variants.is_empty() { fail LeftOut { why: "is an enum without variants, which Blood does not have" } }
+    need_name(name)?
+    let parameters = ["T$i" for i in 0..held_fields(variants).len()]
+    source.push("\n/// What a `${krate.name}::${(f.owner ?? "").clone()}` is.\npub enum ${blood.print.escape_ident(name)}${angled(parameters)} {\n")
+    let before: u64 = 0
+    for v in variants {
+        need_name(v.name)?
+        if blood.resolve.item_copy_word(v.name) != "" { fail LeftOut { why: "has the variant `${v.name}`, a name that Blood keeps for itself" } }
+        source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { _, i => "T${before + i}" })}\n")
+        before += v.fields.len()
+    }
+    source.push("}\n")
 }
 
 /// The name of `f` as a method of its type, or of what Rust lends of one.
@@ -1229,6 +1288,16 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             let _ = array_words(words_of(krate, of.view()), len)?
             []
         }
+        .Parts { variants, .. } => {
+            let all: Vec<Known> = []
+            for f in held_fields(variants) {
+                all.append_move(move need_result(krate, f.type)?)
+                for lent in lent_parts(f.type) {
+                    if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a variant: it has to cross alone" } }
+                }
+            }
+            all
+        }
         .Closure(_) => fail bad_view("a closure that is no parameter")
         .Option(some) => need_result(krate, some.view())?
         .Rows(row) => {
@@ -1332,6 +1401,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
             writing(mut streaming, of.view(), name, to, mut call.writes)
         }
         .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `$type` crosses outside of a stream")
+        .Parts { .. } => fail bad_view("the parameter `${p.name}` takes an enum apart")
         .Option(some) => {
             if holds_element(some.view()) { call.add_element(krate, p.type, i) }
             else if is_value_slice(some.view()) { Call.add_optional(mut call, krate, p, some.view(), i, lends)? }

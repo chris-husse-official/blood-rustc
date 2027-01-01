@@ -104,6 +104,9 @@ priv enum TypeUse {
     Option { some: Box<TypeUse> }
     /// `core::ops::Bound`, which is `std.Bound`. Never of a borrow or an object.
     Bound { some: Box<TypeUse> }
+    /// What an enum consists of that is an object itself, only as the result of the function that takes it apart. That
+    /// function declares the type `name`.
+    Parts { name: str, variants: Vec<Variant> }
     /// One of the view's types. If it is generic: `of` which type parameters of the function.
     Named { name: str, of: Vec<str> }
     /// A value of the type that Blood gives for this type parameter.
@@ -264,14 +267,7 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
     let kind: TypeKind = match kind_name {
         "message" => .Struct { fields: [Field { name: "message", type: .OwnedText }] }
         "struct" => .Struct { fields: read_fields(c.field("fields")?)? }
-        "enum" => {
-            let variants: Vec<Variant> = []
-            let list = c.field("variants")?
-            while list.next_elem()? is .Some(v) {
-                variants.push(Variant { name: read_name(v)?, fields: read_fields(v.field("fields")?)? })
-            }
-            .Enum { variants }
-        }
+        "enum" => .Enum { variants: read_variants(c)? }
         "object" => .Object { size: c.field("size")?.as_u64()?, align: read_align(c)?, drop: c.field("drop")?.as_str()?, threads: read_threads(c)? }
         "inline" => .Inline { size: c.field("size")?.as_u64()?, align: read_align(c)?, threads: read_threads(c)? }
         other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
@@ -375,6 +371,15 @@ priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.jso
     scalar
 }
 
+priv fn read_variants(c: std.json.Cursor) -> Vec<Variant> fails { RustImportFault, std.json.Bad } {
+    let variants: Vec<Variant> = []
+    let list = c.field("variants")?
+    while list.next_elem()? is .Some(v) {
+        variants.push(Variant { name: read_name(v)?, fields: read_fields(v.field("fields")?)? })
+    }
+    variants
+}
+
 priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, std.json.Bad } {
     let kind = c.field("kind")?.as_str()?
     match kind {
@@ -391,6 +396,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?)?) }
         "bound" => .Bound { some: Box.new(read_type_use(c.field("of")?)?) }
+        "parts" => .Parts { name: c.field("name")?.as_str()?, variants: read_variants(c)? }
         "closure" => .Closure { of: Box.new(read_closure(c)?) }
         "named" => .Named { name: c.field("name")?.as_str()?, of: read_names(c)? }
         "element" => .Element { name: read_name(c)? }

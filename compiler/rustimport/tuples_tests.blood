@@ -174,3 +174,27 @@ test "tuples_that_are_left_out" {
     let long = demo_fn("", "long", demo_param("x", array_of(U64, 1_000_000_000)), demo_returns(UNIT))
     assert refusal(demo_view(OPAQUE, long)) == "bad view: an array of 1000000000 outside of a stream"
 }
+
+priv fn one_variant(name: str, fields: str) -> str { "{\"name\": \"$name\", \"fields\": [$fields]}" }
+
+/// An enum of objects is a type of its own, with a type parameter for each part: as `std.Option`, a `match` anywhere may
+/// take it apart. Each object has its place, and the words of the variants share theirs.
+test "variants_with_objects" {
+    let all: Vec<str> = [
+        one_variant("Two", "${one_field("0", demo_named("Rope"))}, ${one_field("1", U64)}")
+        one_variant("Word", one_field("text", TEXT))
+        one_variant("Gone", "")
+    ]
+    let parts = "{\"kind\": \"parts\", \"name\": \"RopeVariant\", \"variants\": [${std.text.join(all, ", ")}]}"
+    let source = whole([demo_fn("", "split", demo_param("text", TEXT), "\"result\": $parts, \"error\": null, \"borrows\": [[{\"param\": 0}]]")])?
+    assert source.contains("""
+pub enum RopeVariant<T0, T1, T2> {
+    Two(T0, T1)
+    Word { text: T2 }
+    Gone
+}
+""")
+    assert source.contains("pub fn split(text: view str) -> RopeVariant<Rope, u64, view str> from { text } needs { Rust } {\n")
+    assert source.contains("    let out: [u64; 3] = [0; 3]\n")
+    assert source.contains("match out[0] { 0 => .Two(Rope { cell: move slot, pin: std.Pinned {} }, out[1]), 1 => .Word { text: lend_str(text, out[1], out[2]) }, _ => .Gone }\n")
+}
