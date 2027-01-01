@@ -225,8 +225,7 @@ pub fn Call.add_any(mut call: Call, known: Known, i: u64) {
 }
 
 /// A `&` of an object that may be absent, as its `TRef`: see [[Call.add_optional]].
-pub fn Call.add_optional_ref(mut call: Call, krate: Crate, p: Field, some: TypeUse, mutable: bool, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
-    if mutable { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }
+pub fn Call.add_optional_ref(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
     let known = krate.known(lent_object(some))?
     if !(known.def.kind is .Object { .. }) { fail LeftOut { why: "takes `${p.name}`, a borrow of a copy inside an `Option`" } }
     if !known.is_lent { fail LeftOut { why: "takes a `&${known.def.name}` inside an `Option`, and the crate has a type of the name that Blood gives it" } }

@@ -308,7 +308,8 @@ priv fn is_optional(krate: Crate, some: TypeUse) -> bool fails { RustImportFault
 
 /// The same for what [[is_optional]] is true of.
 pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
-    if some is .Slice { element, mutable: false } && is_value_slice(some) { return call.add_optional_slice(element.view(), i) }
+    if lent_mut(some) || some is .Slice { mutable: true, .. } { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }
+    if some is .Slice { element, .. } && is_value_slice(some) { return call.add_optional_slice(element.view(), i) }
     let name = call.called[i].clone()
     let given = call.local("${plain_name(name)}_given")
     // Rust doesn't look at the rest if there is no value.
@@ -316,12 +317,12 @@ pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, 
     call.pass("a${i}_some: bool", given)
     match some {
         .Text => call.add_optional_text(krate, i, lends)
-        .Slice { mutable, element } => call.add_optional_block(krate, p, mutable, element.view(), i, lends)?
+        .Slice { element, .. } => call.add_optional_block(krate, p, element.view(), i, lends)?
         .Named { name: of, .. } => {
             let known = krate.known(of)?
             if known.def.kind is .Inline { .. } { call.add_optional_inline(known, p, i, lends) } else { call.add_optional_object(known, p, i) }
         }
-        .Ref { mutable, .. } => call.add_optional_ref(krate, p, some, mutable, i, lends)?
+        .Ref { .. } => call.add_optional_ref(krate, p, some, i, lends)?
         .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => ()
         .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => ()
         .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ()

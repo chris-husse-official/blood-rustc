@@ -111,9 +111,10 @@ priv fn named_decoded(krate: Crate, name: str, words: str, at: str, rest: [str])
     if krate.index.lookup(name) is .Some(i) && is_plain(krate.types[i].def) { "${krate.types[i].decode}($words, $at)" } else { rest[0].clone() }
 }
 
-priv fn named_encoded(krate: Crate, name: str, value: str, words: str, at: str) -> Vec<str> {
+/// Statements that put `value` to `to`, which are the arguments for the words and the place in them.
+priv fn named_encoded(krate: Crate, name: str, value: str, to: str) -> Vec<str> {
     match krate.index.lookup(name) {
-        .Some(i) => ["${krate.types[i].encode}($value, mut $words, $at)"]
+        .Some(i) => ["${krate.types[i].encode}($value, $to)"]
         .None => []
     }
 }

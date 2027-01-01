@@ -31,8 +31,8 @@ priv fn value_list_text(name: str) -> str { "std.Vec<${blood.print.escape_ident(
 /// An expression for the one whose words start at `at`.
 priv fn value_list_decoded(name: str, words: str, at: str) -> str { "std.rust.take_list<${blood.print.escape_ident(name)}>($words, $at)" }
 
-/// A statement that moves the local `value` into the words from `at` on.
-priv fn value_list_moved_in(name: str, value: str, words: str, at: str) -> str { "std.rust.put_list<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)" }
+/// A statement that moves the local `value` to `to`, which are the arguments for the words and the place in them.
+priv fn value_list_moved_in(name: str, value: str, to: str) -> str { "std.rust.put_list<${blood.print.escape_ident(name)}>(move $value, $to)" }
 
 /// A list that Rust may change in any way: it is Rust's during the call, and the caller's variable is what Rust makes of it.
 pub fn Call.add_changed_list(mut call: Call, element: str, i: u64) {

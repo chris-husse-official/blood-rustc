@@ -88,8 +88,7 @@ pub fn Call.add_block(mut call: Call, krate: Crate, p: Field, mutable: bool, ele
 }
 
 /// A block that may be absent: see [[Call.add_optional]].
-pub fn Call.add_optional_block(mut call: Call, krate: Crate, p: Field, mutable: bool, element: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
-    if mutable { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }
+pub fn Call.add_optional_block(mut call: Call, krate: Crate, p: Field, element: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
     need_element(krate, "takes the slice `${p.name}`", element)?
     let name = call.called[i].clone()
     let held = call.local("${plain_name(name)}_slice")

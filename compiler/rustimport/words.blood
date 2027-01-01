@@ -76,7 +76,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
         .Rows(row) => taken_rows(krate, row.view(), words, base, offset)?
         .ElementList(name) => value_list_decoded(name, words, at)
         .Ref { mutable, to } => ref_decoded(mutable, to.view(), word, rest[0])
-        .Value { .. } => value_decoded(krate, type, words, base, offset)?
+        .Value { .. } => value_decoded(type, words, base, offset)
         .Unit | .Closure(_) => "()"
         .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => "()"
     }
@@ -94,7 +94,7 @@ priv fn ref_decoded(mutable: bool, to: TypeUse, word: str, lenders: str) -> str 
 }
 
 /// The same for a value of a type of Blood's own, which serde wrote as a list of words and a text: see `values.blood`.
-priv fn value_decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64) -> str fails { RustImportFault } {
+priv fn value_decoded(type: TypeUse, words: str, base: str, offset: u64) -> str {
     "std.serde.taken<${type_text(type)}>(${list_decoded("u64", words, base, offset)}, ${text_decoded(words, base, offset + 3)})"
 }
 
@@ -137,7 +137,7 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
         .Ordering => ["$words[$at] = ${ordering_word(value)}"]
         .Option(some) => option_encoded(krate, some.view(), value, words, base, offset)
         .Bound(some) => bound_encoded(krate, some.view(), value, words, base, offset)
-        .Named { name, .. } => named_encoded(krate, name, value, words, at)
+        .Named { name, .. } => named_encoded(krate, name, value, "mut $words, $at")
         .Unit | .Text | .Slice { .. } | .Ref { .. } | .Parts { .. } => []
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => []
         .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
@@ -165,8 +165,8 @@ priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, w
         .Tuple(parts) => tuple_moved_in(mut names, krate, parts, value, words, base, offset)
         .Array { of, len } => array_moved_in(mut names, krate, type, of.view(), len, value, words, base, offset)
         .Rows(row) => put_rows(mut names, krate, row.view(), value, words, base, offset)
-        .ElementList(name) => [value_list_moved_in(name, value, words, at)]
-        .Element(name) => [element_moved_in(name, value, words, at)]
+        .ElementList(name) => [value_list_moved_in(name, value, "mut $words, $at")]
+        .Element(name) => [element_moved_in(name, value, "mut $words, $at")]
         // None of these holds a value of a type parameter.
         .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Named { .. } | .Parts { .. } => []
         .Closure(_) | .Value { .. } | .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []

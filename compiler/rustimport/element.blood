@@ -156,5 +156,5 @@ priv fn element_decoded(name: str, words: str, at: str) -> str { "std.rust.take<
 /// The same for one that Rust lends as a `&T`, at the address `word` in what `lender` lends.
 priv fn lent_element_decoded(element: TypeUse, word: str, lender: str) -> str { "std.rust.lent<${type_text(element)}, str>($lender, $word)" }
 
-/// A statement that moves the local `value` into the words from `at` on.
-priv fn element_moved_in(name: str, value: str, words: str, at: str) -> str { "std.rust.put<${blood.print.escape_ident(name)}>(move $value, mut $words, $at)" }
+/// A statement that moves the local `value` to `to`, which are the arguments for the words and the place in them.
+priv fn element_moved_in(name: str, value: str, to: str) -> str { "std.rust.put<${blood.print.escape_ident(name)}>(move $value, $to)" }
