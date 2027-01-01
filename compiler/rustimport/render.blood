@@ -375,6 +375,7 @@ priv fn is_builtin(name: str) -> bool {
 /// The words of a plain value of type `def`, 0 for an object and for one that crosses in a stream. Fails for a type that Blood can't have.
 priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
     if depth > view.types.len() { fail bad_view("the plain type `${def.name}` holds itself") }
+    if def.name.contains(HIDDEN) { fail LeftOut { why: "has the path of one of the crate's own types" } }
     need_module(module_of(def.name))?
     if is_builtin(leaf_of(def.name)) { fail LeftOut { why: "Blood uses this name itself: expose the type under another one" } }
     // The longest name made from it.
@@ -424,7 +425,7 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
             let def = view.types[type_at(index, name)?]
             if !is_plain(def) { fail LeftOut { why: "holds the object `$name`" } }
             try { plain_words(view, index, def, depth + 1)? } catch {
-                LeftOut => fail LeftOut { why: "uses `$name`, which is left out" }
+                LeftOut => fail LeftOut { why: uses_left_out(name) }
                 _ => ?
             }
         }
@@ -532,10 +533,18 @@ priv fn given_parts(krate: Crate, type: TypeUse) -> Vec<TypeUse> {
     }
 }
 
+/// Why something is left out that needs the type `name`, which is left out.
+priv fn uses_left_out(name: str) -> str {
+    let end = name.find(HIDDEN) ?? return "uses `$name`, which is left out"
+    let other = name[..end]
+    let path = name[end + HIDDEN.len()..]
+    "uses the type `$path` of the crate `$other`, and this crate has a `$other.$path` of its own"
+}
+
 /// The type `name`, unless the source doesn't have it.
 pub fn Crate.known(krate: Crate, name: str) -> view Known from { krate } fails { RustImportFault, LeftOut } {
     let known: view Known = krate.types[type_at(krate.index, name)?]
-    if known.left_out is .Some(_) { fail LeftOut { why: "uses `$name`, which is left out" } }
+    if known.left_out is .Some(_) { fail LeftOut { why: uses_left_out(name) } }
     known
 }
 

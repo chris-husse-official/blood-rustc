@@ -3,7 +3,7 @@
 ///
 /// A library can hold several crates, with a view each. What one of them has of another one has the crate in front of its
 /// path here, `geom.flat.Point`, and the crate's own types and functions have their path in it, `flat.Point`: that is how
-/// the source names both, too.
+/// the source names both, too. Where that is one path for two types, it is the crate's own one: [[Reader.named]].
 namespace blood.rustimport
 
 pub enum RustImportFault {
@@ -189,20 +189,42 @@ priv struct Start {
     priv taken: Vec<u64>
 }
 
-/// Whose view is read, and for the source of which crate.
+/// Whose view is read, and for the source of which crate. `hiding` are the paths of that crate's own types.
 @derive(Copy)
-priv struct Reader { priv of: view str, priv own: view str }
+priv struct Reader { priv of: view str, priv own: view str, priv hiding: view Set<str> }
 
-/// The name that the source has for what is at `path` in the crate `krate`.
-priv fn Reader.named(r: Reader, krate: str, path: str) -> str { if krate == r.own { path.clone() } else { "$krate.$path" } }
+/// The name that the source has for what is at `path` in the crate `krate`. What a type of the crate itself hides, as
+/// `geom.Rope` in the module `geom` does with that of the crate `geom`, has none: it is `geom::Rope` here, and left out.
+priv fn Reader.named(r: Reader, krate: str, path: str) -> str {
+    if krate == r.own { return path.clone() }
+    let name = "$krate.$path"
+    if r.hiding.contains(name) { "$krate$HIDDEN$path" } else { name }
+}
+
+/// What the name of a hidden type has behind its crate, and no path in Blood has.
+priv const HIDDEN: str = "::"
+
+/// The paths in modules at which the crate has a type: one of its own, or one that comes with a function.
+priv fn own_paths(view: View) -> Set<str> {
+    let paths: Set<str> = Set.new()
+    for t in view.types { if t.name.contains(".") { paths.insert(t.name.clone()) } }
+    for f in view.functions {
+        if f.start is .Some(start) && start.type.contains(".") { paths.insert(start.type.clone()) }
+        if f.result is .Parts { name, .. } && name.contains(".") { paths.insert(name.clone()) }
+    }
+    paths
+}
 
 /// The view `text`, with what the crate needs of `others`, the views of the other crates in the library.
 priv fn read_library(text: str, others: [str]) -> View fails { RustImportFault } {
-    let view = read_view(text, "")?
+    let view = read_view(text, "", Set.new())?
+    let hiding = own_paths(view)
+    // Only now is it known which types of the others it can name.
+    if !others.is_empty() && !hiding.is_empty() { view = read_view(text, "", hiding)? }
     let seen: Set<str> = Set.new()
     seen.insert(view.r#crate.clone())
     for other in others {
-        let next = read_view(other, view.r#crate)?
+        let next = read_view(other, view.r#crate, hiding)?
         if !is_rust_name(next.r#crate) { fail bad_view("`${next.r#crate}` is not a Rust name") }
         if !seen.insert(next.r#crate.clone()) { fail bad_view("two crates of the library are called `${next.r#crate}`") }
         let View { types, functions, raws, .. } = move next
@@ -215,8 +237,8 @@ priv fn read_library(text: str, others: [str]) -> View fails { RustImportFault }
 }
 
 /// `own` is the crate that the source is for, `""` if the view is that crate's.
-priv fn read_view(text: str, own: str) -> View fails { RustImportFault } {
-    try { read_whole_view(text, own)? } catch {
+priv fn read_view(text: str, own: str, hiding: Set<str>) -> View fails { RustImportFault } {
+    try { read_whole_view(text, own, hiding)? } catch {
         std.json.Bad { at, expected, found, field } => {
             let bad = std.json.Bad { at, expected, found, field }
             fail bad_view(bad.format())
@@ -230,7 +252,7 @@ priv fn bad_view(at: str) -> RustImportFault { RustImportFault.BadView { at: at.
 @derive(Copy, std.Json)
 priv struct ViewVersion { priv schema_version: u64 }
 
-priv fn read_whole_view(text: str, own: str) -> View fails { RustImportFault, std.json.Bad } {
+priv fn read_whole_view(text: str, own: str, hiding: Set<str>) -> View fails { RustImportFault, std.json.Bad } {
     // Also checks that the whole text is one JSON value, which a cursor does not.
     let version = std.json.decode<ViewVersion>(text)?.schema_version
     if version != blood.drive_core.RUST_VIEW_SCHEMA {
@@ -238,7 +260,7 @@ priv fn read_whole_view(text: str, own: str) -> View fails { RustImportFault, st
     }
     let view = std.json.Cursor.new(text)
     let krate = view.field("crate")?.as_str()?
-    let r = Reader { of: krate, own: if own == "" { krate } else { own } }
+    let r = Reader { of: krate, own: if own == "" { krate } else { own }, hiding }
     let types: Vec<TypeDef> = []
     let list = view.field("types")?
     while list.next_elem()? is .Some(t) { types.push(read_type_def(t, r)?) }
@@ -371,7 +393,8 @@ priv fn in_module(module: str, name: str) -> str { if module == "" { name.clone(
 /// depend on nothing but that crate's view.
 priv fn raw_names(types: Vec<TypeDef>, functions: Vec<Function>) -> Map<str, str> {
     let taken: Set<str> = Set.new()
-    for t in types { taken.insert(t.name.clone()) }
+    // A hidden type has its name there.
+    for t in types { taken.insert(t.name.replace(HIDDEN, ".")) }
     for f in functions {
         if f.owner is .None { taken.insert(in_module(f.module, f.name)) }
         if f.start is .Some(start) { taken.insert(start.type.clone()) }

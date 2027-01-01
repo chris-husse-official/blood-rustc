@@ -1024,6 +1024,45 @@ test "crates_of_a_library_that_cannot_be_told_apart" {
     } }
     assert bad([demo_view("", "")]) == "two crates of the library are called `demo`"
     assert bad([demo_view("", "").replace("demo", "ge.om")]) == "`ge.om` is not a Rust name"
-    // The module `geom` of this crate has what the crate `geom` has.
-    assert bad([demo_view(OPAQUE, "").replace("demo", "geom")]) == "two types are called `geom.Rope`"
+}
+
+/// Where the crate has a type at the path of another crate's, that path is its own type. Only what needs the other one is left out.
+test "a_type_at_the_path_of_another_crate_s" {
+    let own = "{\"name\": \"geom.Rope\", \"kind\": \"inline\", \"size\": 8}"
+    let size = "{\"name\": \"Size\", \"kind\": \"struct\", \"fields\": [{\"name\": \"w\", \"type\": $U64}]}"
+    let held = "{\"name\": \"Held\", \"kind\": \"struct\", \"fields\": [{\"name\": \"end\", \"type\": ${demo_named("Size")}}]}"
+    let lends = demo_fn("Rope", "same", demo_param("self", demo_ref("Rope", false)), demo_lent(demo_ref("Rope", false), ["0"]))
+    let other = demo_view("$OPAQUE, $size, $held", lends).replace("demo", "geom")
+    let foreign: fn(str) -> str = { name => "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"$name\"}" }
+    // Nothing needs the other one.
+    let r = render(demo_view(own, demo_fn("", "own", "", demo_returns(demo_named("geom.Rope")))), [other.clone()])?
+    assert r.skipped.is_empty() && r.source.contains("\npub fn own() -> geom.Rope needs { Rust } {") && !r.source.contains("RopeRef")
+    let functions = std.text.join([
+        demo_fn("", "own", "", demo_returns(demo_named("geom.Rope")))
+        demo_fn("", "size", "", demo_returns(foreign("Size")))
+        demo_fn("", "take", demo_param("rope", foreign("Rope")), demo_returns(UNIT))
+        demo_fn("", "give", "", demo_returns(foreign("Rope")))
+        demo_fn("", "lend", demo_param("rope", "{\"kind\": \"ref\", \"mut\": false, \"to\": ${foreign("Rope")}}"), demo_returns(UNIT))
+    ], ", ")
+    let r = render(demo_view(own, functions), [other.clone()])?
+    assert skipped_items(r) == "take, give, lend"
+    for item in ["take", "give", "lend"] {
+        assert why_skipped(r, item) == "uses the type `Rope` of the crate `geom`, and this crate has a `geom.Rope` of its own"
+    }
+    assert r.source.contains("\npub fn own() -> geom.Rope needs { Rust } {") && r.source.contains("\npub fn size() -> geom.Size needs { Rust } {")
+    // Plain data is the same, also inside of other data, and the crate that has it gets all of it.
+    let own = "{\"name\": \"geom.Size\", \"kind\": \"struct\", \"fields\": []}"
+    let view = demo_view(own, "${demo_fn("", "held", "", demo_returns(foreign("Held")))}, ${demo_fn("", "cut", demo_param("rope", foreign("Rope")), demo_returns(UNIT))}")
+    let r = render(view, [other.clone()])?
+    assert skipped_items(r) == "held" && why_skipped(r, "held") == "uses `geom.Held`, which is left out"
+    assert r.source.contains("\npub fn cut(move rope: geom.Rope) needs { Rust } {")
+    assert render(other, [view.clone()])?.skipped.is_empty()
+}
+
+/// The type of an operation is one of the crate's, too.
+test "an_operation_at_the_path_of_another_crate_s_type" {
+    let start = demo_async(demo_fn("", "fetch", "", demo_returns(U64)), "Rope", "[]").replace("\"name\": \"fetch\"", "\"module\": \"geom\", \"name\": \"fetch\"")
+    let take = demo_fn("", "take", demo_param("rope", "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"Rope\"}"), demo_returns(UNIT))
+    let r = render(demo_operations("", "$start, $take"), [demo_view(OPAQUE, "").replace("demo", "geom")])?
+    assert skipped_items(r) == "take" && r.source.contains("struct demo.geom.Rope {")
 }

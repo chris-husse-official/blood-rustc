@@ -90,6 +90,7 @@ WRAPPER(solid__Cube__volume)(const Cube *self) { uint64_t n = *self->point.value
 WRAPPER(solid__Cube__point)(const Cube *self) { return ok((uint64_t)(uintptr_t)&self->point); }
 WRAPPER(solid__Cube__open)(Point *slot, Cube *self) { *slot = self->point; return ok(0); }
 WRAPPER(solid__Cube__drop)(Cube *self) { return drop_point(&self->point); }
+WRAPPER(solid__geom__only)(uint64_t value) { return ok(value); }
 WRAPPER(solid__value)(_Bool some, const Point *p) { return ok(some ? *p->value : 0); }
 WRAPPER(solid__doubled)(uint64_t *out, uint64_t w, uint64_t h) {
     if (w == 0) return (Reply){1, 0};
@@ -111,9 +112,16 @@ priv fn library_view(name: str, types: str, functions: str) -> str needs { std.s
 priv fn modules_checkout(app: str) -> ImportCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
     std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
 } {
+    modules_checkout_with(app, SOLID_TYPES, SOLID_FUNCTIONS)?
+}
+
+/// The same, where `solid` has these types and functions.
+priv fn modules_checkout_with(app: str, types: str, functions: str) -> ImportCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
+} {
     let c = import_checkout_of(app, library_view("geom", MODULES_TYPES, MODULES_FUNCTIONS)?, MODULES_C)?
     let out = "${c.on_disk.repo}/rust-out"
-    let solid = library_view("solid", SOLID_TYPES, SOLID_FUNCTIONS)?
+    let solid = library_view("solid", types, functions)?
     let recorded = std.json.decode<FixtureDigests>(solid)?
     solid = solid.replace(recorded.lib_digest, fixture_digest("$out/libblood_rust.a")?)
     for source in recorded.sources {
@@ -235,6 +243,31 @@ test "plain data of another crate" {
     }
 }
 "#, 2)?
+    }
+}
+
+/// `solid` has a module `geom` with a `Point`. What needs the one of the crate `geom` is not there, and all else works.
+test "a module named like another crate" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        let types = "$SOLID_TYPES, {\"name\": \"geom.Point\", \"kind\": \"struct\", \"fields\": [{\"name\": \"only\", \"type\": {\"kind\": \"u64\"}}]}"
+        let own = "{\"owner\": null, \"module\": \"geom\", \"name\": \"only\", \"symbol\": \"__blood_solid__geom__only\", \"params\": [{\"name\": \"value\", \"type\": {\"kind\": \"u64\"}}], \"result\": {\"kind\": \"named\", \"name\": \"geom.Point\"}, \"error\": null, \"borrows\": null}"
+        let c = modules_checkout_with(r#"namespace geomapp
+test "both" {
+    provide { geom.Rust, solid.Rust } {
+        assert solid.geom.only(3) == solid.geom.Point { only: 3 }
+        assert solid.doubled(geom.flat.Size { w: 2, h: 3 })? == geom.flat.Size { w: 4, h: 6 }
+        let p = geom.Point.new(41)
+        assert p.get() == 41
+        p.release()
+    }
+}
+"#, types, "$SOLID_FUNCTIONS, $own")?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        let r = c.run()?
+        assert r.ok && r.passed == 1 && r.refused == 0
     }
 }
 

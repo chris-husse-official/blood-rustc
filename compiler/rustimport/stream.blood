@@ -169,7 +169,7 @@ priv fn leave_out_holders(index: Map<str, u64>, mut types: Vec<Known>) fails { R
             for at in held[i] {
                 if types[at].left_out is .None && is_plain(types[at].def) { continue }
                 let name = types[at].def.name
-                types[i].left_out = .Some(if is_plain(types[at].def) { "uses `$name`, which is left out" } else { "holds the object `$name`" })
+                types[i].left_out = .Some(if is_plain(types[at].def) { uses_left_out(name) } else { "holds the object `$name`" })
                 changed = true
                 break
             }
@@ -184,7 +184,7 @@ priv fn need_streamed(krate: Crate, type: TypeUse) fails { RustImportFault, Left
     let names: Set<str> = Set.new()
     put_named(type, mut names)
     for name in names.items_view() {
-        if krate.types[type_at(krate.index, name)?].left_out is .Some(_) { fail LeftOut { why: "uses `$name`, which is left out" } }
+        if krate.types[type_at(krate.index, name)?].left_out is .Some(_) { fail LeftOut { why: uses_left_out(name) } }
         if !is_plain(krate.types[type_at(krate.index, name)?].def) { fail LeftOut { why: "sends the object `$name` by value" } }
     }
 }
