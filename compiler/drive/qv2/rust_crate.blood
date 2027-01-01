@@ -67,6 +67,12 @@ priv fn capture_rust_view(
 /// A refusal of the Rust library whose view is at `path`: its package declares what cannot be used.
 priv fn rust_fault(path: str, msg: str) -> blood.ingest.LocatedFault { qv2_fault_code(path, .ManifestRefused, msg) }
 
+/// What a diagnostic in the source of `name` says about its location: the line is one of [`capture_rust_view`]'s source,
+/// which is in no file, and not one of the view.
+fn made_source_hint(name: str) -> str {
+    "the line is in source that is made from this view: run `blood show $name` to see it"
+}
+
 /// Why `blood check` of the parts `names` of the checkout at `root`, all of it when there are none,
 /// refuses a package: every build of it would, as a dependency of it links a Rust library.
 priv fn check_rust_dependents(root: str, program: blood.drive_core.PkgProgram, names: [str]) -> Option<str> {
