@@ -168,7 +168,10 @@ jobs:
           for f in install.sh install.ps1 notes.md; do sed "s/@TAG@/$TAG/g; s/@VERSION@/$VERSION/g" ".github/fork/$f" > "dist/$f"; done
           mv dist/notes.md .; cp tools/install/install.sh dist/blood-install.sh; cp tools/install/install.ps1 dist/blood-install.ps1
           (cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "$TAG" --notes-file notes.md dist/*
+          # A tag that was pushed is there already. Otherwise it is made here, which GitHub allows this token only if the
+          # workflows of this commit are those of the default branch: the fork's branch has to be that.
+          if [[ $GITHUB_REF == refs/tags/* ]]; then at=(--verify-tag); else at=(--target "$GITHUB_SHA"); fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" "${at[@]}" --latest --title "$TAG" --notes-file notes.md dist/*
 
   # What the release's notes and the website tell people to type
   install:
