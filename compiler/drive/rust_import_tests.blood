@@ -1,0 +1,342 @@
+/// Commands in a project that names Rust crates. A stand-in for `cargo-blood` writes down that it was called and publishes the
+/// library of C that `blood.rustimport` tests with, so nothing here needs Rust or a network.
+namespace blood.drive
+
+/// `cargo-blood import REQUEST --lock LOCK --out OUT`. It fails with the text in `fails`, and waits for `second` if there is a
+/// `waits`.
+priv const STAND_IN: str = r#"#!/bin/sh
+here=$(dirname "$0")/..
+echo "$*" >> "$here/calls"
+echo "   Compiling geom v1.0.0" >&2
+if [ -e "$here/fails" ]; then cat "$here/fails" >&2; exit 1; fi
+if [ -e "$here/waits" ]; then while [ ! -e "$here/second" ]; do sleep 0.01; done; fi
+if [ ! -e "$4" ]; then cp "$here/Cargo.lock" "$4"; fi
+rm -rf "$6/next" "$6/current"
+cp -r "$here/made" "$6/next"
+mv "$6/next" "$6/current"
+"#
+
+priv const IMPORT_APP: str = """
+fn main() -> u8 { provide { geom.Rust } { let p = geom.Point.new(1); let n = p.get(); p.release(); if n == 1 { 1 } else { 2 } } }
+test "a point" { provide { geom.Rust } { let p = geom.Point.new(4); assert p.get() == 4; p.release() } }
+"""
+
+/// The project, and what the environment was before.
+priv struct RustProject {
+    priv c: blood.rustimport.ImportCheckout
+    priv saved: Vec<(str, Option<str>)>
+}
+
+priv fn rust_project(skipped: str = "") -> RustProject needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
+} {
+    let saved = lc_quiet()
+    saved.append_move(bp_save_env([RUST_TOOLS_ENV, "BLOOD_CPU", "RUSTFLAGS"]))
+    for name in ["BLOOD_CPU", "RUSTFLAGS"] { bp_unsetenv(name) }
+    let c = blood.rustimport.imported_checkout(IMPORT_APP, skipped)?
+    let dir = c.on_disk.dir.clone()
+    for (name, text) in [("tools/cargo-blood", STAND_IN), ("tools/blood-rustc", "a driver"), ("own/lib.rs", "pub fn own() {}"), ("Cargo.lock", "version = 4\n")] { b2b_put(dir, name, text) }
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["chmod", "755", "$dir/tools/cargo-blood"]))?
+    blood.drive_core.host_setenv(RUST_TOOLS_ENV, "$dir/tools")
+    RustProject { c, saved }
+}
+
+priv fn RustProject.end(p: RustProject) needs { std.os.Libc } {
+    bp_restore_env(p.saved)
+    std.os.remove_all(p.c.on_disk.dir) ?? ()
+}
+
+priv fn RustProject.put(p: RustProject, name: str, text: str) needs { std.sys.Fs } { b2b_put(p.c.on_disk.dir, name, text) }
+
+/// Makes the next import one of what is there now, as the real tool would.
+priv fn RustProject.ready(p: RustProject) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError, blood.drive_core.WorkspaceFault, std.Malformed } {
+    let (dir, repo) = (p.c.on_disk.dir.clone(), p.c.on_disk.repo.clone())
+    let disk = blood.drive_core.system_disk()
+    let request = match blood.drive_core.rust_wanted(mut disk, repo, blood.drive_core.host_target())? { .Some(request) => request.text, .None => "" }
+    let lock = std.sys.Fs.read_text("$repo/Cargo.lock") ?? std.sys.Fs.read_text("$dir/Cargo.lock")?
+    let tools = "${std.sys.Fs.read_text("$dir/tools/cargo-blood")?}${std.sys.Fs.read_text("$dir/tools/blood-rustc")?}"
+    let (cpu, flags) = (blood.drive_core.env_text("BLOOD_CPU"), blood.drive_core.env_text("RUSTFLAGS"))
+    let own = "$dir/own/lib.rs"
+    b2b_put(dir, "made/state.json", """
+        {"schema_version": 1, "request": "${blood.file_digest(request).hex()}", "lock": "${blood.file_digest(lock).hex()}", "tools": "${blood.file_digest(tools).hex()}", "cpu": "$cpu", "rustflags": "$flags",
+        "sources": [{"path": "$own", "digest": "${blood.file_digest(std.sys.Fs.read_text(own)?).hex()}"}], "versions": {"geom": "1.0.0", "solid": "1.2.0"}}
+    """)
+}
+
+/// How often the tool was called.
+priv fn RustProject.calls(p: RustProject) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${p.c.on_disk.dir}/calls") ?? ""
+    std.text.lines(text).len()
+}
+
+priv fn RustProject.check(mut p: RustProject) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    p.c.command(.Check { names: [] })?
+}
+
+/// Whether a check is right and has called the tool so many times, all in all.
+priv fn RustProject.checked(mut p: RustProject, calls: u64, after: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.test.Asserts } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    let said = p.check()?
+    std.r#test.assert_msg(said.code == 0 && p.calls() == calls, "$after: ${p.calls()} calls, not $calls: ${said.text}")
+}
+
+test "nothing has changed" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        p.checked(1, "the first check")?
+        assert std.sys.Fs.read_text("${p.c.on_disk.dir}/calls")?.starts_with("import ${p.c.on_disk.repo}/.blood/rust/")
+        p.put("repo/src/more.blood", "namespace geomapp\nfn more() -> u64 { 2 }\n")
+        p.checked(1, "a change of a Blood file")?
+        let out = "${p.c.on_disk.dir}/app"
+        let built = p.c.command(.Build { entry: "geomapp.main", out: out.clone(), dev: true })?
+        std.r#test.assert_msg(built.code == 0, built.text)
+        assert std.sys.Process.run_status(std.sys.argv_command([out]))?.status == .Code(1)
+        assert p.c.run()?.passed == 1
+        assert p.calls() == 1
+    }
+}
+
+test "what makes it stale" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        p.checked(1, "the first check")?
+        let calls: u64 = 1
+        for what in ["the list", "Cargo.lock", "a source of a local crate", ".blood/rust", "blood-rustc", "BLOOD_CPU", "RUSTFLAGS"] {
+            match what {
+                "the list" => p.put("repo/package.blood", blood.rustimport.IMPORTING_PACKAGE.replace("version: \"1\" },", "version: \"1\", features: [\"more\"] },"))
+                "Cargo.lock" => p.put("repo/Cargo.lock", "version = 4\n# merged\n")
+                "a source of a local crate" => p.put("own/lib.rs", "pub fn own() { }")
+                ".blood/rust" => std.sys.Fs.remove_tree("${p.c.on_disk.repo}/.blood/rust")?
+                "blood-rustc" => p.put("tools/blood-rustc", "another driver")
+                _ => blood.drive_core.host_setenv(what, "-C target-cpu=native")
+            }
+            p.ready()?
+            calls += 1
+            p.checked(calls, what)?
+            p.checked(calls, "nothing, after $what")?
+        }
+    }
+}
+
+/// The tests of a package are run by a command that can answer from what an earlier run has found.
+test "blood test brings the crates up to date" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, TestPosixSys } {
+        let p = rust_project()?
+        defer { p.end() }
+        let (repo, db) = (p.c.on_disk.repo.clone(), "${p.c.on_disk.dir}/db")
+        let store = bp_save_env(["BLOOD_STD_STORE"])
+        defer bp_restore_env(store)
+        let mini = seed_mini_std(p.c.on_disk.dir, p.c.id)?
+        defer k2_test_thaw(mini)
+        blood.drive_core.host_setenv("BLOOD_STD_STORE", mini)
+        let cwd = provide { std.sys.FsSys } { std.sys.cwd()? }
+        defer { let _ = try TestPosixSys.chdir(cwd) }
+        let _ = TestPosixSys.chdir(repo)?
+        for round in 0..3u64 {
+            if round == 2 { p.put("own/lib.rs", "pub fn own() { }") }
+            p.ready()?
+            p.put("fails", "error: this is as far as the test goes\n")
+            let prof = blood.drive_core.RunProfile.off()
+            let said = dispatch_test_plan_k2(CliInvocation { db: db.clone(), branch: "main", verb: "test", format: .Compact, cmd: .Test { req: TestRequest {} } }, p.c.id, mut prof)
+            std.r#test.assert_msg(said.code != 0 && said.text.contains("refused request: this is as far as the test goes\n") && p.calls() == round + 1, said.text)
+        }
+    }
+}
+
+test "two commands at once" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, TestPosixSys, std.sys.ProcSys } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        p.put("waits", "")
+        let (dir, repo) = (p.c.on_disk.dir.clone(), p.c.on_disk.repo.clone())
+        let target = blood.drive_core.host_target()
+        let first = TestPosixSys.fork()
+        assert first >= 0
+        if first == 0 {
+            let _ = TestPosixSys.alarm(90)
+            let disk = blood.drive_core.system_disk()
+            TestPosixSys.exit_now(if (try ensure_rust_import(mut disk, repo, target, false)) is .Ok(_) { 0 } else { 1 })
+        }
+        while p.calls() == 0 { let _ = TestPosixSys.usleep(1_000) }
+        // The tool of the first one works until this one has begun.
+        p.put("second", "")
+        let disk = blood.drive_core.system_disk()
+        ensure_rust_import(mut disk, repo, target, false)?
+        assert wait_child_status(first) == 0
+        assert p.calls() == 1
+    }
+}
+
+test "a failed import" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        p.checked(1, "the first check")?
+        p.put("own/lib.rs", "pub fn own() -> Lost { }")
+        p.put("fails", "error[E0425]: cannot find type `Lost`\n --> own/lib.rs:1:17\n\nthe Rust crates could not be built\n")
+        for calls in [2u64, 3] {
+            let said = p.check()?
+            std.r#test.assert_msg(said.code == 1 && said.text == "error: error[E0425]: cannot find type `Lost`\n --> own/lib.rs:1:17\n\nthe Rust crates could not be built\n", said.text)
+            assert p.calls() == calls
+        }
+        // The last good import is still there.
+        p.put("own/lib.rs", "pub fn own() {}")
+        p.checked(3, "the change taken back")?
+    }
+}
+
+/// Cargo's own error does not say which package wants what.
+test "versions that no crate has together" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.put("repo/workspace.blood", "Workspace { members: [\".\", \"clash\"] }\n")
+        p.put("repo/clash/package.blood", "Package { name: \"clash\", ffi: Ffi { rust: Rust { crates: [Crate { name: \"geom\", version: \"2\" }] } } }\n")
+        p.put("repo/clash/clash.blood", "namespace clash\nfn n() -> u64 { 1 }\n")
+        p.put("fails", "error: failed to select a version for `geom`\n")
+        let said = p.check()?.text
+        std.r#test.assert_msg(said == "error: geomapp asks for geom 1, clash asks for geom 2\nerror: failed to select a version for `geom`\n", said)
+    }
+}
+
+test "no tools" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        blood.drive_core.host_setenv(RUST_TOOLS_ENV, "${p.c.on_disk.dir}/own")
+        let said = p.check()?
+        std.r#test.assert_msg(said.code == 1 && said.text == "error: this blood has no support for Rust crates: cargo-blood is not beside it\n", said.text)
+        for (triple, supported) in [("x86_64-unknown-linux-gnu", true), ("aarch64-apple-darwin", false), ("aarch64-unknown-linux-gnu", false), ("x86_64-pc-windows-msvc", false)] {
+            let host = blood.drive_core.Target.parse(triple)?
+            let why = match try rust_import_supported(host) { .Ok(_) => "", .Err(fault) => rust_import_fault_text(fault) }
+            assert why == (if supported { "" } else { "Rust crates are not supported on this system yet" })
+        }
+    }
+}
+
+test "a read-only store" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        let refused = p.c.command(.Check { names: [] }, true)?
+        std.r#test.assert_msg(refused.code == 1 && refused.text == "error: the Rust crates are not imported yet: run blood check first\n" && p.calls() == 0, refused.text)
+        p.checked(1, "the first check")?
+        let current = p.c.command(.Check { names: [] }, true)?
+        std.r#test.assert_msg(current.code == 0, current.text)
+        p.put("own/lib.rs", "pub fn own() { }")
+        let stale = p.c.command(.Check { names: [] }, true)?
+        std.r#test.assert_msg(stale.code == 1 && stale.text == "error: ${p.c.on_disk.dir}/own/lib.rs has changed: run blood check first\n" && p.calls() == 1, stale.text)
+    }
+}
+
+test "the language server never imports" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        let file = "${p.c.on_disk.repo}/src/app.blood"
+        let uri = blood.lsp.path_to_uri(file)?
+        let be = lsp_backend_new(LspBackendConfig { identity: k2r_identity()? })
+        defer lsp_backend_close(mut be)
+        let _ = lsp_backend_handle(mut be, .Initialize { root_uri: .Some(blood.lsp.path_to_uri(p.c.on_disk.repo)?), root_path: .None, encoding: .Utf8 })
+        let reply = lsp_backend_handle(mut be, .DidOpen { doc: lt_doc(uri.clone(), 1, std.sys.Fs.read_text(file)?) })
+        let .Some((_, diags)) = lt_diags_for(reply, uri) else { assert false; return }
+        assert diags.len() == 1 && diags[0].message.contains("the Rust crates are not imported yet: run blood check first") && p.calls() == 0
+        p.checked(1, "the first check")?
+        // An editor is started with another environment than a terminal.
+        blood.drive_core.host_setenv("RUSTFLAGS", "-C debuginfo=1")
+        assert rust_import_refusal(mut blood.drive_core.system_disk(), p.c.on_disk.repo, blood.drive_core.host_target_triple(), true, .Edit) is .None
+        p.put("own/lib.rs", "pub fn own() { }")
+        assert rust_import_refusal(mut blood.drive_core.system_disk(), p.c.on_disk.repo, blood.drive_core.host_target_triple(), true, .Edit) is .Some(why) && why.ends_with("/own/lib.rs has changed: run blood check first")
+        assert p.calls() == 1
+    }
+}
+
+priv const LEFT_OUT: str = """
+{"item": "Hidden", "reason": "holds a borrow"}, {"item": "Point::collect", "reason": "takes a closure that Rust keeps"}, {"item": "measure", "reason": "takes `to`, a `dyn Any`"},
+{"item": "Point::Iterator", "reason": "its methods `map`, `filter` give types that have no name"}, {"item": "flat::Top", "reason": "is there under another path", "instead": "flat.Size"},
+{"item": "Brick", "reason": "is there under another path", "instead": "solid.Cube"}
+"""
+
+test "why an item is not there" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project(LEFT_OUT)?
+        defer { p.end() }
+        p.ready()?
+        for (code, reason) in [
+            ("p: geom.Hidden", "`geom::Hidden` is not imported: holds a borrow"),
+            ("p: geom.Point) needs { geom.Rust } { p.collect() } fn more(", "`geom::Point::collect` is not imported: takes a closure that Rust keeps"),
+            ("p: geom.Point) needs { geom.Rust } { p.map({ x => x }) } fn more(", "`geom::Point::Iterator` is not imported: its methods `map`, `filter` give types that have no name"),
+            (") needs { geom.Rust } { geom.measure(1) } fn more(", "`geom::measure` is not imported: takes `to`, a `dyn Any`"),
+            ("p: geom.flat.Top", "`geom.flat.Top` is `geom.flat.Size` in Blood"),
+            ("p: geom.Brick", "`geom.Brick` is `solid.Cube` in Blood"),
+        ] {
+            p.put("repo/src/extra.blood", "namespace geomapp\nfn extra($code) { }\n")
+            let said = p.check()?.text
+            // It is the refusal itself or the first line after the code, and the only advice.
+            let first = said.contains(" rejected unbound_name: $reason ") || said.contains(" }\n  hint: $reason\n")
+            std.r#test.assert_msg(first && said.split("hint: ").len() <= 2, said)
+            for word in ["loop", "mark", "expose", "visible", "bridge", "comprehension", "did you mean"] { std.r#test.assert_msg(!said.contains(word), "$word: $said") }
+        }
+    }
+}
+
+test "a package uses the crates that it names" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.put("repo/workspace.blood", "Workspace { members: [\".\", \"other\"] }\n")
+        p.put("repo/other/package.blood", "Package { name: \"other\", ffi: Ffi { rust: Rust { crates: [Crate { name: \"solid\", version: \"1\" }] } } }\n")
+        p.put("repo/other/other.blood", "namespace other\nfn n(c: solid.Cube) -> u64 needs { solid.Rust } { c.volume() }\n")
+        p.ready()?
+        p.checked(1, "both packages")?
+        p.put("repo/other/other.blood", "namespace other\nfn n(p: geom.Point) -> u64 needs { geom.Rust } { p.get() }\n")
+        let said = p.check()?
+        std.r#test.assert_msg(said.code == 1 && said.text.contains("rejected undeclared_dep: `geom.Point` belongs to package `geom`, which package `other`'s `package.blood` does not list in `deps`: add `geom` to the `crates` of its `ffi`"), said.text)
+    }
+}
+
+test "blood rust" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project(LEFT_OUT)?
+        defer { p.end() }
+        p.ready()?
+        let disk = blood.drive_core.system_disk()
+        let repo = p.c.on_disk.repo.clone()
+        let all = exec_rust_from(mut disk, "$repo/src", .None, true, .Compact)
+        std.r#test.assert_msg(all.code == 0 && all.text == "geom 1.0.0: 10 functions, 4 left out\nsolid 1.2.0: 6 functions, 0 left out\n", all.text)
+        // It has brought the import up to date first.
+        assert p.calls() == 1 && std.sys.Fs.read_text("${p.c.on_disk.dir}/calls")?.ends_with(" --offline\n")
+        let geom = exec_rust_from(mut disk, repo, .Some("geom"), true, .Compact)
+        std.r#test.assert_msg(geom.code == 0 && geom.text == "Hidden: holds a borrow\nPoint::Iterator: its methods `map`, `filter` give types that have no name\nPoint::collect: takes a closure that Rust keeps\nmeasure: takes `to`, a `dyn Any`\n", geom.text)
+        let solid = exec_rust_from(mut disk, repo, .Some("solid"), true, .Compact)
+        assert solid.code == 0 && solid.text == "nothing is left out\n"
+        let lost = exec_rust_from(mut disk, repo, .Some("lost"), true, .Compact)
+        std.r#test.assert_msg(lost.code == 1 && lost.text == "error: there is no Rust crate `lost` here, only `geom`, `solid`\n", lost.text)
+        p.put("repo/package.blood", "Package { name: \"geomapp\", src: \"src\" }\n")
+        assert exec_rust_from(mut disk, repo, .None, true, .Compact).text.contains("no package here names Rust crates")
+        assert p.calls() == 1
+    }
+}

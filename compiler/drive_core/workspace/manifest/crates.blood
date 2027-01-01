@@ -1,0 +1,466 @@
+/// `Ffi.rust: Rust { crates: [..] }`: Rust crates as they are, which `cargo-blood import` makes into one library for all
+/// packages of a project, with a view of each crate. The library is not the user's file as that of a `dir` is: it is in
+/// `.blood/rust/<target>/current/`, and `state.json` beside it says what it was made from. A command that may write brings it
+/// up to date first ([[blood.drive.ensure_rust_import]]), and every other one refuses it when it is not.
+namespace blood.drive_core
+
+/// Where imports are, one for each target.
+pub const RUST_IMPORTS: str = ".blood/rust"
+priv const RUST_STATE_FILE: str = "state.json"
+/// The `schema_version` of a `state.json` that this compiler reads.
+priv const RUST_STATE_SCHEMA: u64 = 1
+/// What builds an import, and what that runs.
+pub const RUST_IMPORT_TOOL: str = "cargo-blood"
+priv const RUST_IMPORT_DRIVER: str = "blood-rustc"
+
+/// A `Crate { .. }` in `crates`. It has a version or a path.
+pub struct RustCrate {
+    /// Its name on crates.io, or in its `Cargo.toml`.
+    pub name: str
+    /// `as`: what Blood calls it instead.
+    pub rename: Option<str> = .None
+    /// What cargo takes as a version requirement.
+    pub version: Option<str> = .None
+    /// The crate's folder, from that of the package.
+    pub path: Option<str> = .None
+    pub features: Vec<str> = []
+    pub default_features: bool = true
+    /// The items that the import may not leave out.
+    pub require: Vec<str> = []
+    /// The functions whose whole numbers keep their width.
+    pub exact: Vec<str> = []
+}
+
+/// The name of the crate's package in Blood.
+pub fn RustCrate.blood_name(c: RustCrate) -> str {
+    match c.rename { .Some(name) => name.clone(), .None => c.name.replace("-", "_") }
+}
+
+/// `profile`: how cargo compiles the crates. What it leaves out is as in every release build of cargo's.
+@derive(Eq)
+pub struct RustProfile {
+    pub lto: Option<str> = .None
+    pub opt_level: Option<u64> = .None
+    pub codegen_units: Option<u64> = .None
+}
+
+/// Decodes `crates`, whose list is at `at`, and what `Rust` may say beside it.
+priv fn pkg_rust_crates(tree: blood.Surface, at: blood.SurfaceExprId, rust: Vec<blood.SurfaceExprField>) -> RustSpec fails { ManifestError } {
+    for (field, want) in [
+        ("dir", "no `crates` beside it: it names a library that `cargo blood build` has made, and each package has the one or the other"),
+        ("targets", "no `crates` beside it: the build folder holds the library of each target"),
+    ] {
+        if pkg_field(rust, field) is .Some(other) { fail ManifestError.WrongShape { at: tree.exprs[other.index()].span, field: field.clone(), want: want.clone() } }
+    }
+    let crates: Vec<RustCrate> = []
+    let names = Set.new<str>()
+    let seen = Set.new<str>()
+    for it in pkg_list(tree, rust, "crates", "a list of Crate { name, version } or Crate { name, path }")? {
+        let row = pkg_fields(tree, it, "Crate", ["name", "as", "version", "path", "features", "default_features", "require", "exact"], .Some("crates"))?
+        let one = RustCrate {
+            name: pkg_text(tree, pkg_need(tree, it, row, "Crate", "name")?, "name")?
+            rename: pkg_text_if(tree, row, "as")?
+            version: pkg_text_if(tree, row, "version")?
+            path: pkg_text_if(tree, row, "path")?
+            features: pkg_strs(tree, row, "features")?
+            default_features: if pkg_field(row, "default_features") is .Some { pkg_flag(tree, row, "default_features")? } else { true }
+            require: pkg_strs(tree, row, "require")?
+            exact: pkg_strs(tree, row, "exact")?
+        }
+        let span = tree.exprs[it.index()].span
+        if one.version is .Some && one.path is .Some {
+            fail ManifestError.WrongShape { at: span, field: "crates", want: "`${one.name}` with a `version` or with a `path`, and it has both" }
+        }
+        if one.version is .None && one.path is .None {
+            fail ManifestError.WrongShape { at: span, field: "crates", want: "`${one.name}` with a `version` or with a `path`" }
+        }
+        // To cargo, `a-b` and `a_b` are the same crate.
+        if !names.insert(one.name.replace("-", "_")) { fail ManifestError.DuplicateKey { at: span, field: "crates", key: one.name.clone() } }
+        if !seen.insert(one.blood_name()) { fail ManifestError.DuplicateKey { at: span, field: "crates", key: one.blood_name() } }
+        crates.push(move one)
+    }
+    if crates.is_empty() { fail ManifestError.WrongShape { at: tree.exprs[at.index()].span, field: "crates", want: "at least one Crate" } }
+    RustSpec { crates, profile: pkg_rust_profile(tree, rust)? }
+}
+
+priv fn pkg_text_if(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>, name: str) -> Option<str> fails { ManifestError } {
+    match pkg_field(fields, name) { .Some(id) => .Some(pkg_text(tree, id, name)?), .None => .None }
+}
+
+priv fn pkg_rust_profile(tree: blood.Surface, rust: Vec<blood.SurfaceExprField>) -> RustProfile fails { ManifestError } {
+    let .Some(id) = pkg_field(rust, "profile") else { return RustProfile {} }
+    let row = pkg_fields(tree, id, "Profile", ["lto", "opt_level", "codegen_units"], .Some("profile"))?
+    let lto = pkg_text_if(tree, row, "lto")?
+    if lto is .Some(way) && way != "off" && way != "thin" && way != "fat" {
+        fail ManifestError.WrongShape { at: tree.exprs[pkg_need(tree, id, row, "Profile", "lto")?.index()].span, field: "lto", want: "\"off\", \"thin\" or \"fat\"" }
+    }
+    RustProfile { lto, opt_level: pkg_rust_number(tree, row, "opt_level", 0, 3)?, codegen_units: pkg_rust_number(tree, row, "codegen_units", 1, 256)? }
+}
+
+/// A whole number from `least` to `most`.
+priv fn pkg_rust_number(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>, name: str, least: u64, most: u64) -> Option<u64> fails { ManifestError } {
+    let .Some(id) = pkg_field(fields, name) else { return .None }
+    let e = tree.exprs[id.index()]
+    let number: Option<u64> = if e.kind is .Lit { spelling } { (try std.num.parse_u64(spelling)).ok() } else { .None }
+    if number is .Some(n) && n >= least && n <= most { return .Some(n) }
+    fail ManifestError.WrongShape { at: e.span, field: name.clone(), want: "a whole number from $least to $most" }
+}
+
+/// What the packages of a project ask for together, as `cargo-blood import` reads it.
+pub struct RustRequest {
+    /// `request.json`.
+    pub text: str
+    /// What Blood calls each crate, in the order of the library.
+    pub crates: Vec<str>
+    /// Who wants which version of the crates that not all want alike, or "". Cargo knows one requirement only.
+    pub asks: str
+}
+
+@derive(std.Json)
+priv struct RequestProfile { priv lto: Option<str>, priv opt_level: Option<u64>, priv codegen_units: Option<u64> }
+
+@derive(std.Json)
+priv struct RequestCrate {
+    priv name: str
+    priv r#as: str
+    priv version: Option<str>
+    priv path: Option<str>
+    priv features: Vec<str>
+    priv default_features: bool
+    priv require: Vec<str>
+    priv exact: Vec<str>
+}
+
+@derive(std.Json)
+priv struct RequestText { priv target: str, priv profile: RequestProfile, priv crates: Vec<RequestCrate> }
+
+/// A crate of the project, and the packages that name it, by their numbers.
+priv struct WantedCrate {
+    priv r#crate: RequestCrate
+    priv versions: Vec<(u64, str)>
+    priv users: Vec<u64>
+}
+
+priv struct WantedCrates { priv crates: Vec<WantedCrate>, priv profile: RustProfile }
+
+/// What the packages `found` in the checkout at `root` ask for, if any of them names a crate.
+pub fn rust_request(root: str, found: Vec<PkgFound>, target: Target) -> Option<RustRequest> needs { std.os.Libc } fails { WorkspaceFault } {
+    let wanted = wanted_crates(root, found)?
+    if wanted.crates.is_empty() { return .None }
+    let asks: Vec<str> = []
+    let crates: Vec<RequestCrate> = []
+    for one in wanted.crates {
+        if !one.versions.all(|ask| ask.1 == one.versions[0].1) {
+            for (user, version) in one.versions { asks.push("${found[user].manifest.name} asks for ${one.r#crate.name} $version") }
+        }
+        crates.push(one.r#crate.clone())
+    }
+    let RustProfile { lto, opt_level, codegen_units } = wanted.profile.clone()
+    let names = [one.r#as.clone() for one in crates]
+    let text = std.json.encode(RequestText { target: target.triple(), profile: RequestProfile { lto, opt_level, codegen_units }, crates })
+    .Some(RustRequest { text, crates: names, asks: std.text.join(asks, ", ") })
+}
+
+/// The crates that the packages `found` name, each once with all that anybody wants of it, in the order in which they are
+/// named. A fetched package has no say.
+priv fn wanted_crates(root: str, found: Vec<PkgFound>) -> WantedCrates needs { std.os.Libc } fails { WorkspaceFault } {
+    let all = WantedCrates { crates: [], profile: RustProfile {} }
+    let compiled: Option<u64> = .None
+    for i in 0..found.len() {
+        let f = found[i]
+        let .Some(FfiSpec { rust: .Some(rust), .. }) = f.manifest.ffi else { continue }
+        if pkg_external_dir(f.dir) { continue }
+        for one in rust.crates { want_crate(root, found, i, one, mut all.crates)? }
+        if rust.profile == (RustProfile {}) { continue }
+        if compiled is .Some(first) && all.profile != rust.profile {
+            fail both_crates(found, first, i, "have a `profile`, and they differ: there is one library for the whole project")
+        }
+        compiled = .Some(i)
+        all.profile = rust.profile.clone()
+    }
+    for one in all.crates {
+        let name = one.r#crate.r#as
+        let (file, called) = (pkg_manifest_name(found[one.users[0]].dir), "the crate `${one.r#crate.name}`")
+        let advice = "give it another name with as: \"...\""
+        // `__blood_default__` also starts the name of a function in Blood's own runtime.
+        if name == "default" || pkg_external_name_refusal(name) is .Some {
+            fail WorkspaceFault.Malformed { path: file, at: "$called would be the package `$name`, which Blood cannot have: $advice" }
+        }
+        for other in found {
+            let taken = other.manifest.name
+            if taken == name || blood.pkg_name_under(taken, name) {
+                fail WorkspaceFault.Malformed { path: file, at: "$called would be the package `$name`, and there is a package `$taken` already: $advice" }
+            }
+        }
+    }
+    all
+}
+
+/// Adds to `crates` what the package number `i` says of a crate.
+priv fn want_crate(root: str, found: Vec<PkgFound>, i: u64, one: RustCrate, mut crates: Vec<WantedCrate>) needs { std.os.Libc } fails { WorkspaceFault } {
+    let name = one.blood_name()
+    let path: Option<str> = match one.path { .Some(path) => .Some(crate_place(root, found[i].dir, path)), .None => .None }
+    let asked: Vec<(u64, str)> = match one.version { .Some(version) => [(i, version.clone())], .None => [] }
+    for k in 0..crates.len() {
+        let (theirs, first) = (crates[k].r#crate.clone(), crates[k].users[0])
+        if theirs.name.replace("-", "_") != one.name.replace("-", "_") {
+            if theirs.r#as != name { continue }
+            fail both_crates(found, first, i, "name a crate `$name`, and the one is `${theirs.name}`, the other `${one.name}`: give one of them another name with as: \"...\"")
+        }
+        if theirs.r#as != name { fail both_crates(found, first, i, "name the crate `${one.name}`, which is `${theirs.r#as}` in the one and `$name` in the other") }
+        if theirs.path != path {
+            let (one_has, other_has) = (crate_source(theirs.path, theirs.version), crate_source(path, one.version))
+            fail both_crates(found, first, i, "name the crate `${one.name}`, which is $one_has in the one and $other_has in the other")
+        }
+        crates[k].users.push(i)
+        crates[k].versions.append_move(move asked)
+        let version = one_requirement(crates[k].versions)
+        crates[k].r#crate = RequestCrate {
+            version, features: both_lists(theirs.features, one.features), default_features: theirs.default_features || one.default_features
+            require: both_lists(theirs.require, one.require), exact: both_lists(theirs.exact, one.exact), ..theirs
+        }
+        return
+    }
+    crates.push(WantedCrate {
+        r#crate: RequestCrate {
+            name: one.name.clone(), r#as: name, version: one.version.clone(), path, features: both_lists(one.features, []), default_features: one.default_features
+            require: both_lists(one.require, []), exact: both_lists(one.exact, [])
+        }
+        versions: asked, users: [i]
+    })
+}
+
+/// What cargo takes as all of `asked` at once.
+priv fn one_requirement(asked: Vec<(u64, str)>) -> Option<str> {
+    let all: Vec<str> = []
+    for (_, version) in asked { if !all.contains(version) { all.push(version.clone()) } }
+    // It says nothing, and cargo takes it alone only.
+    if all.len() > 1 { all.retain(|version| version != "*") }
+    if all.is_empty() { .None } else { .Some(std.text.join(all, ", ")) }
+}
+
+priv fn both_lists(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let all = Set.new<str>()
+    for text in a { let _ = all.insert_str_view(text) }
+    for text in b { let _ = all.insert_str_view(text) }
+    blood.sorted<str>(all.items_view())
+}
+
+/// The folder `path` of the package at `dir`, as cargo finds it from anywhere.
+priv fn crate_place(root: str, dir: str, path: str) -> str needs { std.os.Libc } {
+    let flavor = std.path.host_flavor()
+    let base = std.path.anchor_in(flavor, call_cwd() ?? "", pkg_link_path(root, dir, "."))
+    std.path.normalize_in(flavor, std.path.anchor_in(flavor, base, path))
+}
+
+priv fn crate_source(path: Option<str>, version: Option<str>) -> str {
+    if path is .Some(at) { "at $at" } else { "version ${version ?? ""}" }
+}
+
+priv fn both_crates(found: Vec<PkgFound>, one: u64, other: u64, what: str) -> WorkspaceFault {
+    WorkspaceFault.Malformed { path: pkg_manifest_name(found[other].dir), at: "`${found[one].manifest.name}` and `${found[other].manifest.name}` both $what" }
+}
+
+/// Refuses a package with crates, or a project with one, that is also a cargo package. Cargo and Blood would both take the
+/// folder's `Cargo.lock` as their own.
+priv fn no_cargo_package(mut disk: Disk, root: str, found: Vec<PkgFound>) needs { std.os.Libc } fails { WorkspaceFault } {
+    for f in found {
+        let .Some(FfiSpec { rust: .Some(rust), .. }) = f.manifest.ffi else { continue }
+        if rust.crates.is_empty() || pkg_external_dir(f.dir) { continue }
+        for dir in [".", f.dir.clone()] {
+            if pkg_has_file(mut disk, pkg_link_path(root, dir, "Cargo.toml"))? {
+                fail WorkspaceFault.Malformed {
+                    path: pkg_manifest_name(f.dir), at: "names Rust crates, and ${pkg_src(dir, "Cargo.toml")} makes a cargo package of the same folder: give the one or the other a folder of its own"
+                }
+            }
+        }
+    }
+}
+
+/// The checkout-relative directory of the import for `target`.
+priv fn rust_import_dir(target: Target) -> str { "$RUST_IMPORTS/${target.triple()}/current" }
+
+/// Whether the view at `path`, from the root of its checkout, is one of an import.
+priv fn is_rust_import(path: str) -> bool { path.starts_with("$RUST_IMPORTS/") }
+
+/// The same view for `target`.
+priv fn rust_import_for(path: str, target: Target) -> str {
+    let rest = path[RUST_IMPORTS.len() + 1..]
+    let slash = rest.find("/") ?? rest.len()
+    "$RUST_IMPORTS/${target.triple()}${rest[slash..]}"
+}
+
+/// The view of the crate that Blood calls `name` in the import for `target`.
+priv fn rust_import_view(target: Target, name: str) -> str { "${rust_import_dir(target)}/$name/$RUST_VIEW_FILE" }
+
+/// Adds a package for each crate that the packages `found` name, and an edge from each of those to it.
+/// Each crate of a library can have the types of every other one in its functions.
+priv fn pkg_add_imported_crates(mut disk: Disk, root: str, found: Vec<PkgFound>, mut program: PkgProgram) needs { std.os.Libc } fails { WorkspaceFault } {
+    let wanted = wanted_crates(root, found)?.crates
+    if wanted.is_empty() { return }
+    no_cargo_package(mut disk, root, found)?
+    let target = host_target()
+    let first = program.pkgs.len()
+    for one in wanted {
+        let name = one.r#crate.r#as
+        for other in program.pkgs {
+            if other.trust is .RustImport && (other.name == name || blood.pkg_name_under(other.name, name) || blood.pkg_name_under(name, other.name)) {
+                fail WorkspaceFault.Malformed {
+                    path: pkg_manifest_name(found[one.users[0]].dir)
+                    at: "the crate `${one.r#crate.name}` would be the package `$name`, and there is a package `${other.name}` already: give it another name with as: \"...\""
+                }
+            }
+        }
+        let path = rust_import_view(target, name)
+        let dir = "${rust_import_dir(target)}/$name"
+        let id = blood.PackageId.of_root(dir)
+        let allow_ffi = one.users.any(|user| program.pkgs[user].allow_ffi)
+        for user in one.users {
+            pkg_str_insert_sorted(mut program.pkgs[user].deps, name)
+            if program.pkgs[user].allow_ffi { pkg_id_insert_sorted(mut program.pkgs[user].allow_ffi_deps, id) }
+            program.dependencies.push((program.pkgs[user].id, id))
+        }
+        program.pkgs.push(blood.PkgMeta {
+            id, trust: .RustImport, allow_ffi, is_external: true, caps: if allow_ffi { blood.Cap.Ffi.bit() } else { 0 }, root: dir, entry: "", name: name.clone()
+        })
+        program.names.insert(id, name.clone())
+        program.files.push(ManifestFile { path, batch: name.clone(), is_test: false })
+    }
+    pkg_join_crates(mut program, first)
+}
+
+/// What an import was made from.
+@derive(std.Json)
+priv struct RustState {
+    priv schema_version: u64
+    priv request: str
+    priv lock: str
+    priv tools: str
+    priv cpu: str
+    priv rustflags: str
+    /// Each by its whole path.
+    priv sources: Vec<RustSource>
+    priv versions: Map<str, str>
+}
+
+priv fn rust_state(mut disk: Disk, root: str, target: Target) -> Option<RustState> {
+    let bytes = (try disk_read(mut disk, pkg_link_path(root, rust_import_dir(target), RUST_STATE_FILE))).ok() ?? return .None
+    let text = (try std.bytes.to_str(bytes.view_of())).ok() ?? return .None
+    let state = (try std.json.decode<RustState>(text)).ok() ?? return .None
+    if state.schema_version == RUST_STATE_SCHEMA { .Some(state) } else { .None }
+}
+
+/// Which side asks whether an import is current.
+@derive(Copy, Eq)
+pub enum RustAsker {
+    /// A command. An import depends on its environment.
+    Command
+    /// An editor's server. Its environment is not that of the terminal where the user builds.
+    Editor
+}
+
+/// Why the import at `root` is not the one that `request` asks for, or `.None` when all that it was made from is as it was.
+/// `tools` is the folder of `cargo-blood`.
+pub fn rust_import_stale(mut disk: Disk, root: str, request: RustRequest, target: Target, tools: str, asker: RustAsker) -> Option<str> needs { std.os.Libc } {
+    let .Some(state) = rust_state(mut disk, root, target) else { return .Some("the Rust crates are not imported yet") }
+    if state.request != blood.file_digest(request.text).hex() { return .Some("the list of Rust crates has changed") }
+    if !file_is(mut disk, pkg_link_path(root, ".", "Cargo.lock"), state.lock) { return .Some("Cargo.lock has changed") }
+    if asker is .Command {
+        for (name, was) in [("BLOOD_CPU", state.cpu), ("RUSTFLAGS", state.rustflags)] {
+            if env_text(name) != was { return .Some("$name has changed") }
+        }
+    }
+    if (rust_tools_hex(mut disk, tools) ?? "") != state.tools { return .Some("the tools that import Rust crates have changed") }
+    for source in state.sources {
+        if !file_is(mut disk, source.path, source.digest) { return .Some("${source.path} has changed") }
+    }
+    let files: Vec<str> = ["${rust_import_dir(target)}/$RUST_LIB_FILE"]
+    for name in request.crates { files.push(rust_import_view(target, name)) }
+    for file in files {
+        if !((try pkg_has_file(mut disk, pkg_link_path(root, ".", file))) is .Ok(true)) { return .Some("$file is missing") }
+    }
+    .None
+}
+
+priv fn file_is(mut disk: Disk, path: str, digest: str) -> bool {
+    let bytes = (try disk_read(mut disk, path)).ok() ?? return false
+    blood.file_digest(bytes.view_of()).hex() == digest
+}
+
+priv fn rust_tools_hex(mut disk: Disk, tools: str) -> Option<str> {
+    let bytes = (try disk_read(mut disk, "$tools/$RUST_IMPORT_TOOL")).ok() ?? return .None
+    bytes.append_move((try disk_read(mut disk, "$tools/$RUST_IMPORT_DRIVER")).ok() ?? return .None)
+    .Some(blood.file_digest(bytes.view_of()).hex())
+}
+
+/// What the packages of the checkout at `root` ask for. A manifest that cannot be read asks for nothing: whoever loads it
+/// reports that.
+pub fn rust_wanted(mut disk: Disk, root: str, target: Target) -> Option<RustRequest> needs { std.os.Libc } fails { WorkspaceFault } {
+    let clean = pkg_clean(root)
+    let shape = (try pkg_shape(mut disk, clean)).ok() ?? return .None
+    let found: Vec<PkgFound> = []
+    let named = false
+    for dir in shape.dirs {
+        let manifest = (try pkg_read_package(mut disk, pkg_file_of(clean, dir))).ok() ?? return .None
+        if manifest.ffi is .Some(FfiSpec { rust: .Some(rust), .. }) && !rust.crates.is_empty() { named = true }
+        found.push(PkgFound { dir: dir.clone(), manifest })
+    }
+    if !named { return .None }
+    no_cargo_package(mut disk, clean, found)?
+    rust_request(clean, found, target)?
+}
+
+/// A crate of an import as it is there.
+pub struct ImportedCrate {
+    pub name: str
+    pub version: str
+    /// The view.
+    pub text: str
+    /// The views of the other crates.
+    pub others: Vec<str>
+    pub skipped: Vec<RustSkipped>
+    /// How many functions it has.
+    pub functions: u64
+}
+
+@derive(std.Json)
+priv struct ViewFunction { priv symbol: str = "" }
+
+@derive(std.Json)
+priv struct ViewFunctions { priv functions: Vec<ViewFunction> = [] }
+
+/// The crates of `request` in the import at `root`, in this order.
+pub fn rust_imported(mut disk: Disk, root: str, request: RustRequest, target: Target) -> Vec<ImportedCrate> needs { std.os.Libc } fails { WorkspaceFault } {
+    let state = rust_state(mut disk, root, target) ?? fail rust_stale(rust_import_dir(target), "is missing")
+    let views: Vec<RustViewFile> = []
+    for name in request.crates { views.push(rust_view_file(mut disk, root, "", RustSpec { dir: "${rust_import_dir(target)}/$name" })?) }
+    let all: Vec<ImportedCrate> = []
+    for i in 0..views.len() {
+        all.push(ImportedCrate {
+            name: request.crates[i].clone(), version: state.versions.get_cloned(request.crates[i]) ?? "", text: views[i].text.clone()
+            others: [views[k].text.clone() for k in 0..views.len() if k != i], skipped: views[i].head.skipped.clone()
+            functions: if (try std.json.decode<ViewFunctions>(views[i].text)) is .Ok(read) { read.functions.len() } else { 0 }
+        })
+    }
+    all
+}
+
+/// Refuses the import at `root` for `target` if a file that it was made from is another one now.
+priv fn rust_import_current(mut disk: Disk, root: str, view: RustViewFile, target: Target) needs { std.os.Libc } fails { WorkspaceFault } {
+    let .Some(state) = rust_state(mut disk, root, target) else { fail rust_stale(view.path, "has no $RUST_STATE_FILE beside its library") }
+    for source in state.sources {
+        if !file_is(mut disk, source.path, source.digest) {
+            fail WorkspaceFault.Malformed { path: source.path.clone(), at: "has changed since the Rust crates were imported: $RUST_IMPORT_FIRST" }
+        }
+    }
+}
+
+/// What repairs an import, for a command that may not.
+pub const RUST_IMPORT_FIRST: str = "run blood check first"
+
+/// What linking the import at `root` adds for `target`, the same for each package that names one of its crates. Refused
+/// unless its views are the ones `pins` say the program was compiled from, and describe the library that is there.
+priv fn rust_import_library(mut disk: Disk, root: str, target: Target, pins: [RustPin]) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
+    let all = RustSpec { dir: rust_import_dir(target) }
+    rust_checked_library(mut disk, root, "", all, target, pins)?
+}

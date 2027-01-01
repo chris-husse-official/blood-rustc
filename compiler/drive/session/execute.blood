@@ -486,10 +486,10 @@ priv fn ScriptSourceOverride.remap_contexts(s: ScriptSourceOverride, mut context
         if !matched { continue }
         let taken = std.mem.replace<blood.diag.DiagSpanContext>(mut vals[i], .Text { path: "", source: "" })
         match move taken {
-            .Store { ctx, hint } => {
+            .Store { ctx, hint, cause } => {
                 let updated = move ctx
                 updated.path = s.display_path.clone()
-                vals[i] = .Store { ctx: move updated, hint }
+                vals[i] = .Store { ctx: move updated, hint, cause }
             }
             .Presented { .. } | .Text { .. } => ()
         }
@@ -593,6 +593,10 @@ priv fn qv2_render_check_fault(
 priv fn qv2_run_with_warnings(raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut warnings: Vec<str>, mut observed_cc: Option<ObservedBuildCc>) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
     let db = raw_inv.db.clone()
     let fmt = raw_inv.format
+    // Before the packages are discovered: each crate is one.
+    if rust_import_refused(mut blood.drive_core.system_disk(), root, raw_inv, qv2_target_triple(raw_inv.cmd)) is .Some(text) {
+        return qv2_host_refused(HostRefusal { text, reason: .Workspace }, fmt, 1)
+    }
     let can_retry = raw_inv.cmd is .Check { .. } && !raw_inv.read_only_store && db != ""
         && !(opts.script_source is .Some(s) && s.default_ns != "")
     let base_warnings = warnings.len()

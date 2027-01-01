@@ -6,7 +6,7 @@ namespace blood.rustimport
 struct ImportCheckout {
     on_disk: TestCheckout
     priv lib: blood.drive.QueryStd
-    priv id: blood.emit.BinaryIdentity
+    id: blood.emit.BinaryIdentity
     priv members: str
 }
 
@@ -67,6 +67,15 @@ priv fn ImportCheckout.check_of(mut c: ImportCheckout, names: Vec<str>) -> str n
     blood.drive_core.IoFailed, blood.drive_core.BackingRefused
 } {
     blood.drive.tgt_run_with_std(blood.drive.tgt_inv("${c.on_disk.dir}/db", .Check { names: names.clone() }), c.on_disk.repo, mut c.lib, c.id)?.text
+}
+
+/// What the command `cmd` says about `c`.
+fn ImportCheckout.command(mut c: ImportCheckout, cmd: blood.drive.Command, read_only: bool = false) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    blood.drive_core.IoFailed, blood.drive_core.BackingRefused
+} {
+    let ask = blood.drive.tgt_inv("${c.on_disk.dir}/db", cmd)
+    ask.read_only_store = read_only
+    blood.drive.tgt_run_with_std(ask, c.on_disk.repo, mut c.lib, c.id)?
 }
 
 /// What `blood check --all-errors src/` says when the package also has a file with `text`.

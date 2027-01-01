@@ -428,6 +428,9 @@ priv fn qv2_b2b_prepare_with_program(
     query_std_bind_checkout_root(mut lib, root)
     let fmt = inv.format
     let disk = blood.drive_core.system_disk()
+    if rust_import_refused(mut disk, root, inv, qv2_target_triple(cmd)) is .Some(text) {
+        return .Err(.Fatal(qv2_host_refused(HostRefusal { text, reason: .Workspace }, fmt, 1)))
+    }
     let request = qv2_request(inv.db, cmd, identity)
     request.copy_answers = false
     request.profile = blood.drive_core.RunProfile.record_file_sub_stages(prof)

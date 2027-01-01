@@ -11,12 +11,15 @@ priv const RUST_VIEW_FILE: str = "view.bview.json"
 /// What Rust's standard library links on Linux with glibc.
 priv const RUST_GNU_LIBS: [str; 6] = ["gcc_s", "util", "rt", "pthread", "m", "dl"]
 
-/// The `rust: Rust { .. }` value of an `Ffi`.
+/// The `rust: Rust { .. }` value of an `Ffi`. It has a `dir` or `crates`.
 pub struct RustSpec {
     /// The package-relative directory that holds the library and its view.
-    pub dir: str
+    pub dir: str = ""
     /// The targets whose library is in a directory of its own. Every other one uses `dir`.
     pub targets: Vec<RustTarget> = []
+    /// The crates to import as they are ([[pkg_rust_crates]]).
+    pub crates: Vec<RustCrate> = []
+    pub profile: RustProfile = RustProfile {}
 }
 
 /// Where the library for the target `triple` is. No two targets share a directory.
@@ -30,8 +33,9 @@ priv fn RustSpec.built_for(rust: RustSpec, target: Target) -> RustSpec {
     RustSpec { dir: rust.dir.clone() }
 }
 
-/// Every directory that holds a library of the package.
+/// Every directory that holds a library of the package. That of its `crates` is the project's.
 priv fn RustSpec.dirs(rust: RustSpec) -> Vec<str> {
+    if !rust.crates.is_empty() { return [] }
     let dirs = [rust.dir.clone()]
     for own in rust.targets { dirs.push(own.dir.clone()) }
     dirs
@@ -58,9 +62,10 @@ pub struct RustPin {
     pub digest: blood.Hash
 }
 
-/// An item that `cargo blood build` left out of the library, by its name in the crate, and why.
+/// An item that the library lacks, by its name in the crate, and why. An import has some of them under another path, `instead`,
+/// which starts with the name of a crate if it is in another one.
 @derive(std.Json)
-pub struct RustSkipped { pub item: str, pub reason: str }
+pub struct RustSkipped { pub item: str, pub reason: str, pub instead: Option<str> = .None }
 
 /// What linking the library, whose bytes have `digest`, adds for `target`. It is named by its path: a search for `-lblood_rust`
 /// could find another file than the one [[pkg_rust_library]] checked.
@@ -76,7 +81,8 @@ priv struct RustViewHead {
     priv r#crate: str
     priv target: str
     priv lib_digest: str
-    priv sources: Vec<RustSource>
+    /// An import has none: `state.json` names those of all its crates.
+    priv sources: Vec<RustSource> = []
     priv skipped: Vec<RustSkipped>
 }
 
@@ -86,7 +92,7 @@ pub const RUST_VIEW_SCHEMA: u64 = 9
 @derive(Copy, std.Json)
 priv struct RustViewVersion { priv schema_version: u64 }
 
-/// A Rust source file of the library: its path from the view's directory, and its BLAKE3 digest.
+/// A Rust source file of the library: in a view, by its path from the view's directory. And its BLAKE3 digest.
 @derive(std.Json)
 priv struct RustSource { priv path: str, priv digest: str }
 
@@ -143,6 +149,10 @@ priv fn pkg_rust_places(mut disk: Disk, root: str, dirs: Vec<str>) -> RustPlaces
                 all.dirs.push(pkg_src(dir, own))
                 for place in rust_view_places(mut disk, root, dir, rust, own) { all.views.push(rust_view_path(".", dir, place)) }
             }
+            for one in rust.crates {
+                let view = rust_import_view(host_target(), one.blood_name())
+                if !all.views.contains(view) { all.views.push(view) }
+            }
         }
     }
     all
@@ -167,6 +177,11 @@ pub fn pkg_rust_for_target(mut disk: Disk, root: str, mut program: PkgProgram, t
     let target = (try Target.parse(triple)).ok() ?? return
     for i in 0..program.files.len() {
         if !is_rust_view(program.files[i].path) { continue }
+        if is_rust_import(program.files[i].path) {
+            let path = rust_import_for(program.files[i].path, target)
+            pkg_move_crate(mut program, i, path, pkg_view_dir(path, ""))
+            continue
+        }
         let home = pkg_member_dir(program, program.files[i].path)
         // The program was made from this manifest, so whoever loads it has reported what is wrong with it.
         let manifest = (try pkg_read_package(mut disk, pkg_file_of(root, home))).ok() ?? continue
@@ -178,26 +193,30 @@ pub fn pkg_rust_for_target(mut disk: Disk, root: str, mut program: PkgProgram, t
         for any in rust.dirs() { if (from == any || from.starts_with("$any/")) && any.len() > library.len() { library = any.clone() } }
         own.dir.push(from[library.len()..])
         let path = rust_view_path(".", home, own)
-        if path == program.files[i].path { continue }
-        let old = blood.ingest.pkg_id_of_path(program.pkgs, program.files[i].path)
-        let dir = pkg_src(home, own.dir)
-        let id = blood.PackageId.of_root(dir)
-        program.files[i].path = path
-        if program.names.remove(old) is .Some(name) { program.names.insert(id, name) }
-        for p in 0..program.pkgs.len() {
-            if program.pkgs[p].id == old {
-                program.pkgs[p].id = id
-                program.pkgs[p].root = dir.clone()
-            }
-            if program.pkgs[p].allow_ffi_deps.contains(old) {
-                program.pkgs[p].allow_ffi_deps.retain(|dep| dep != old)
-                pkg_id_insert_sorted(mut program.pkgs[p].allow_ffi_deps, id)
-            }
+        pkg_move_crate(mut program, i, path, pkg_src(home, own.dir))
+    }
+}
+
+/// Makes `path`, in `dir`, the view of the crate whose view is file number `i`.
+priv fn pkg_move_crate(mut program: PkgProgram, i: u64, path: str, dir: str) {
+    if path == program.files[i].path { return }
+    let old = blood.ingest.pkg_id_of_path(program.pkgs, program.files[i].path)
+    let id = blood.PackageId.of_root(dir)
+    program.files[i].path = path.clone()
+    if program.names.remove(old) is .Some(name) { program.names.insert(id, name) }
+    for p in 0..program.pkgs.len() {
+        if program.pkgs[p].id == old {
+            program.pkgs[p].id = id
+            program.pkgs[p].root = dir.clone()
         }
-        for d in 0..program.dependencies.len() {
-            if program.dependencies[d].0 == old { program.dependencies[d].0 = id }
-            if program.dependencies[d].1 == old { program.dependencies[d].1 = id }
+        if program.pkgs[p].allow_ffi_deps.contains(old) {
+            program.pkgs[p].allow_ffi_deps.retain(|dep| dep != old)
+            pkg_id_insert_sorted(mut program.pkgs[p].allow_ffi_deps, id)
         }
+    }
+    for d in 0..program.dependencies.len() {
+        if program.dependencies[d].0 == old { program.dependencies[d].0 = id }
+        if program.dependencies[d].1 == old { program.dependencies[d].1 = id }
     }
 }
 
@@ -215,27 +234,34 @@ priv fn pkg_add_rust_crates(mut disk: Disk, root: str, found: Vec<PkgFound>, mut
         let f = found[i]
         let .Some(FfiSpec { rust: .Some(rust), .. }) = f.manifest.ffi else { continue }
         if pkg_external_dir(f.dir) {
-            fail WorkspaceFault.Malformed { path: pkg_manifest_name(f.dir), at: "a fetched package may not link a Rust library (Ffi.rust)" }
-        }
-        let built = rust_any_built(mut disk, root, f.dir, rust)?
-        let views = rust_views(mut disk, root, f.dir, rust, built.dir)?
-        // Whoever reads the one that is missing says so.
-        if views.is_empty() { views.push(built) }
-        let first = program.pkgs.len()
-        for view in views { pkg_add_rust_crate(mut disk, root, f.dir, rust, view, i, first, mut program)? }
-        for one in first..program.pkgs.len() {
-            for other in first..program.pkgs.len() {
-                if one == other { continue }
-                let (id, name) = (program.pkgs[other].id, program.pkgs[other].name.clone())
-                pkg_str_insert_sorted(mut program.pkgs[one].deps, name)
-                program.dependencies.push((program.pkgs[one].id, id))
-            }
+            fail WorkspaceFault.Malformed { path: pkg_manifest_name(f.dir), at: "a fetched package may not ${rust_use(!rust.crates.is_empty())}" }
         }
         // The reach of a link, whose refusal this foretells: no fetched package needs one of the checkout's.
         for user in 0..found.len() {
             if user != i && pkg_ffi_reachable_order_with(found, [user], [], load_purpose_takes_tests(program.purpose)).contains(i) {
                 program.rust_dependents.push((program.pkgs[user].id, program.pkgs[i].id))
             }
+        }
+        if !rust.crates.is_empty() { continue }
+        let built = rust_any_built(mut disk, root, f.dir, rust)?
+        let views = rust_views(mut disk, root, f.dir, rust, built.dir)?
+        // Whoever reads the one that is missing says so.
+        if views.is_empty() { views.push(built) }
+        let first = program.pkgs.len()
+        for view in views { pkg_add_rust_crate(mut disk, root, f.dir, rust, view, i, first, mut program)? }
+        pkg_join_crates(mut program, first)
+    }
+    pkg_add_imported_crates(mut disk, root, found, mut program)?
+}
+
+/// Adds the edges between the crates of one library, the packages from number `first` on.
+priv fn pkg_join_crates(mut program: PkgProgram, first: u64) {
+    for one in first..program.pkgs.len() {
+        for other in first..program.pkgs.len() {
+            if one == other { continue }
+            let (id, name) = (program.pkgs[other].id, program.pkgs[other].name.clone())
+            pkg_str_insert_sorted(mut program.pkgs[one].deps, name)
+            program.dependencies.push((program.pkgs[one].id, id))
         }
     }
 }
@@ -297,9 +323,12 @@ priv fn pkg_member_dir(program: PkgProgram, path: str) -> str {
     home
 }
 
-/// What linking says of the package `name`, which links a Rust library and which another one needs.
-priv fn rust_in_dependency(name: str) -> str {
-    "'$name' is a dependency here, and only the package that is built may link a Rust library (Ffi.rust)"
+/// What a package does that has an `Ffi.rust`, with `crates` or with a `dir`.
+priv fn rust_use(crates: bool) -> str { if crates { "use Rust crates (Ffi.rust)" } else { "link a Rust library (Ffi.rust)" } }
+
+/// What linking says of the package `name`, which does that and which another one needs.
+priv fn rust_in_dependency(name: str, crates: bool) -> str {
+    "'$name' is a dependency here, and only the package that is built may ${rust_use(crates)}"
 }
 
 /// The packages of `program` that no build or test accepts, because a dependency that their grants reach
@@ -308,9 +337,10 @@ pub fn pkg_rust_dependents(program: PkgProgram) -> Vec<(blood.PkgMeta, str)> {
     let refused: Vec<(blood.PkgMeta, str)> = []
     for (dependent, linking) in program.rust_dependents {
         let name = program.names.get_cloned(linking) ?? continue
+        let crates = program.pkgs.any(|one| is_rust_import(one.root) && program.dependencies.contains((linking, one.id)))
         for user in program.pkgs {
             if user.id == dependent {
-                refused.push((user.clone(), "${pkg_manifest_name(pkg_member_dir(program, user.root))}: ${rust_in_dependency(name)}"))
+                refused.push((user.clone(), "${pkg_manifest_name(pkg_member_dir(program, user.root))}: ${rust_in_dependency(name, crates)}"))
             }
         }
     }
@@ -324,14 +354,14 @@ pub fn pkg_rust_view(mut disk: Disk, root: str, program: PkgProgram, path: str, 
     let home = pkg_member_dir(program, path)
     let rust = RustSpec { dir: pkg_view_dir(path, home) }
     let view = rust_view_file(mut disk, root, home, rust)?
-    rust_view_current(mut disk, view, pkg_link_path(root, home, rust.dir), target)?
+    rust_view_current(mut disk, root, view, pkg_link_path(root, home, rust.dir), is_rust_import(path), target)?
     let imported = program.names.get_cloned(blood.ingest.pkg_id_of_path(program.pkgs, path)) ?? view.head.r#crate.clone()
     if view.head.r#crate != imported {
         fail WorkspaceFault.Malformed { path: view.path.clone(), at: "describes the crate `${view.head.r#crate}`, and the library for another target holds the crate `$imported`: build the same crate for every target" }
     }
     let others: Vec<str> = []
     for file in program.files {
-        if file.path == path || !is_rust_view(file.path) || pkg_member_dir(program, file.path) != home { continue }
+        if file.path == path || !is_rust_view(file.path) || pkg_member_dir(program, file.path) != home || is_rust_import(file.path) != is_rust_import(path) { continue }
         let other = rust_view_file(mut disk, root, home, RustSpec { dir: pkg_view_dir(file.path, home) })?
         if other.head.lib_digest != view.head.lib_digest { fail rust_stale(other.path, "describes another library than ${view.path}") }
         others.push(other.text.clone())
@@ -344,27 +374,41 @@ pub fn pkg_rust_view(mut disk: Disk, root: str, program: PkgProgram, path: str, 
 /// every Rust source are the ones each view records.
 priv fn pkg_rust_library(mut disk: Disk, root: str, f: PkgFound, target: Target, pins: [RustPin]) -> Option<LinkSpec> needs { std.os.Libc } fails { WorkspaceFault } {
     let .Some(FfiSpec { rust: .Some(all), .. }) = f.manifest.ffi else { return .None }
+    if !all.crates.is_empty() { return .Some(rust_import_library(mut disk, root, target, pins)?) }
+    .Some(rust_checked_library(mut disk, root, f.dir, all, target, pins)?)
+}
+
+/// What linking the library that `all`, of the package at `dir`, has for `target` adds.
+priv fn rust_checked_library(mut disk: Disk, root: str, dir: str, all: RustSpec, target: Target, pins: [RustPin]) -> LinkSpec needs { std.os.Libc } fails { WorkspaceFault } {
     let rust = all.built_for(target)
-    let library = pkg_link_path(root, f.dir, "${rust.dir}/$RUST_LIB_FILE")
-    let places = rust_views(mut disk, root, f.dir, all, rust.dir)?
+    let imported = is_rust_import(rust.dir)
+    let library = pkg_link_path(root, dir, "${rust.dir}/$RUST_LIB_FILE")
+    let places = rust_views(mut disk, root, dir, all, rust.dir)?
     // Reading the one that is missing says so.
     if places.is_empty() { places.push(rust.clone()) }
     let digests: Vec<str> = []
     for place in places {
-        let view = rust_view_file(mut disk, root, f.dir, place)?
-        rust_view_current(mut disk, view, pkg_link_path(root, f.dir, place.dir), target)?
-        let path = rust_view_path(".", f.dir, place)
+        let view = rust_view_file(mut disk, root, dir, place)?
+        rust_view_current(mut disk, root, view, pkg_link_path(root, dir, place.dir), imported, target)?
+        let path = rust_view_path(".", dir, place)
         if !pins.any(|pin| pin.view == path && pin.digest == rust_view_digest(view)) {
             fail WorkspaceFault.Malformed { path: view.path.clone(), at: LINK_INPUT_CHANGED.clone() }
         }
         digests.push(view.head.lib_digest.clone())
     }
-    try { pkg_link_nested_path(mut disk, f.dir, root, f.dir, "${rust.dir}/$RUST_LIB_FILE")? } catch {
+    try { rust_nested_path(mut disk, root, dir, "${rust.dir}/$RUST_LIB_FILE")? } catch {
         fault => fail rust_unusable(library, fault)
     }
     let digest = rust_digest(mut disk, library, library)?
     if digests.any(|described| described != digest) { fail rust_stale(library, "is not the library its view describes") }
-    .Some(rust.link(target, digest))
+    rust.link(target, digest)
+}
+
+/// Refuses symbolic links and packages on the way to `path`, a file of a library of the package at `dir`. Nobody but
+/// `cargo-blood` writes into the directory of an import, so that is the one in `.blood` that is linked.
+priv fn rust_nested_path(mut disk: Disk, root: str, dir: str, path: str) needs { std.os.Libc } fails { WorkspaceFault } {
+    if pkg_at_root(dir) && is_rust_import(path) { pkg_link_plain_path(mut disk, root, dir, path)? }
+    else { pkg_link_nested_path(mut disk, dir, root, dir, path)? }
 }
 
 priv fn rust_view_digest(view: RustViewFile) -> blood.Hash { blood.file_digest(view.text) }
@@ -372,7 +416,7 @@ priv fn rust_view_digest(view: RustViewFile) -> blood.Hash { blood.file_digest(v
 priv fn rust_view_file(mut disk: Disk, root: str, dir: str, rust: RustSpec) -> RustViewFile needs { std.os.Libc } fails { WorkspaceFault } {
     let path = rust_view_path(root, dir, rust)
     let text = try {
-        pkg_link_nested_path(mut disk, dir, root, dir, "${rust.dir}/$RUST_VIEW_FILE")?
+        rust_nested_path(mut disk, root, dir, "${rust.dir}/$RUST_VIEW_FILE")?
         pkg_file_text(mut disk, path)?
     } catch { fault => fail rust_unusable(path, fault) }
     let head = rust_view_head(path, text)?
@@ -384,15 +428,16 @@ priv fn rust_view_file(mut disk: Disk, root: str, dir: str, rust: RustSpec) -> R
 }
 
 /// Refuses `view`, read from the directory `out`, unless it describes a library built for `target`
-/// from the Rust sources as they are now.
-priv fn rust_view_current(mut disk: Disk, view: RustViewFile, out: str, target: Target) needs { std.os.Libc } fails { WorkspaceFault } {
+/// from the Rust sources as they are now. `imported` is for a view of an import.
+priv fn rust_view_current(mut disk: Disk, root: str, view: RustViewFile, out: str, imported: bool, target: Target) needs { std.os.Libc } fails { WorkspaceFault } {
     if !((try Target.parse(view.head.target)) is .Ok(built) && built.triple() == target.triple()) {
         let cause = "describes a library built for ${view.head.target}, not for ${target.triple()}"
-        if target.triple() == host_target().triple() { fail rust_stale(view.path, cause) }
+        if imported || target.triple() == host_target().triple() { fail rust_stale(view.path, cause) }
         fail WorkspaceFault.Malformed {
             path: view.path.clone(), at: "$cause: run `cargo blood build --target ${target.triple()}` into a directory of its own, and name that in `targets` of `Ffi.rust`"
         }
     }
+    if imported { return rust_import_current(mut disk, root, view, target)? }
     for source in view.head.sources {
         if path_is_abs(source.path) { fail rust_stale(view.path, "names the source ${source.path} by an absolute path") }
         let at = "$out/${source.path}"
@@ -425,7 +470,8 @@ priv fn rust_view_head(path: str, text: str) -> RustViewHead fails { WorkspaceFa
 
 /// A refusal of the file at `path`, whose cause every rebuild repairs.
 priv fn rust_stale(path: str, cause: str) -> WorkspaceFault {
-    WorkspaceFault.Malformed { path: path.clone(), at: "$cause: rerun `cargo blood build`" }
+    let repair = if path.contains("$RUST_IMPORTS/") { RUST_IMPORT_FIRST } else { "rerun `cargo blood build`" }
+    WorkspaceFault.Malformed { path: path.clone(), at: "$cause: $repair" }
 }
 
 /// `fault`, met while reaching the file at `path`, as a refusal like every other.

@@ -126,7 +126,7 @@ priv fn put_helper(krate: Crate, h: Helper, mut streaming: Streaming, mut source
     let does = if f.result is .Unit { "Gives a value to Rust, which waits for it at `to`." } else { "Takes a value from Rust, which has it at `from`." }
     source.push("\n/// $does\npriv fn ${h.name}${Call.signature(call)}${given.returns} needs { $SERVICE } {\n")
     Call.put_body(mut call, krate, f, given, f.symbol, mut streaming, mut source)?
-    ops.push(wrapper_op(krate, op_name(krate, f.symbol)?, call.declared, f.symbol))
+    ops.push(wrapper_op(krate, shared_name(krate, f.symbol)?, call.declared, f.symbol))
 }
 
 /// Whether Blood gets a value of its own, which is moved into the closure.

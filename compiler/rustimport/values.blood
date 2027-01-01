@@ -100,7 +100,7 @@ pub fn Call.add_value(mut call: Call, krate: Crate, of: TypeUse, i: u64) {
 /// The function that finds the number of a type's description, if anything in `source` calls it.
 priv fn put_values(krate: Crate, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
     let .Some(names) = krate.values else { return }
-    let (shape, describe) = (op_name(krate, names.symbols.shape)?, op_name(krate, names.symbols.describe)?)
+    let (shape, describe) = (shared_name(krate, names.symbols.shape)?, shared_name(krate, names.symbols.describe)?)
     if !source.contains("${names.shape_of}<") { return }
     source.push("""
 

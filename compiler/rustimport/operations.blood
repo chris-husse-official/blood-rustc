@@ -110,7 +110,7 @@ pub fn $place.wait$bounds(move $this: $type)${given.returns} needs { $SERVICE }$
     ops.push(wrapper_op(krate, op_name(krate, start.wait)?, wait.declared, start.wait))
 
     let .Some(shared) = krate.operations else { fail bad_view("it has no `operations`") }
-    let (wait_for, cancel) = ("$SERVICE.${op_name(krate, shared.wait_for)?}", "$SERVICE.${op_name(krate, shared.cancel)?}")
+    let (wait_for, cancel) = ("$SERVICE.${shared_name(krate, shared.wait_for)?}", "$SERVICE.${shared_name(krate, shared.cancel)?}")
     source.push("""
 
 /// Whether `wait` would return at once.
@@ -208,7 +208,7 @@ pub fn ${function_path(krate, starting(f), by)}${Call.signature(call)} -> $type$
 
 /// The view of an operation, and the function that waits for the first of several.
 priv fn put_wait_any(krate: Crate, shared: Operations, mut source: str) fails { RustImportFault } {
-    let (first, listen, leave) = (op_name(krate, shared.first)?, op_name(krate, shared.listen)?, op_name(krate, shared.leave)?)
+    let (first, listen, leave) = (shared_name(krate, shared.first)?, shared_name(krate, shared.listen)?, shared_name(krate, shared.leave)?)
     source.push("""
 
 /// An operation that goes on, while `${krate.wait_any}` waits for it.
@@ -246,10 +246,10 @@ pub fn ${krate.wait_any}(operations: [${krate.pending}], timeout: std.Option<std
 
 /// The wrappers that work for every operation.
 priv fn put_operation_ops(krate: Crate, shared: Operations, mut ops: Vec<str>) fails { RustImportFault } {
-    ops.push(wrapper_op(krate, op_name(krate, shared.wait_for)?, ["operation: u64", "nanoseconds: u64"], shared.wait_for))
-    ops.push(wrapper_op(krate, op_name(krate, shared.cancel)?, ["operation: u64"], shared.cancel))
+    ops.push(wrapper_op(krate, shared_name(krate, shared.wait_for)?, ["operation: u64", "nanoseconds: u64"], shared.wait_for))
+    ops.push(wrapper_op(krate, shared_name(krate, shared.cancel)?, ["operation: u64"], shared.cancel))
     let several = "@ptr operations: [u64], operations_len: u64"
-    ops.push(wrapper_op(krate, op_name(krate, shared.first)?, [several.clone()], shared.first))
-    ops.push(wrapper_op(krate, op_name(krate, shared.listen)?, [several.clone(), "ring: (u64, std.ffi.Ctx) -> ()", "ring_context: std.ffi.Ctx"], shared.listen))
-    ops.push(wrapper_op(krate, op_name(krate, shared.leave)?, [several, "bell: u64"], shared.leave))
+    ops.push(wrapper_op(krate, shared_name(krate, shared.first)?, [several.clone()], shared.first))
+    ops.push(wrapper_op(krate, shared_name(krate, shared.listen)?, [several.clone(), "ring: (u64, std.ffi.Ctx) -> ()", "ring_context: std.ffi.Ctx"], shared.listen))
+    ops.push(wrapper_op(krate, shared_name(krate, shared.leave)?, [several, "bell: u64"], shared.leave))
 }

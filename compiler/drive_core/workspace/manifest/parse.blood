@@ -820,11 +820,15 @@ priv fn pkg_ffi_value(tree: blood.Surface, id: blood.SurfaceExprId) -> FfiSpec f
     }
 }
 
-/// Decode `Ffi.rust`: the directory `cargo blood build` filled, inside the package, and those of the targets
-/// that have one of their own.
+/// Decode `Ffi.rust`: the crates to import, or the directory `cargo blood build` filled, inside the package, and those of the
+/// targets that have one of their own.
 priv fn pkg_ffi_rust(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>) -> Option<RustSpec> fails { ManifestError } {
     let .Some(id) = pkg_field(fields, "rust") else { return .None }
-    let rust = pkg_fields(tree, id, "Rust", ["dir", "targets"], .Some("rust"))?
+    let rust = pkg_fields(tree, id, "Rust", ["dir", "targets", "crates", "profile"], .Some("rust"))?
+    if pkg_field(rust, "crates") is .Some(at) { return .Some(pkg_rust_crates(tree, at, rust)?) }
+    if pkg_field(rust, "profile") is .Some(at) {
+        fail ManifestError.WrongShape { at: tree.exprs[at.index()].span, field: "profile", want: "`crates` beside it: `cargo blood build` takes that of Cargo.toml" }
+    }
     let dirs = Set.new<str>()
     let dir = pkg_rust_dir(tree, id, rust, "Rust", mut dirs)?
     let targets: Vec<RustTarget> = []

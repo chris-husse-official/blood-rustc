@@ -1320,6 +1320,8 @@ pub fn dispatch_test_plan_k2(inv: CliInvocation, identity: blood.emit.BinaryIden
     let skip_record = false
     let receipt = try {
         let (lib, root) = qv2_library(mut disk, run_inv, identity.image, mut prof)?
+        // Before an earlier result is taken as this one's: none of them knows the sources of a Rust crate.
+        if rust_import_refused(mut disk, root, run_inv, blood.drive_core.host_target_triple()) is .Some(text) { fail HostRefusal { text, reason: .Workspace } }
         provide { std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
             let cwd = blood.drive_core.call_cwd() ?? "."
             if base_req.update && !run_inv.frozen {

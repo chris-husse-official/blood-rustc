@@ -264,6 +264,11 @@ priv fn ctx_extra_hint(ctx: Option<DiagSpanContext>) -> str {
     }
 }
 
+/// Why what the code names at `site` is not there, or "".
+priv fn ctx_cause(ctx: Option<DiagSpanContext>, site: Option<blood.Site>) -> str {
+    if ctx is .Some(.Store { cause: .Some((at, why)), .. }) && site == .Some(at) { why.clone() } else { "" }
+}
+
 priv fn dup_is_ident_byte(b: u8) -> bool {
     std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '@' || b == '?'
 }
@@ -735,7 +740,8 @@ priv fn render_why_human_ctx_peers(
         if causal.len > 0 { causal.push("\n$dup_snip") } else { causal = dup_snip }
     }
     let primary_opt = resolve_site_ctx_item(ctx, site, item_name)
-    let hint = combine_fix_hint(fault_hint_resolved(why, names, primary_opt), extra)
+    let cause = ctx_cause(.Some(ctx.clone()), .Some(site))
+    let hint = if cause != "" { cause } else { combine_fix_hint(fault_hint_resolved(why, names, primary_opt), extra) }
     let msg = "${blood.drive_core.diag_row_message(r)}${dup_headline_suffix(why, primary_opt, dup_priors)}"
     match primary_opt {
         .Some(res) => {
@@ -833,7 +839,8 @@ pub fn hydrate_fault_with_names(
     let fix_extra = match ctx { .Some(DiagSpanContext.Store { .. }) => "", _ => move extra }
     let hint = combine_fix_hint(fault_hint_resolved(f.why, names, primary_opt), move fix_extra)
     let base_fix = std.mem.take(mut r.fix) ?? ""
-    let fix = blood.drive_core.opt_non_empty(combine_fix_hint(move base_fix, move hint))
+    let cause = ctx_cause(ctx, r.site)
+    let fix = blood.drive_core.opt_non_empty(if cause != "" { cause } else { combine_fix_hint(move base_fix, move hint) })
     ws.Diagnostic { code: move r.code, stage: ws_stage(f.stage), symbol: blood.drive_core.opt_non_empty(blood.ingest.vis_label(f.item)), message: msg, span, fix, blocked_callers, notes }
 }
 

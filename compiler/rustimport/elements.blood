@@ -76,7 +76,7 @@ priv fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own ==
 priv fn need_elements(krate: Crate, elements: Vec<Element>) fails { LeftOut } {
     for e in elements {
         need_name(e.name)?
-        if krate.heads.contains(e.name) { fail LeftOut { why: "has a type parameter `${e.name}`, and the crate exposes something else of that name" } }
+        if krate.heads.contains(e.name) { fail LeftOut { why: "has a type parameter `${e.name}`, and the crate has something else of that name" } }
     }
 }
 

@@ -872,10 +872,10 @@ test "names_stay_apart" {
     assert r.source.contains("pub fn r#loop(arg0: u64) -> u64 needs { Rust } {")
     assert r.source.split("fn Rope.release(").len() == 2
     assert skipped_items(r) == "u64, Rust, Never, Rope::release, Rope::clone, RopeRaw, get, never"
-    assert why_skipped(r, "Rope::release") == "`release` is the name of Blood's own way to drop a `Rope`: expose it through a free function"
-    assert why_skipped(r, "Rope::clone") == "Blood keeps the name `clone` for itself: expose it through a free function with another name"
-    assert why_skipped(r, "RopeRaw") == "has the name of an exposed type"
-    assert why_skipped(r, "u64") == "Blood uses this name itself: expose the type under another one"
+    assert why_skipped(r, "Rope::release") == "`release` is the name of Blood's own way to drop a `Rope`"
+    assert why_skipped(r, "Rope::clone") == "Blood keeps the name `clone` for itself"
+    assert why_skipped(r, "RopeRaw") == "has the name of a type"
+    assert why_skipped(r, "u64") == "Blood uses this name itself"
     assert why_skipped(r, "get") == "uses `Rust`, which is left out"
     assert why_skipped(r, "Never") == "is an enum without variants, which Blood does not have"
 }
@@ -897,7 +897,7 @@ test "std_names_stay_std" {
     // These have no name of their own in `std`.
     for name in ["bool", "str", "f16", "i8"] {
         let r = render(demo_view("{\"name\": \"$name\", \"kind\": \"inline\", \"size\": 8}", ""))?
-        assert why_skipped(r, name) == "Blood uses this name itself: expose the type under another one"
+        assert why_skipped(r, name) == "Blood uses this name itself"
     }
 }
 
@@ -914,7 +914,7 @@ priv fn empty_view(name: str) -> str { demo_view("", "").replace("\"demo\"", "\"
 
 // Blood refuses a service without operations.
 test "no_service_without_functions" {
-    assert render(demo_view("", ""))?.source == "/// What the Rust crate `demo` exposes, rendered from its view.\nnamespace demo\n"
+    assert render(demo_view("", ""))?.source == "/// What Blood has of the Rust crate `demo`, rendered from its view.\nnamespace demo\n"
 }
 
 test "crate_names" {
@@ -967,7 +967,7 @@ test "a_function_named_like_a_module" {
     let r = render(demo_view(plain, demo_fn("", "flat", "", demo_returns(demo_named("flat.Size")))))?
     assert r.skipped.is_empty() && r.source.contains("\npub fn flat() -> flat.Size needs { Rust } {")
     let same = demo_fn("", "Size", "", demo_returns(UNIT)).replace("\"name\"", "\"module\": \"flat\", \"name\"")
-    assert why_skipped(render(demo_view(plain, same))?, "flat::Size") == "has the name of an exposed type"
+    assert why_skipped(render(demo_view(plain, same))?, "flat::Size") == "has the name of a type"
 }
 
 test "module_names" {
@@ -1057,6 +1057,18 @@ test "a_type_at_the_path_of_another_crate_s" {
     assert skipped_items(r) == "held" && why_skipped(r, "held") == "uses `geom.Held`, which is left out"
     assert r.source.contains("\npub fn cut(move rope: geom.Rope) needs { Rust } {")
     assert render(other, [view.clone()])?.skipped.is_empty()
+}
+
+/// The storage of another crate's object has a name too. What needs no storage of it stays.
+test "a_type_at_the_path_of_another_crate_s_storage" {
+    let own = "{\"name\": \"geom.RopeRaw\", \"kind\": \"inline\", \"size\": 8}"
+    let size = "{\"name\": \"Size\", \"kind\": \"struct\", \"fields\": [{\"name\": \"w\", \"type\": $U64}]}"
+    let foreign: fn(str) -> str = { name => "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"$name\"}" }
+    let functions = "${demo_fn("", "size", "", demo_returns(foreign("Size")))}, ${demo_fn("", "take", demo_param("rope", foreign("Rope")), demo_returns(UNIT))}"
+    let r = render(demo_view(own, functions), [demo_view("$OPAQUE, $size", "").replace("demo", "geom")])?
+    assert skipped_items(r) == "take"
+    assert why_skipped(r, "take") == "uses the type `Rope` of the crate `geom`, and this crate has a `geom.RopeRaw` of its own"
+    assert r.source.contains("struct demo.geom.RopeRaw {") && r.source.contains("\npub fn size() -> geom.Size needs { Rust } {")
 }
 
 /// The type of an operation is one of the crate's, too.

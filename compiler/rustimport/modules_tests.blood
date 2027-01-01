@@ -329,3 +329,45 @@ test "the crates of a library for another target" {
 priv fn imported_crates(program: blood.drive_core.PkgProgram) -> Vec<str> {
     [ "${program.names.get_cloned(blood.ingest.pkg_id_of_path(program.pkgs, f.path)) ?? ""} at ${f.path}" for f in program.files if blood.drive_core.is_rust_view(f.path)]
 }
+
+/// The checker reads the source of both crates, so a name that means something else there is refused.
+test "names of a module that the source uses too" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        // The module is called as the parameter of `std.Ends.end`.
+        let c = modules_checkout("namespace geomapp\nfn n(move p: geom.x.Point) needs { geom.Rust } { p.release() }\n")?
+        defer { std.os.remove_all(c.on_disk.dir) ?? () }
+        for name in ["view.bview.json", "solid/view.bview.json"] {
+            let view = std.sys.Fs.read_text("${c.on_disk.repo}/rust-out/$name")?
+            blood.drive.b2b_put(c.on_disk.repo, "rust-out/$name", view.replace("\"flat.", "\"x.").replace("\"send\": true", "\"send\": true, \"sync\": true"))
+        }
+        let said = c.command(.Check { names: [] })?
+        std.r#test.assert_msg(said.code == 0, said.text)
+        // A type is called as the storage of an object of the other crate.
+        let own = "$SOLID_TYPES, {\"name\": \"geom.PointRaw\", \"kind\": \"struct\", \"fields\": [{\"name\": \"n\", \"type\": {\"kind\": \"u64\"}}]}"
+        let d = modules_checkout_with("namespace geomapp\nfn n(c: solid.Cube, p: solid.geom.PointRaw) -> u64 needs { solid.Rust } { c.volume() + p.n }\n", own, SOLID_FUNCTIONS)?
+        defer { std.os.remove_all(d.on_disk.dir) ?? () }
+        let said = d.command(.Check { names: [] })?
+        std.r#test.assert_msg(said.code == 0, said.text)
+    }
+}
+
+/// What an import of the crates `geom` and `solid` makes, in the folder `made` beside a package `geomapp` that names both as
+/// `crates`. The view of `geom` has the entries `skipped`. Nothing has imported them yet.
+fn imported_checkout(app: str, skipped: str) -> ImportCheckout needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault
+} {
+    let c = modules_checkout("namespace geomapp\n$app")?
+    let (from, made) = ("${c.on_disk.repo}/rust-out", "${c.on_disk.dir}/made")
+    std.sys.Fs.make_dir_all("$made/geom")?
+    std.sys.Fs.rename("$from/libblood_rust.a", "$made/libblood_rust.a")?
+    std.sys.Fs.rename("$from/solid", "$made/solid")?
+    blood.drive.b2b_put(made, "geom/view.bview.json", std.sys.Fs.read_text("$from/view.bview.json")?.replace("\"skipped\": []", "\"skipped\": [$skipped]"))
+    std.sys.Fs.remove_tree(from)?
+    blood.drive.b2b_put(c.on_disk.repo, "package.blood", IMPORTING_PACKAGE)
+    c
+}
+
+pub const IMPORTING_PACKAGE: str = "Package { name: \"geomapp\", src: \"src\", ffi: Ffi { rust: Rust { crates: [Crate { name: \"geom\", version: \"1\" }, Crate { name: \"solid\", version: \"1\" }] } } }\n"

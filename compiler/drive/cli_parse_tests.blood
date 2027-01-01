@@ -3340,6 +3340,7 @@ test "cli_parse: NoStore verbs refuse and hide globals they do not honor" {
         ("new", ["new", "."], ["--db", "--store-branch", "--frozen", "--read-only-store"]),
         ("pkg", ["pkg", "lock"], ["--db", "--store-branch", "--read-only-store"]),
         ("cache", ["cache", "prune"], ["--store-branch"]),
+        ("rust", ["rust"], ["--db", "--store-branch", "--frozen", "--read-only-store"]),
         ("toolchain", ["toolchain", "list"], ["--db", "--store-branch", "--frozen", "--read-only-store"]),
         ("update", ["update"], ["--db", "--store-branch", "--frozen", "--read-only-store"]),
         ("lsp", ["lsp"], ["--frozen", "--read-only-store"]),

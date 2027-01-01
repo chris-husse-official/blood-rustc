@@ -1,0 +1,240 @@
+/// Tests for `manifest/crates.blood`: what `Ffi.rust: Rust { crates: [..] }` may say, what the packages of a project ask for
+/// together, and the packages that the crates become.
+namespace blood.drive_core
+
+/// A package `name` with `rust` as the fields of its `Rust`.
+priv fn rc_package(name: str, rust: str) -> str {
+    "Package { name: \"$name\", src: \"src\", ffi: Ffi { rust: Rust { $rust } } }\n"
+}
+
+priv fn rc_crates(rust: str) -> Vec<RustCrate> fails { blood.Rejected, ManifestError } {
+    let .Some(FfiSpec { rust: .Some(read), .. }) = pkg_decode(rc_package("x", rust))?.ffi else { return [] }
+    read.crates.clone()
+}
+
+/// What a manifest with these fields is refused with, after the place, which has to be there.
+priv fn rc_refusal(rust: str) -> str {
+    let text = rc_package("x", rust)
+    try { let _ = pkg_decode(text)?; "" } catch {
+        blood.Rejected { .. } => "no manifest"
+        bad => {
+            let said = pkg_error_at(text, bad)
+            if said.starts_with("1:") { said } else { "no place: $said" }
+        }
+    }
+}
+
+/// What the packages with these names and fields ask for, or the refusal.
+priv fn rc_request(packages: [(str, str)]) -> Result<RustRequest, str> needs { std.os.Libc } fails { blood.Rejected, ManifestError } {
+    let found: Vec<PkgFound> = []
+    for (name, rust) in packages { found.push(PkgFound { dir: name.clone(), manifest: pkg_decode(rc_package(name, rust))? }) }
+    try {
+        let .Some(request) = rust_request("/repo", found, Target.parse("x86_64-unknown-linux-gnu") catch { _ => return .Err("no target") })? else { return .Err("nothing") }
+        .Ok(request)
+    } catch {
+        WorkspaceFault.Malformed { path, at } => .Err("$path: $at")
+        WorkspaceFault.Missing { path } | WorkspaceFault.Unreadable { path } => .Err(path)
+    }
+}
+
+priv fn rc_asked(packages: [(str, str)]) -> RustRequest needs { std.os.Libc, std.test.Asserts } fails { blood.Rejected, ManifestError } {
+    match rc_request(packages)? {
+        .Ok(request) => request
+        .Err(why) => { std.r#test.fail_msg(why); RustRequest { text: "", crates: [], asks: "" } }
+    }
+}
+
+priv fn rc_refused(packages: [(str, str)], wanted: [str]) needs { std.os.Libc, std.test.Asserts } fails { blood.Rejected, ManifestError } {
+    match rc_request(packages)? {
+        .Ok(request) => std.r#test.fail_msg(request.text)
+        .Err(why) => for want in wanted { std.r#test.assert_msg(why.contains(want), why) }
+    }
+}
+
+test "the crates of a package" {
+    let crates = rc_crates("""
+        crates: [
+            Crate { name: "jiff", version: "0.2" },
+            Crate { name: "image", version: "0.25", features: ["png"], require: ["RgbImage"] },
+            Crate { name: "mylib", path: "../mylib" },
+        ]
+    """)?
+    assert [c.name.clone() for c in crates] == ["jiff", "image", "mylib"]
+    assert crates[0].version == .Some("0.2") && crates[0].path is .None && crates[0].default_features && crates[0].rename is .None
+    assert crates[1].features == ["png"] && crates[1].require == ["RgbImage"] && crates[1].exact == []
+    assert crates[2].version is .None && crates[2].path == .Some("../mylib")
+    let more = rc_crates("crates: [Crate { name: \"pulldown-cmark\", version: \"0.13\" }, Crate { name: \"url\", as: \"rust_url\", version: \"2\", default_features: false, exact: [\"len\"] }]")?
+    assert more[0].blood_name() == "pulldown_cmark" && more[1].blood_name() == "rust_url"
+    assert !more[1].default_features && more[1].exact == ["len"]
+}
+
+test "how the crates are compiled" {
+    let .Some(FfiSpec { rust: .Some(read), .. }) = pkg_decode(rc_package("x", "crates: [Crate { name: \"a\", version: \"1\" }], profile: Profile { lto: \"thin\", opt_level: 3, codegen_units: 1 }"))?.ffi else { assert false; return }
+    assert read.profile == RustProfile { lto: .Some("thin"), opt_level: .Some(3), codegen_units: .Some(1) }
+    for (profile, want) in [("lto: \"fast\"", "'lto' wants"), ("opt_level: 4", "'opt_level' wants"), ("opt_level: \"3\"", "'opt_level' wants"), ("codegen_units: 0", "'codegen_units' wants"), ("debug: 1", "Profile has no field 'debug'")] {
+        let said = rc_refusal("crates: [Crate { name: \"a\", version: \"1\" }], profile: Profile { $profile }")
+        std.r#test.assert_msg(said.contains(want), said)
+    }
+}
+
+test "refused crates" {
+    let one = "Crate { name: \"a\", version: \"1\" }"
+    for (rust, want) in [
+        ("crates: [Crate { name: \"a\" }]", "'crates' wants `a` with a `version` or with a `path`"),
+        ("crates: [Crate { name: \"a\", version: \"1\", path: \"../a\" }]", "and it has both"),
+        ("dir: \"rust-out\", crates: [$one]", "'dir' wants no `crates`"),
+        ("crates: [$one], targets: [RustTarget { target: \"wasm32-wasi\", dir: \"w\" }]", "the build folder holds the library of each target"),
+        ("crates: [$one, Crate { name: \"a\", version: \"2\" }]", "'crates' names 'a' twice"),
+        ("crates: [Crate { name: \"a-b\", version: \"1\" }, Crate { name: \"a_b\", version: \"1\" }]", "'crates' names 'a_b' twice"),
+        ("crates: [$one, Crate { name: \"b\", as: \"a\", version: \"2\" }]", "'crates' names 'a' twice"),
+        ("crates: []", "'crates' wants"),
+        ("dir: \"rust-out\", profile: Profile { lto: \"thin\" }", "'profile' wants"),
+        ("crates: [Crate { version: \"1\" }]", "'name'"),
+    ] {
+        let said = rc_refusal(rust)
+        std.r#test.assert_msg(said.contains(want) && !said.starts_with("no "), "$rust: $said")
+    }
+}
+
+test "what two packages ask for adds up" {
+    provide { std.os.Libc } {
+        let asked = rc_asked([
+            ("app", "crates: [Crate { name: \"front\", version: \"0.2\", features: [\"z\", \"b\"], exact: [\"len\"], default_features: false }, Crate { name: \"own\", path: \"../own\" }]"),
+            ("clash", "crates: [Crate { name: \"front\", version: \"0.2.5\", features: [\"b\", \"a\"], exact: [\"len\", \"at\"], require: [\"Top\"] }]"),
+        ])?
+        assert asked.crates == ["front", "own"]
+        let text = asked.text
+        for want in [
+            "\"target\":\"x86_64-unknown-linux-gnu\"", "\"version\":\"0.2, 0.2.5\"", "\"features\":[\"a\",\"b\",\"z\"]", "\"exact\":[\"at\",\"len\"]",
+            "\"require\":[\"Top\"]", "\"default_features\":true", "\"path\":\"/repo/own\"",
+        ] { std.r#test.assert_msg(text.contains(want), "$want: $text") }
+        assert asked.asks == "app asks for front 0.2, clash asks for front 0.2.5"
+        // One version that both name is one requirement, and nothing can clash.
+        let same = "crates: [Crate { name: \"front\", version: \"0.2\" }]"
+        let one = rc_asked([("app", same.clone()), ("clash", same)])?
+        assert one.asks == "" && one.text.contains("\"version\":\"0.2\"")
+        assert rc_request([("app", "dir: \"rust-out\"")])? is .Err(why) && why == "nothing"
+    }
+}
+
+priv fn rc_front(more: str) -> str { "crates: [Crate { name: \"front\", $more }]" }
+priv fn rc_profile(level: u64) -> str { "${rc_front("version: \"1\"")}, profile: Profile { opt_level: $level }" }
+
+test "what two packages cannot both have" {
+    provide { std.os.Libc } {
+        rc_refused([("app", rc_front("path: \"../a\"")), ("clash", rc_front("path: \"../b\""))], ["app", "clash", "front", "/repo/a", "/repo/b"])?
+        rc_refused([("app", rc_front("path: \"../a\"")), ("clash", rc_front("version: \"1\""))], ["app", "clash", "front", "/repo/a", "version 1"])?
+        rc_refused([("app", rc_front("version: \"1\", as: \"x\"")), ("clash", rc_front("version: \"1\""))], ["app", "clash", "`x`", "`front`"])?
+        rc_refused([("app", rc_front("version: \"1\", as: \"x\"")), ("clash", "crates: [Crate { name: \"x\", version: \"1\" }]")], ["app", "clash", "`front`", "`x`"])?
+        rc_refused([("app", rc_profile(1)), ("clash", rc_profile(2))], ["app", "clash", "profile"])?
+        // One that says nothing takes that of the other.
+        let asked = rc_asked([("app", rc_front("version: \"1\"")), ("clash", rc_profile(2))])?
+        assert asked.text.contains("\"opt_level\":2")
+        // The same path from two folders.
+        assert rc_asked([("app", rc_front("path: \"../a\"")), ("clash", rc_front("path: \"../app/../a\""))])?.text.contains("\"path\":\"/repo/a\"")
+    }
+}
+
+/// A name that no package can have, and one that is taken.
+test "a crate's name in Blood" {
+    provide { std.os.Libc } {
+        for (crates, want) in [
+            ("Crate { name: \"Inflector\", version: \"1\" }", "`Inflector`"),
+            ("Crate { name: \"std\", version: \"1\" }", "`std`"),
+            ("Crate { name: \"default\", version: \"1\" }", "`default`"),
+            ("Crate { name: \"app\", version: \"1\" }", "there is a package `app` already"),
+        ] { rc_refused([("app", "crates: [$crates]")], ["app/package.blood", want.clone(), "give it another name with as: \""])? }
+        assert rc_asked([("app", "crates: [Crate { name: \"Inflector\", as: \"inflector\", version: \"1\" }]")])?.text.contains("\"as\":\"inflector\"")
+    }
+}
+
+priv fn rc_discovered(root: str) -> Result<PkgProgram, str> needs { std.os.Libc } {
+    let disk = system_disk()
+    try { .Ok(pkg_discover_with(mut disk, root, .CheckoutWithTests)?) } catch {
+        WorkspaceFault.Malformed { path, at } => .Err("$path: $at")
+        WorkspaceFault.Missing { path } | WorkspaceFault.Unreadable { path } => .Err(path)
+        _ => .Err("another refusal")
+    }
+}
+
+priv fn rc_refused_root(root: str) -> str needs { std.os.Libc } {
+    match rc_discovered(root) { .Ok(_) => "", .Err(why) => why }
+}
+
+test "each crate is a package, known to those that name it" {
+    provide { std.os.Libc } {
+        let root = dc_checkout("rc-crates")?
+        defer { std.os.remove_all(root) ?? () }
+        std.os.mkdir_all("$root/libs/other")?
+        dc_put("$root/app/package.blood", rc_package("app", "crates: [Crate { name: \"front\", version: \"1\" }, Crate { name: \"back\", version: \"1\" }]"))?
+        dc_put("$root/libs/other/package.blood", "Package { name: \"other\", ffi: Ffi { rust: Rust { crates: [Crate { name: \"front\", version: \"1\" }] } } }\n")?
+        dc_put("$root/libs/other/other.blood", "namespace other; fn n() -> u64 { 1 }\n")?
+        let program = match rc_discovered(root) { .Ok(program) => program, .Err(why) => { std.r#test.fail_msg(why); return } }
+        let current = ".blood/rust/${host_target().triple()}/current"
+        let crates: Vec<blood.PkgMeta> = [p.clone() for p in program.pkgs if p.trust is .RustImport]
+        assert [p.root.clone() for p in crates] == ["$current/front", "$current/back"]
+        assert [p.name.clone() for p in crates] == ["front", "back"]
+        for p in program.pkgs {
+            let known = [name.clone() for name in p.deps if name == "front" || name == "back"]
+            assert known == (match p.name { "app" => ["back", "front"], "other" | "back" => ["front"], "front" => ["back"], _ => [] })
+        }
+        for name in ["front", "back"] { assert program.files.any(|file| file.path == "$current/$name/view.bview.json" && file.batch == name) }
+        // Another target has a library of its own, in the build folder too.
+        let disk = system_disk()
+        pkg_rust_for_target(mut disk, root, mut program, "x86_64-unknown-linux-musl")
+        assert [p.root.clone() for p in program.pkgs if p.trust is .RustImport] == [".blood/rust/x86_64-unknown-linux-musl/current/front", ".blood/rust/x86_64-unknown-linux-musl/current/back"]
+    }
+}
+
+test "a cargo package beside the package" {
+    provide { std.os.Libc } {
+        let root = dc_checkout("rc-cargo")?
+        defer { std.os.remove_all(root) ?? () }
+        dc_put("$root/app/package.blood", rc_package("app", "crates: [Crate { name: \"front\", version: \"1\" }]"))?
+        assert rc_refused_root(root) == ""
+        for place in ["app/Cargo.toml", "Cargo.toml"] {
+            dc_put("$root/$place", "[package]\n")?
+            let why = rc_refused_root(root)
+            std.r#test.assert_msg(why.contains(place) && why.contains("a folder of its own"), why)
+            std.os.remove_all("$root/$place")?
+        }
+    }
+}
+
+test "only the package that is built uses crates" {
+    provide { std.os.Libc } {
+        let root = dc_checkout("rc-dependent")?
+        defer { std.os.remove_all(root) ?? () }
+        dc_put("$root/app/package.blood", rc_package("app", "crates: [Crate { name: \"front\", version: \"1\" }]"))?
+        std.os.mkdir_all("$root/libs/user")?
+        dc_put("$root/libs/user/package.blood", "Package { name: \"user\", deps: [Dep { name: \"app\", allow_ffi: true }] }\n")?
+        dc_put("$root/libs/user/user.blood", "namespace user; fn n() -> u64 { 1 }\n")?
+        let program = match rc_discovered(root) { .Ok(program) => program, .Err(why) => { std.r#test.fail_msg(why); return } }
+        let refused = pkg_rust_dependents(program)
+        assert [user.name.clone() for (user, _) in refused] == ["user"]
+        let why = refused[0].1
+        std.r#test.assert_msg(why.starts_with("libs/user/package.blood: 'app' is a dependency here") && why.contains("may use Rust crates") && !why.contains("link a Rust library"), why)
+    }
+}
+
+/// Discovery from saved evidence knows the crates as one from the disk does.
+test "discovery cache: the crates of a package" {
+    provide { std.os.Libc } {
+        let root = dc_checkout("rc-cache")?
+        defer { std.os.remove_all(root) ?? () }
+        dc_put("$root/app/package.blood", rc_package("app", "crates: [Crate { name: \"front\", version: \"1\" }]"))?
+        let current = ".blood/rust/${host_target().triple()}/current/front"
+        std.os.mkdir_all("$root/$current")?
+        dc_put("$root/$current/view.bview.json", dc_rust_view("front"))?
+        dc_stamp(root)?
+        assert dc_settle(root)
+        let cold = dc_expect(root, [])
+        let hit = dc_expect_hit(root, dc_kept(cold))
+        for program in [cold.program.clone(), hit.program] { assert [p.root.clone() for p in program.pkgs if p.trust is .RustImport] == [current.clone()] }
+        // Another import is another tree.
+        dc_put("$root/$current/view.bview.json", dc_rust_view("front").replace("\"skipped\": []", "\"skipped\": [], \"more\": 1"))?
+        dc_stamp(root)?
+        assert dc_settle(root)
+        assert dc_expect(root, dc_kept(cold)).manifest != cold.manifest
+    }
+}

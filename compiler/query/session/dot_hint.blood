@@ -501,7 +501,7 @@ priv fn missing_dep_where(kind: DotHintCaller, state: MissingDepState) -> str {
 
 /// Shared single-package missing-dependency wording for `dot_hint_format` and
 /// `qt_undeclared_dep_msg`: omits manifest edits for external callers and asks for `source` unless
-/// `target_meta` confirms a local workspace member.
+/// `target_meta` confirms a local workspace member. A Rust crate that Blood imports is no `Dep`.
 priv fn missing_dep_single_msg(
     head: str, own: str, kind: DotHintCaller, state: MissingDepState, pkg: str,
     target_meta: Option<blood.PkgMeta>,
@@ -513,7 +513,9 @@ priv fn missing_dep_single_msg(
     let where_msg = missing_dep_where(kind, state)
     let local = target_meta is .Some(cm) && !cm.is_external
     let in_test = state is .TestOnly
-    let fix = if local && in_test { "move `Dep { name: \"$pkg\" }` from `test_deps` to `deps`" }
+    let imported = target_meta is .Some(cm) && cm.trust is .RustImport && cm.root.starts_with(".blood/rust/")
+    let fix = if imported { "add `$pkg` to the `crates` of its `ffi`" }
+        else if local && in_test { "move `Dep { name: \"$pkg\" }` from `test_deps` to `deps`" }
         else if local { "add `Dep { name: \"$pkg\" }`" }
         else if in_test { "move its `Dep` (with its `source`) to `deps`" }
         else { "declare a `Dep` for `$pkg` with its `source`" }

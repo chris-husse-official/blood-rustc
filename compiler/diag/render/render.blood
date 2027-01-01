@@ -62,7 +62,8 @@ pub struct ErrorJson { pub ok: bool, pub error: str, pub message: str }
 
 /// Store-backed or source context used to resolve a diagnostic site into `file:line:col` + `^^^` snippets.
 pub enum DiagSpanContext {
-    Store { ctx: StoreSpanContext, hint: str = "" }
+    /// `cause` is why what the code names at some site is not there. It replaces every other hint for that site.
+    Store { ctx: StoreSpanContext, hint: str = "", cause: Option<(blood.Site, str)> = .None }
     Presented { path: str, source: str, presented: blood.resolve.Presented }
     Text { path: str, source: str, hint: str = "", suggestions: Vec<str> = [], default_ns: str = "" }
 }

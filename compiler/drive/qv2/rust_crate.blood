@@ -18,6 +18,8 @@ priv struct NotImported {
     /// The path Blood code would use.
     priv name: str
     priv why: str
+    /// The path that Blood has it under.
+    priv instead: Option<str> = .None
 }
 
 priv fn NotImported.new(krate: str, item: str, why: str) -> NotImported {
@@ -25,13 +27,38 @@ priv fn NotImported.new(krate: str, item: str, why: str) -> NotImported {
     NotImported { name: path.replace("::", "."), item: path, why: why.clone() }
 }
 
-priv fn NotImported.note(n: NotImported) -> str { "`${n.item}` is not imported: ${n.why}" }
+/// An entry of the view of the crate `krate`, one of `crates`. Another path begins with the name of its crate, unless that is
+/// `krate` itself.
+fn NotImported.of(krate: str, skipped: blood.drive_core.RustSkipped, crates: [str]) -> NotImported {
+    let missing = NotImported.new(krate, skipped.item, skipped.reason)
+    if skipped.instead is .Some(path) {
+        let head = path[..path.find(".") ?? path.len()]
+        missing.instead = .Some(if crates.any(|other| other != krate && other == head) { path.clone() } else { "$krate.$path" })
+    }
+    missing
+}
+
+fn NotImported.note(n: NotImported) -> str {
+    match n.instead {
+        .Some(path) => "`${n.name}` is `$path` in Blood"
+        .None => "`${n.item}` is not imported: ${n.why}"
+    }
+}
 
 /// Whether a refusal of `text` that says `message` is about this item of a type: the message names the
 /// type and the code calls the item, however the refusal is worded.
 fn NotImported.meant(n: NotImported, message: str, text: str) -> bool {
     let split = (try std.text.rsplit_once(n.name, ".")).ok() ?? return false
-    names_type(message, split.before) && text.contains(".${split.after}(")
+    names_type(message, split.before) && (text.contains(".${split.after}(") || std.text.is_ascii_upper(split.after.byte(0)) && n.names_called(text))
+}
+
+/// Whether this stands for a trait, whose methods its text names, and `text` calls one of them.
+priv fn NotImported.names_called(n: NotImported, text: str) -> bool {
+    let parts = n.why.split("`")
+    for i in 0..parts.len() {
+        if i % 2 == 1 && blood.codec.nominal_ident_ok(parts[i]) && text.contains(".${parts[i]}(") { return true }
+    }
+    false
 }
 
 /// Whether `message` begins a quoted type with `type`, also with its parameters, as in `` `rx.List<u64>` ``, or with what Rust
@@ -50,7 +77,8 @@ priv fn capture_rust_view(
         let target = blood.drive_core.Target.parse(if program.target == "" { blood.drive_core.host_target_triple() } else { program.target.clone() })?
         let view = blood.drive_core.pkg_rust_view(mut disk, root, program, path, target)?
         let rendered = blood.rustimport.render(view.text, view.others)?
-        for s in view.skipped { rust.not_imported.push(NotImported.new(view.r#crate, s.item, s.reason)) }
+        let crates = [name.clone() for name in program.names.values_view()]
+        for s in view.skipped { rust.not_imported.push(NotImported.of(view.r#crate, s, crates)) }
         for s in rendered.skipped { rust.not_imported.push(NotImported.new(view.r#crate, s.item, s.why)) }
         rust.pins.push(view.pin.clone())
         .Ok(rendered.source.clone())
@@ -113,7 +141,8 @@ priv fn name_not_imported(move fault: ImportFault, not_imported: Vec<NotImported
     }
 }
 
-/// Adds to the context of each of `issues` whose code calls items the Rust crates' imports lack why they do.
+/// Adds to the context of each of `issues` whose code calls items the Rust crates' imports lack why they do. That is the cause
+/// of the refusal, and what it would advise otherwise is about something else.
 priv fn add_not_imported_hints(
     issues: [blood.query.QueryIssue], not_imported: Vec<NotImported>, mut contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>,
 ) {
@@ -131,8 +160,8 @@ priv fn add_not_imported_hints(
                 if n.meant(message, text) && !added.contains(n.note()) { added = blood.diag.combine_fix_hint(move added, n.note()) }
             }
         }
-        if added != "" && move context is .Store { ctx, hint } {
-            contexts.insert(id, .Store { ctx, hint: blood.diag.combine_fix_hint(move hint, move added) })
+        if added != "" && move context is .Store { ctx, hint, .. } {
+            contexts.insert(id, .Store { ctx, hint, cause: .Some((diags[0].site, move added)) })
         }
     }
 }

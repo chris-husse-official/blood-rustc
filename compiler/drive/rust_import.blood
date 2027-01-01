@@ -1,0 +1,218 @@
+/// Brings the import of a project's Rust crates up to date before a command, and the verb `blood rust`. The import itself is
+/// `cargo-blood import`, a program beside `blood`. Nothing of Rust is started while all that it was made from is as it was.
+namespace blood.drive
+
+/// The folder of `cargo-blood`, when it is not that of `blood`.
+priv const RUST_TOOLS_ENV: str = "BLOOD_RUST_TOOLS"
+/// Cargo sets the verb of a line of progress right, in so many columns.
+priv const CARGO_VERB_WIDTH: u64 = 12
+
+/// What a command may do about an import that is not current.
+@derive(Copy, Eq)
+pub enum RustImportUse {
+    /// Build it again.
+    Build
+    /// Refuse it: a command that writes nothing.
+    Read
+    /// The same for an editor, whose environment says nothing about that of the build.
+    Edit
+}
+
+/// Makes the import of the crates that the checkout at `root` names current for `target`. Does nothing when no package names
+/// one. `offline` keeps cargo from the network. What cargo says as it goes is on stderr, and its errors are the refusal. With
+/// another `use_of` than `Build`, an import that is not current is refused.
+pub fn ensure_rust_import(
+    mut disk: blood.drive_core.Disk, root: str, target: blood.drive_core.Target, offline: bool, use_of: RustImportUse = .Build,
+) needs { std.os.Libc } fails { blood.drive_core.WorkspaceFault } {
+    let request = blood.drive_core.rust_wanted(mut disk, root, target)? ?? return
+    rust_import_for_use(mut disk, root, request, target, offline, use_of)?
+}
+
+/// Why a command cannot go on with the Rust crates of the checkout at `root`, or `.None` when it can.
+priv fn rust_import_refusal(mut disk: blood.drive_core.Disk, root: str, triple: str, offline: bool, use_of: RustImportUse) -> Option<str> needs { std.os.Libc } {
+    if !disk.is_system() { return .None }
+    // Whoever reads the target refuses one that there is not.
+    let target = (try blood.drive_core.Target.parse(triple)).ok() ?? return .None
+    try {
+        ensure_rust_import(mut disk, root, target, offline, use_of)?
+        .None
+    } catch { fault => .Some(rust_import_fault_text(fault)) }
+}
+
+/// The same for the command `inv`.
+priv fn rust_import_refused(mut disk: blood.drive_core.Disk, root: str, inv: CliInvocation, triple: str) -> Option<str> needs { std.os.Libc } {
+    rust_import_refusal(mut disk, root, triple, inv.frozen || inv.offline, if inv.read_only_store { .Read } else { .Build })
+}
+
+/// What went wrong with an import is about no file of the project, and has no path.
+priv fn rust_import_fault_text(fault: blood.drive_core.WorkspaceFault) -> str {
+    if fault is .Malformed { path, at } && path == "" { return at.clone() }
+    qv2_workspace_fault_text(fault)
+}
+
+priv fn rust_import_fault(why: str) -> blood.drive_core.WorkspaceFault { .Malformed { path: "", at: why.clone() } }
+
+/// What can import Rust crates so far.
+priv fn rust_import_supported(host: blood.drive_core.Target) fails { blood.drive_core.WorkspaceFault } {
+    if host.triple() != "x86_64-unknown-linux-gnu" { fail rust_import_fault("Rust crates are not supported on this system yet") }
+}
+
+/// The folder of the program that imports crates.
+priv fn rust_import_tools() -> str needs { std.os.Libc } fails { blood.drive_core.WorkspaceFault } {
+    let given = blood.drive_core.env_text(RUST_TOOLS_ENV)
+    let dir = if given != "" { given } else { std.path.parent(blood.drive_core.self_image_path() ?? "") ?? "" }
+    if !is_file("$dir/${blood.drive_core.RUST_IMPORT_TOOL}") {
+        fail rust_import_fault("this blood has no support for Rust crates: ${blood.drive_core.RUST_IMPORT_TOOL} is not beside it")
+    }
+    dir
+}
+
+priv fn is_file(path: str) -> bool needs { std.os.Libc } {
+    provide { std.sys.SystemFs } { (try std.sys.Fs.stat(path)) is .Ok(stat) && stat.kind is .File }
+}
+
+priv fn rust_import_for_use(
+    mut disk: blood.drive_core.Disk, root: str, request: blood.drive_core.RustRequest, target: blood.drive_core.Target, offline: bool, use_of: RustImportUse,
+) needs { std.os.Libc } fails { blood.drive_core.WorkspaceFault } {
+    rust_import_supported(blood.drive_core.physical_host_target())?
+    let tools = rust_import_tools()?
+    let asker: blood.drive_core.RustAsker = if use_of is .Edit { .Editor } else { .Command }
+    let .Some(why) = blood.drive_core.rust_import_stale(mut disk, root, request, target, tools, asker) else { return }
+    if !(use_of is .Build) { fail rust_import_fault("$why: ${blood.drive_core.RUST_IMPORT_FIRST}") }
+    let built = provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        try rust_import_build(mut disk, root, request, target, tools, offline)
+    }
+    match move built {
+        .Ok(.Some(why)) => fail rust_import_fault(why)
+        .Ok(.None) => ()
+        .Err(error) => fail rust_import_fault("cannot import the Rust crates: ${blood.drive_core.io_error_text(error)}")
+    }
+}
+
+/// Builds the import. What is returned is why it could not.
+priv fn rust_import_build(
+    mut disk: blood.drive_core.Disk, root: str, request: blood.drive_core.RustRequest, target: blood.drive_core.Target, tools: str, offline: bool,
+) -> Option<str> needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let imports = "$root/${blood.drive_core.RUST_IMPORTS}"
+    let out = "$imports/${target.triple()}"
+    std.sys.Fs.make_dir_all(out)?
+    // One for all targets: they share `Cargo.lock`.
+    let alone = match move std.sys.Fs.try_lock_path("$imports/import")? {
+        .Some(alone) => move alone
+        .None => {
+            std.os.eprint("waiting for another command that imports Rust crates\n") ?? ()
+            std.sys.Fs.lock_path("$imports/import")?
+        }
+    }
+    defer std.sys.Fs.Lock.release(move alone)
+    // Another command may have made it while this one waited.
+    if blood.drive_core.rust_import_stale(mut disk, root, request, target, tools, .Command) is .None { return .None }
+    std.sys.Fs.write("$out/request.json", std.bytes.of_str(request.text))?
+    let args: Vec<str> = ["$tools/${blood.drive_core.RUST_IMPORT_TOOL}", "import", "$out/request.json", "--lock", "$root/Cargo.lock", "--out", out.clone()]
+    if offline { args.push("--offline") }
+    let (ok, said) = rust_import_run(args)?
+    if !ok { return .Some(rust_import_error(request.asks, said)) }
+    // Whoever reads the views next says what is wrong with them.
+    if (try blood.drive_core.rust_imported(mut disk, root, request, target)) is .Ok(crates) {
+        for one in crates { said.push(rust_crate_line(one)) }
+    }
+    std.os.eprint(said) ?? ()
+    .None
+}
+
+/// What the import says of its failure: who wants what of a crate, when that can be the cause, and then the tool's own words.
+priv fn rust_import_error(asks: str, said: str) -> str {
+    let text = std.text.trim_end(said)
+    if text == "" { text = "the Rust crates could not be imported" }
+    if asks != "" { return "$asks\n$text" }
+    (try std.text.strip_prefix(text, "error: ")).ok() ?? text
+}
+
+/// Runs `args` to its end. Cargo's lines of progress go to stderr as they come. The rest of what it says there is returned, and
+/// whether it has succeeded. What it prints on stdout says less than [[rust_crate_line]].
+priv fn rust_import_run(args: Vec<str>) -> (bool, str) needs { std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    // In the group of `blood`, so that Ctrl-C in a terminal ends both.
+    let options = std.sys.SpawnOptions { stdin: .Null, own_group: false, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(std.sys.argv_command(args), options)?
+    let said = ""
+    if (try rust_import_listen(mut child, mut said)) is .Err(error) {
+        std.sys.IoChild.abort(move child)
+        fail error.with_path(args[0])
+    }
+    let ended = std.sys.IoChild.close(move child)?
+    (ended.status == .Code(0), said)
+}
+
+priv fn rust_import_listen(mut child: std.sys.IoChild, mut said: str) needs { std.os.Libc } fails { std.sys.IoError } {
+    let line: Vec<u8> = []
+    loop {
+        let more = std.bytes.Bytes.new()
+        if child.read_stderr_some(mut more)? == 0 { break }
+        for byte in more.view_of() {
+            line.push(byte)
+            if byte == '\n' { rust_import_heard(std.sys.decode_utf8_lossy(line), mut said); line.clear() }
+        }
+    }
+    rust_import_heard(std.sys.decode_utf8_lossy(line), mut said)
+}
+
+/// Shows a line of cargo's progress, and keeps every other one in `said`.
+priv fn rust_import_heard(line: str, mut said: str) needs { std.os.Libc } {
+    if is_cargo_progress(line) { std.os.eprint(line) ?? () } else { said.push(line) }
+}
+
+/// Whether `line` is like `   Compiling geom v1.0.0`.
+priv fn is_cargo_progress(line: str) -> bool {
+    if line.len() <= CARGO_VERB_WIDTH || line.byte(CARGO_VERB_WIDTH) != ' ' { return false }
+    for i in 0..CARGO_VERB_WIDTH { if line.byte(i) >= 128 { return false } }
+    let verb = std.text.trim_start(line[..CARGO_VERB_WIDTH])
+    if verb == "" || !std.text.is_ascii_upper(verb.byte(0)) { return false }
+    for i in 1..verb.len() { if verb.byte(i) < 'a' || verb.byte(i) > 'z' { return false } }
+    true
+}
+
+/// What the library and its rendering lack of a crate, by the item, and why. What is there under another path is not missing.
+priv fn rust_left_out(one: blood.drive_core.ImportedCrate) -> Vec<str> {
+    let all = ["${s.item}: ${s.reason}\n" for s in one.skipped if s.instead is .None]
+    if (try blood.rustimport.render(one.text, one.others)) is .Ok(rendered) {
+        for s in rendered.skipped { all.push("${s.item}: ${s.why}\n") }
+    }
+    all.sort()
+    all
+}
+
+priv fn rust_crate_line(one: blood.drive_core.ImportedCrate) -> str {
+    "${one.name} ${one.version}: ${one.functions} functions, ${rust_left_out(one).len()} left out\n"
+}
+
+/// `blood rust`: the crates of the checkout above the working directory, or with `name` what that one has and Blood does not.
+priv fn exec_rust(mut disk: blood.drive_core.Disk, name: Option<str>, offline: bool, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.os.Libc } {
+    exec_rust_from(mut disk, ".", name, offline, fmt)
+}
+
+priv fn exec_rust_from(mut disk: blood.drive_core.Disk, dir: str, name: Option<str>, offline: bool, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.os.Libc } {
+    let .Some(root) = blood.drive_core.pkg_root_above(mut disk, dir) else {
+        return rust_refused("there is no package.blood here", fmt)
+    }
+    let target = blood.drive_core.host_target()
+    try {
+        let .Some(request) = blood.drive_core.rust_wanted(mut disk, root, target)? else {
+            return rust_refused("no package here names Rust crates: `ffi: Ffi { rust: Rust { crates: [Crate { name, version }] } }` in package.blood does", fmt)
+        }
+        rust_import_for_use(mut disk, root, request, target, offline, .Build)?
+        let crates = blood.drive_core.rust_imported(mut disk, root, request, target)?
+        let .Some(wanted) = name else {
+            return render_command_output("rust", std.text.join([rust_crate_line(one) for one in crates], ""), 0, true, fmt)
+        }
+        for one in crates {
+            if one.name != wanted { continue }
+            let left_out = rust_left_out(one)
+            return render_command_output("rust", if left_out.is_empty() { "nothing is left out\n" } else { std.text.join(left_out, "") }, 0, true, fmt)
+        }
+        rust_refused("there is no Rust crate `$wanted` here, only ${std.text.join(["`$known`" for known in request.crates], ", ")}", fmt)
+    } catch { fault => rust_refused(rust_import_fault_text(fault), fmt) }
+}
+
+priv fn rust_refused(why: str, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered {
+    qv2_host_refused(HostRefusal { text: why.clone(), reason: .Workspace }, fmt, 1)
+}

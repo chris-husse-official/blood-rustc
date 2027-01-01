@@ -12,6 +12,21 @@ test "a refusal names the type of a method that is not imported" {
     assert !missing.meant("no method `.sorted` on `rx.List<u64>`", "all.sorted()")
 }
 
+test "an entry for a trait is about the methods that its text names" {
+    let missing = NotImported { item: "front::Words::Iterator", name: "front.Words.Iterator", why: "its methods `map`, `filter` give types without a name" }
+    assert missing.meant("no method `.map` on `front.Words`", "words.map({ w => w })")
+    assert !missing.meant("no method `.fold` on `front.Words`", "words.fold(0)")
+    assert !missing.meant("no method `.map` on `front.Lines`", "lines.map({ w => w })")
+}
+
+test "an item that Blood has under another path" {
+    for (instead, path) in [("back.Thing", "back.Thing"), ("inner.Thing", "front.inner.Thing"), ("front.Thing", "front.front.Thing")] {
+        let skipped = blood.drive_core.RustSkipped { item: "Thing", reason: "is there under another path", instead: .Some(instead.clone()) }
+        let missing = NotImported.of("front", skipped, ["front", "back"])
+        assert missing.note() == "`front.Thing` is `$path` in Blood"
+    }
+}
+
 test "a refusal in source made from a view says how to see it" {
     assert made_source_hint("rx.List.sort").contains("`blood show rx.List.sort`")
 }

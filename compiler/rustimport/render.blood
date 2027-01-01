@@ -117,6 +117,8 @@ priv struct Known {
     /// The words of a plain value.
     priv words: u64
     priv left_out: Option<str>
+    /// Whether this crate has a type at the path of the storage that another crate has for its object.
+    priv is_hidden: bool
     /// The struct of an object's storage.
     priv raw: str
     /// What the names of its functions are made from: its own name at the top of the crate, and a word else.
@@ -134,7 +136,7 @@ pub fn render(view_text: str, others: [str] = []) -> Rendered fails { RustImport
     let view = read_library(view_text, others)?
     let krate = know_crate(view)?
     let skipped: Vec<Skipped> = []
-    let source = "/// What the Rust crate `${krate.name}` exposes, rendered from its view.\nnamespace ${blood.print.escape_path(krate.name)}\n"
+    let source = "/// What Blood has of the Rust crate `${krate.name}`, rendered from its view.\nnamespace ${blood.print.escape_path(krate.name)}\n"
     let ops: Vec<str> = []
     for known in krate.types {
         if known.def.is_foreign { continue }
@@ -259,15 +261,19 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     for raw in view.raws.values() { taken.insert(raw.clone()) }
     let (lent, lent_as_mut) = (lent_objects(view, false), lent_objects(view, true))
     let types: Vec<Known> = []
+    let own = own_paths(view)
     for def in view.types {
         let (words, left_out): (u64, Option<str>) = try { (plain_words(view, index, def, 0)?, .None) } catch {
             LeftOut { why } => (0, .Some(why))
             _ => ?
         }
+        let raw = view.raws.get_cloned(def.name) ?? ""
+        let is_hidden = left_out is .None && def.is_foreign && !is_plain(def) && own.contains(raw)
+        if is_hidden { left_out = .Some("has storage at the path of one of the crate's own types") }
         let stem = if def.name.contains(".") { fresh(mut taken, word_of(def.name)) } else { def.name.clone() }
         types.push(Known {
-            def: def.clone(), words, left_out,
-            raw: blood.print.escape_path(view.raws.get_cloned(def.name) ?? ""),
+            def: def.clone(), words, left_out, is_hidden,
+            raw: blood.print.escape_path(raw),
             decode: fresh(mut taken, "decode_$stem"),
             encode: fresh(mut taken, "encode_$stem"),
             stem,
@@ -303,10 +309,10 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     }
     let streams: Option<StreamNames> = match view.streams {
         .Some(s) => {
-            let rest = symbol_rest(name, s.release)
+            let rest = shared_rest(name, s.release)
             if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `${s.release}` is not one of `$name`") }
             if s.stack is .Some(stack) {
-                let rest = symbol_rest(name, stack.symbol)
+                let rest = shared_rest(name, stack.symbol)
                 if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `${stack.symbol}` is not one of `$name`") }
             } else if view.types.any({ t => t.is_recursive && !t.is_foreign }) { fail bad_view("a type holds itself, and the `stream` has no `stack`") }
             .Some(StreamNames {
@@ -377,7 +383,7 @@ priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) 
     if depth > view.types.len() { fail bad_view("the plain type `${def.name}` holds itself") }
     if def.name.contains(HIDDEN) { fail LeftOut { why: "has the path of one of the crate's own types" } }
     need_module(module_of(def.name))?
-    if is_builtin(leaf_of(def.name)) { fail LeftOut { why: "Blood uses this name itself: expose the type under another one" } }
+    if is_builtin(leaf_of(def.name)) { fail LeftOut { why: "Blood uses this name itself" } }
     // The longest name made from it.
     need_name("decode_${word_of(def.name)}")?
     match def.kind {
@@ -538,12 +544,19 @@ priv fn uses_left_out(name: str) -> str {
     let end = name.find(HIDDEN) ?? return "uses `$name`, which is left out"
     let other = name[..end]
     let path = name[end + HIDDEN.len()..]
-    "uses the type `$path` of the crate `$other`, and this crate has a `$other.$path` of its own"
+    hidden_by(other, path, "$other.$path")
 }
+
+/// Why something is left out that needs the type `path` of the crate `other`: this crate has its own `own`.
+priv fn hidden_by(other: str, path: str, own: str) -> str { "uses the type `$path` of the crate `$other`, and this crate has a `$own` of its own" }
 
 /// The type `name`, unless the source doesn't have it.
 pub fn Crate.known(krate: Crate, name: str) -> view Known from { krate } fails { RustImportFault, LeftOut } {
     let known: view Known = krate.types[type_at(krate.index, name)?]
+    if known.is_hidden {
+        let dot = name.find(".") ?? 0
+        fail LeftOut { why: hidden_by(name[..dot], name[dot + 1..], known.raw) }
+    }
     if known.left_out is .Some(_) { fail LeftOut { why: uses_left_out(name) } }
     known
 }
@@ -608,7 +621,9 @@ priv fn put_end(known: Known, mut source: str) {
     if !is_shared(known) || known.def.lifetimes > 0 { return }
     let name = blood.print.escape_path(known.def.name)
     let type = "$name${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}"
-    source.push("impl${angled(element_parameters(known.def.elements))} std.Ends for $type {\n    fn end(move x: $type) { provide { $SERVICE } { $name.release(move x) } }\n}\n")
+    // A module of the crate may be called `x`.
+    let x = if name.starts_with("x.") { "x_" } else { "x" }
+    source.push("impl${angled(element_parameters(known.def.elements))} std.Ends for $type {\n    fn end(move $x: $type) { provide { $SERVICE } { $name.release(move $x) } }\n}\n")
 }
 
 priv fn object_size(known: Known) -> u64 { if known.def.kind is .Object { size, .. } { size } else { 0 } }
@@ -1018,9 +1033,26 @@ priv fn symbol_rest(krate: str, symbol: str) -> str {
     if symbol.starts_with(prefix) { symbol[prefix.len()..].clone() } else { "" }
 }
 
+/// The same for a wrapper that a library has once, for all its crates: what every such symbol ends in, `0release` for example.
+/// In an import it starts with the name of the library, which is none of the crates.
+priv fn shared_rest(krate: str, symbol: str) -> str {
+    let own = symbol_rest(krate, symbol)
+    if own != "" { return own }
+    let parts = (try std.text.split_once((try symbol.strip_prefix("__blood_")).ok() ?? "", "__")).ok() ?? return ""
+    if parts.after.starts_with("0") { parts.after.clone() } else { "" }
+}
+
 /// The wrapper's name in the service: its symbol without what all symbols of the crate start with.
 priv fn op_name(krate: Crate, symbol: str) -> str fails { RustImportFault } {
-    let rest = symbol_rest(krate.name, symbol)
+    wrapper_name(krate, symbol, symbol_rest(krate.name, symbol))?
+}
+
+/// The same for a wrapper that the crates of a library share.
+priv fn shared_name(krate: Crate, symbol: str) -> str fails { RustImportFault } {
+    wrapper_name(krate, symbol, shared_rest(krate.name, symbol))?
+}
+
+priv fn wrapper_name(krate: Crate, symbol: str, rest: str) -> str fails { RustImportFault } {
     // Of the functions that Rust's crate doesn't have itself.
     let op = if rest.starts_with("0") { "op$rest" } else { rest }
     if !blood.codec.nominal_ident_ok(op) { fail bad_view("the symbol `$symbol` is not one of `${krate.name}`") }
@@ -1260,7 +1292,7 @@ priv fn object_in(known: Known, slot: str, lenders: [str]) -> str {
 pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, symbol: str, mut streaming: Streaming, mut source: str) fails { RustImportFault } {
     for line in call.before { source.push("    $line\n") }
     let (reply, out) = (given.reply.clone(), given.out.clone())
-    put_waiting_call(op_name(krate, symbol)?, call.passed, reply, f.is_async, mut call.names, mut source)
+    put_waiting_call(shared_name(krate, symbol)?, call.passed, reply, f.is_async, mut call.names, mut source)
     for line in call.after { source.push("    $line\n") }
     let can_fail = given.failure is .Some(_) || given.back is .Some(_)
     source.push(if can_fail { "    assert $reply.status < 2\n" } else { "    assert $reply.status == 0\n" })
@@ -1317,20 +1349,20 @@ priv fn wrapper_op(krate: Crate, op: str, declared: Vec<str>, symbol: str) -> st
 priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, LeftOut } {
     need_name(f.name)?
     if blood.resolve.item_copy_word(f.name) != "" {
-        fail LeftOut { why: "Blood keeps the name `${f.name}` for itself: expose it through a free function with another name" }
+        fail LeftOut { why: "Blood keeps the name `${f.name}` for itself" }
     }
     let .Some(owner) = f.owner else {
         need_module(f.module)?
-        if krate.heads.contains(in_module(f.module, f.name)) { fail LeftOut { why: "has the name of an exposed type" } }
+        if krate.heads.contains(in_module(f.module, f.name)) { fail LeftOut { why: "has the name of a type" } }
         return
     }
     let known = krate.known(owner)?
     match known.def.kind {
         .Object { .. } if f.name == "release" => {
-            fail LeftOut { why: "`release` is the name of Blood's own way to drop a `$owner`: expose it through a free function" }
+            fail LeftOut { why: "`release` is the name of Blood's own way to drop a `$owner`" }
         }
         .Object { .. } if f.name == "as_ref" && known.is_lent => {
-            fail LeftOut { why: "`as_ref` is the name of Blood's own way to a `${ref_name(owner)}`: expose it through a free function" }
+            fail LeftOut { why: "`as_ref` is the name of Blood's own way to a `${ref_name(owner)}`" }
         }
         .Enum { variants } => for v in variants {
             if v.name == f.name { fail LeftOut { why: "has the name of a variant of `$owner`" } }

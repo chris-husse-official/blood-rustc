@@ -116,6 +116,11 @@ priv fn pkg_link_nested_path(mut disk: Disk, logical_dir: str, root: str, dir: s
     if !pkg_external_dir(logical_dir) && pkg_member_cache(pkg_src(logical_dir, p)) {
         fail .Malformed { path: pkg_manifest_name(logical_dir), at: "native link path '$p' enters reserved .blood directory" }
     }
+    pkg_link_plain_path(mut disk, root, dir, p)?
+}
+
+/// Refuse symbolic links and nested package directories along the native path `p` under its physical `(root, dir)` anchor.
+priv fn pkg_link_plain_path(mut disk: Disk, root: str, dir: str, p: str) needs { std.os.Libc } fails { WorkspaceFault } {
     if disk.is_system() && !(std.os.target() is .Windows | .Wasm) {
         let at = PkgLinkPath { root: root.clone(), dir: dir.clone(), text: p.clone() }
         let full = pkg_link_path(root, dir, ".")
@@ -363,6 +368,12 @@ priv fn pkg_link_add(mut disk: Disk, mut into: LinkSpec, from: LinkSpec, root: s
     for x in from.ld_flags {
         into.ld_flags.push(pkg_flag_at(phys_root, phys_dir, x))
     }
+}
+
+/// `library` added to `into`: that of an import in the checkout at `root`, which [[rust_checked_library]] has checked.
+priv fn pkg_link_add_import(mut into: LinkSpec, library: LinkSpec, root: str) {
+    for lib in library.lib_files { into.lib_files.push(LinkLibFile { path: pkg_link_path(root, ".", lib.path), digest: lib.digest.clone() }) }
+    for x in library.libs { pkg_push_lib_last(mut into.libs, x) }
 }
 
 /// Keep the last occurrence of `lib` in `libs` so a static library listed by a later dependent
@@ -889,10 +900,10 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
     let collect_mode: GateExportCollect = if has_native { .Collect } else { .Skip }
     for k in reached {
         let f = r.found[k]
-        if k != home && f.manifest.ffi is .Some(FfiSpec { rust: .Some(_), .. }) {
+        if k != home && f.manifest.ffi is .Some(FfiSpec { rust: .Some(rust), .. }) {
             fail WorkspaceFault.Malformed {
                 path: pkg_manifest_name(f.dir),
-                at: rust_in_dependency(f.manifest.name),
+                at: rust_in_dependency(f.manifest.name, !rust.crates.is_empty()),
             }
         }
         let rust_link = pkg_rust_library(mut disk, r.clean, f, parsed_target, r.rust_pins)?
@@ -922,7 +933,10 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
             out.ffi_packages.push(f.manifest.name.clone())
             pkg_link_add_archive(disk, mut out, ffi, parsed_target, r.clean, f.dir, f.manifest.name, mut r.package_cache, r.fetch)?
             // Before `common`: the Rust library may need what the package links itself.
-            if rust_link is .Some(library) { pkg_link_add(mut disk, mut out, library, r.clean, f.dir, f.manifest.name, r.package_cache)? }
+            if rust_link is .Some(library) {
+                if is_rust_import(library.lib_files[0].path) { pkg_link_add_import(mut out, library, r.clean) }
+                else { pkg_link_add(mut disk, mut out, library, r.clean, f.dir, f.manifest.name, r.package_cache)? }
+            }
             pkg_link_add(mut disk, mut out, ffi.common, r.clean, f.dir, f.manifest.name, r.package_cache)?
             if ffi.os_section(os) is .Some(section) {
                 pkg_link_add(mut disk, mut out, section, r.clean, f.dir, f.manifest.name, r.package_cache)?

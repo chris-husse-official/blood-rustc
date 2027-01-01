@@ -13,7 +13,7 @@ pub const DRIVE_DEFAULT_BRANCH: str = "main"
 @derive(Copy)
 pub enum CommandVerb {
     New, Load, Check, Lint, Test, Bench, Show, Build, Run, Profile, Pkg, Cache,
-    Toolchain, Update, Lsp, Map, Guide, Rewrite,
+    Toolchain, Update, Lsp, Map, Guide, Rewrite, Rust,
 }
 
 /// How a verb interacts with the project store:
@@ -70,10 +70,11 @@ pub struct VerbSpec {
     accepts_frozen: bool = true
 }
 
-pub const VERB_SPECS: [VerbSpec; 18] = [
+pub const VERB_SPECS: [VerbSpec; 19] = [
     VerbSpec { kind: CommandVerb.New, verb: "new", args_help: "[PATH] [--name PKG] [--lib | --workspace]", flags: "--name= --lib --workspace", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
     VerbSpec { kind: CommandVerb.Pkg, verb: "pkg", args_help: "add|remove|update|lock|fetch|why|info|search", flags: "--name= --test --path= --tag= --branch= --rev= --hash= --caps=+ --allow-ffi --allow-callback=+ --dry-run --offline", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false, accepts_db: false, accepts_store_branch: false },
     VerbSpec { kind: CommandVerb.Cache, verb: "cache", args_help: "prune [--max-gb N] [--dry-run]", flags: "--max-gb= --dry-run", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false, accepts_store_branch: false },
+    VerbSpec { kind: .Rust, verb: "rust", args_help: "[CRATE] [--offline]", flags: "--offline", store_policy: .NoStore, stage: .StoreCommit, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
     VerbSpec { kind: CommandVerb.Toolchain, verb: "toolchain", args_help: "install <ver> | list | default <ver> | use <ver>", flags: "", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
     VerbSpec { kind: CommandVerb.Update, verb: "update", args_help: "[--check] [--offline]", flags: "--check --offline", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
     VerbSpec {
@@ -166,6 +167,8 @@ pub enum Command {
     /// `k2-cache/targets/<64hex>/build/presentations-v2` caches under one shared byte budget,
     /// honoring `--db DIR`. It opens no `store_v2` session under `k2/`.
     Cache { req: CacheRequest }
+    /// `blood rust [CRATE]`: the Rust crates of the project, or what Blood does not have of one. Reads no store.
+    Rust { name: Option<str> = .None, offline: bool = false }
     /// `blood toolchain install|list|default|use`: manage installed compiler toolchains. Reads no store.
     Toolchain { args: Vec<str> }
     /// `blood update [--check] [--offline]`: check for or install the latest stable compiler toolchain. Reads no store.
@@ -544,6 +547,11 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
             let word = split.values.lookup("--kind") ?? "all"
             let callers_kind = callers_kind_of(word) ?? fail CliError.BadOperand { verb: verb.clone(), arg: word, want: "--kind calls, types, traits, impls or all" }
             Command.Show { names, mode, all: has_all, kind: callers_kind }
+        }
+        .Rust => {
+            let name = cursor_next(mut pos)
+            expect_done(mut pos, verb)?
+            .Rust { name, offline: split.switches.contains("--offline") }
         }
         CommandVerb.Toolchain => Command.Toolchain { args: split.positionals.clone() }
         CommandVerb.Update => {
@@ -1278,7 +1286,7 @@ pub const HELP_GROUPS: [HelpGroup; 3] = [
     HelpGroup { title: "Everyday", verbs: "check test build run lint map show profile bench" },
     HelpGroup {
         title: "Project & Packages",
-        verbs: "new load pkg cache toolchain update lsp rewrite",
+        verbs: "new load pkg rust cache toolchain update lsp rewrite",
     },
     HelpGroup { title: "Reference", verbs: "guide" },
 ]
@@ -1330,7 +1338,7 @@ pub const HELP_USAGE: str = "usage: blood [options] <verb> [args]\n"
 /// The power verbs `--help` points at without printing a line each; `--help-all` has every
 /// synopsis. Every word must be a real verb (`verb_spec`), so the footer never advertises a
 /// command the parser refuses.
-pub const HELP_MORE_VERBS: str = "rewrite load cache update lsp guide"
+pub const HELP_MORE_VERBS: str = "rewrite load rust cache update lsp guide"
 
 /// `blood --help`: the everyday verbs, the common global flags, and where the rest live.
 pub fn cli_usage() -> str {
@@ -2029,6 +2037,7 @@ pub fn parse_args(args: Vec<str>, default_db: str, default_format: blood.diag.Re
         | CommandVerb.Lsp
         | CommandVerb.Map
         | CommandVerb.Guide
+        | .Rust
         | .Rewrite => check_once_value_flags(verb_word, specs, split)?
     }
     for entry: (str, Option<str>) in split.ordered {

@@ -130,6 +130,7 @@ priv fn exec_self_opening(
             .Ok(resolved) => exec_cache(req, inv.read_only_store, inv.format, resolved.db)
             .Err(refusal) => refusal
         }
+        .Rust { name, offline } => exec_rust(mut disk, name, offline, inv.format)
         Command.Toolchain { args } => {
             let (text, code) = provide { std.os.Libc } { blood.drive_core.toolchain_exec(args) }
             render_command_output("toolchain", text, code, cli_exit_is_non_error(inv.cmd, code), inv.format)

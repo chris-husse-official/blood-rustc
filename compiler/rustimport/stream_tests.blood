@@ -193,3 +193,26 @@ test "a_parameter_named_like_what_a_box_holds" {
     let source = render(data_view(data_fn("f", params, "{\"kind\": \"unit\"}", "null")))?.source
     assert source.contains("    {\n        let boxed: u64 = a.view()\n        sent.words.push(boxed)\n    }\n")
 }
+
+/// `text`, where the wrappers that a library has once are those of an import.
+priv fn in_an_import(text: str) -> str {
+    let all = text.clone()
+    for name in ["release", "stack", "shape", "describe", "wait_for", "cancel", "first", "listen", "leave", "put0", "put1", "put2", "take3", "take4"] { all = all.replace("__blood_demo__0$name\"", "__blood_the_imports__0$name\"") }
+    all
+}
+
+/// An import has one library for all its crates, and what is there once has the name of that library in its symbol.
+test "wrappers_that_the_crates_of_a_library_share" {
+    let write = demo_generic(demo_fn("", "write", demo_param("value", "{\"kind\": \"ref\", \"mut\": false, \"to\": $VALUE}"), demo_returns(STRING)), demo_type("T", true, false))
+    for (view, symbol) in [
+        (data_view(data_fn("parse", "", of("stream", named_type("Tree")), "null")), "0release"),
+        (demo_values("", write), "0describe"),
+        (demo_operations("$OPAQUE, $MESSAGE", fetching("[0, 2]")), "0wait_for"),
+        (closure_view(closure_type([], "\"type\": $STRING, \"put\": \"__blood_demo__0put1\"", "null")), "0put1"),
+    ] {
+        let source = render(in_an_import(view))?.source
+        assert source.contains("= \"__blood_the_imports__$symbol\"") && source == in_an_import(render(view)?.source)
+    }
+    // A function belongs to its crate.
+    assert refusal(data_view(data_fn("parse", "", WORD, "null")).replace("__blood_demo__parse", "__blood_the_imports__0parse")) == "bad view: the symbol `__blood_the_imports__0parse` is not one of `demo`"
+}
