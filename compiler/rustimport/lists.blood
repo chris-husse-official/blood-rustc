@@ -9,6 +9,14 @@
 /// Lists of tuples are in `rows.blood`. All others are data of any size, and cross in a stream.
 namespace blood.rustimport
 
+/// The element of a list that Rust gives away.
+priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
+    let name = c.field("kind")?.as_str()?
+    let scalar = blood_scalar(name)
+    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
+    scalar
+}
+
 /// An expression for the list of numbers whose three words start at `offset`.
 priv fn list_decoded(element: str, words: str, base: str, offset: u64) -> str { "std.rust.vec<$element>(${three_words(words, base, offset)})" }
 
@@ -44,12 +52,4 @@ pub fn Call.add_changed_list(mut call: Call, element: str, i: u64) {
     call.prepare("std.rust.put_list<$type>(move std.mem.take(mut $name), mut $words, 0)")
     call.pass("@ptr mut a$i: [u64]", "mut $words")
     call.settle("std.rust.change_list<$type>(mut $name, $words)")
-}
-
-/// The element of a list that Rust gives away.
-priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
-    let name = c.field("kind")?.as_str()?
-    let scalar = blood_scalar(name)
-    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
-    scalar
 }

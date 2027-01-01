@@ -159,8 +159,9 @@ pub fn Call.add_taken_object(mut call: Call, known: Known, type: str, i: u64) {
     call.pass("@ptr mut a$i: [${known.raw}]", "mut $name.cell.view_of_mut()")
 }
 
-/// An object that may be absent: see [[Call.add_optional]]. The value is gone after the call. Without one, the wrapper still needs an address: a
-/// box, since the checker lets no view leave the payload of an `Option`, and an empty box has no form of its own.
+/// An object that may be absent: see [[Call.add_optional]]. The value is gone after the call. Without one, the wrapper still
+/// needs an address: a box, since the checker lets no view leave the payload of an `Option`, and an empty box has no form of
+/// its own.
 pub fn Call.add_optional_object(mut call: Call, known: Known, p: Field, i: u64) {
     let name = call.called[i].clone()
     let short = plain_name(name)

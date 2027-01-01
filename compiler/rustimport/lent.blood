@@ -1,4 +1,4 @@
-/// Objects that Rust lends, and what a result borrows from.
+/// Objects that Rust lends: `&Obj` and `&mut Obj` in what a function gives, and the functions that take either.
 ///
 /// - What Rust lends of an object `T` is a `TRef`: its bytes as a slice that `rust_lend` made, wherever they are, and
 ///   lenders as in any value that borrows, with the one of the `&` first. It has the `&self` methods of `T`; other
@@ -6,8 +6,7 @@
 /// - What Rust lends as `&mut` is a `TMut`, with all methods of `T`. It is `linear`: `release` ends the borrow. A
 ///   `&mut self` method gets `mut` of the slot with the address, by a wrapper of its own, so the checker sees the
 ///   write and LLVM is told nothing wrong about an object that Blood only knows as an address.
-/// - A result says for each of its lifetimes which arguments it borrows from. After the call its lenders are made from
-///   those, by [[Call.lender]].
+/// - Where the lenders come from is in `borrow.blood`.
 namespace blood.rustimport
 
 /// The type of what Rust lends of the object `to`.

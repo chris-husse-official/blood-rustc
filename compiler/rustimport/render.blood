@@ -33,6 +33,10 @@
 ///
 /// Rust encodes and decodes every plain value as words, so no layout is worked out here. The only sizes are
 /// those of the storage, which the view gives.
+///
+/// Where things are: this file has the order of the source. What is asked of each kind of type is in `kinds.blood` and
+/// `words.blood`, and the answers are in a file for each kind. What no kind has for itself: `crate.blood`, `names.blood`,
+/// `call.blood` for the arguments, `given.blood` for the result, and `borrow.blood`.
 namespace blood.rustimport
 
 pub struct Rendered {
