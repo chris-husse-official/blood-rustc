@@ -41,8 +41,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
         if !lent_parts(e).is_empty() { fail bad_view("`${rust_name(f)}` fails with a borrow") }
         opaque.append_move(move need_result(krate, e)?)
     }
-    let failure_words = match failure { .Some(e) => if f.error is .Some(.Stream(_)) { 6 } else { e.words }, .None => match back { .Some(e) => words_of(krate, e), .None => 0 } }
-    let words = std.num.max(words_of(krate, f.result), failure_words)
+    let words = std.num.max(words_of(krate, f.result), failure_words(krate, f, failure, back))
     if words > 1 {
         call.before.push("let $out: [u64; $words] = [0; $words]")
         call.declared.push("@ptr mut out: [u64]")
@@ -122,4 +121,12 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
 /// `status` is 0 for a result, 1 for the error, 2 for a panic. A result of more words has the others in `out`.
 priv fn reply_source(name: str) -> str {
     "\n/// How a call ended, and the first word of what it gives.\n@repr(C) @derive(std.Copy)\npriv struct $name { priv status: u64, priv word: u64 }\n"
+}
+
+/// One value, or a tuple of several.
+priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } else { "(${std.text.join(list, ", ")})" } }
+
+/// An expression for the whole value of a result or an error, whose words are in `out`, or say there where its stream is.
+priv fn whole(mut streaming: Streaming, krate: Crate, type: TypeUse, out: str, rest: [str]) -> str fails { RustImportFault } {
+    if type is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, type, out, "", 0, rest)? }
 }

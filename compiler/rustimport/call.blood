@@ -166,3 +166,15 @@ fn Call.add_changed(mut call: Call, krate: Crate, type: TypeUse, i: u64) fails {
 priv fn wrapper_op(krate: Crate, op: str, declared: Vec<str>, symbol: str) -> str {
     "priv fn ${blood.print.escape_ident(op)}(${std.text.join(declared, ", ")}) -> ${krate.reply} = \"$symbol\""
 }
+
+/// Calls the wrapper `op`. If it waits, another thread runs Blood's other tasks meanwhile.
+priv fn put_waiting_call(op: str, passed: Vec<str>, reply: str, waits: bool, mut names: Set<str>, mut source: str) {
+    let line = "    let $reply = ${blood.print.escape_path("$SERVICE.$op")}(${std.text.join(passed, ", ")})\n"
+    if !waits {
+        source.push(line)
+        return
+    }
+    let token = fresh(mut names, "token")
+    // Rust ends a panic before it returns, so nothing gets past the last line.
+    source.push("    let $token = std.rust.wait_begins()\n$line    std.rust.wait_ends($token)\n")
+}

@@ -58,36 +58,24 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
         else { put_type(krate, known, mut source, mut ops)? }
     }
     let streaming = Streaming {}
-    for viewed in view.functions {
-        let f = named_types(krate, viewed)?
-        try {
-            put_function(krate, f, .Own, mut streaming, mut source, mut ops)?
-            // What Rust lends of an object has its methods, too: as `&` those with `&self`.
-            for by in lent_forms(krate, f)? { put_function(krate, f, by, mut streaming, mut source, mut ops)? }
-            if ending(f) is .Some(own) {
-                if view.functions.any({ other => other.owner == own.owner && other.name == own.name }) {
-                    skipped.push(Skipped { item: rust_name(own), why: "the crate has another function of this name" })
-                } else {
-                    put_function(krate, own, .Own, mut streaming, mut source, mut ops)?
-                    for by in lent_forms(krate, own)? { put_function(krate, own, by, mut streaming, mut source, mut ops)? }
-                }
-            }
-        } catch {
-            LeftOut { why } => skipped.push(Skipped { item: rust_name(f), why })
-            _ => ?
-        }
-        if f.start is .Some(start) {
-            try { put_operation(krate, f, start, mut streaming, mut source, mut ops)? } catch {
-                LeftOut { why } => skipped.push(Skipped { item: rust_name(starting(f)), why })
-                _ => ?
-            }
-        }
-    }
+    for viewed in view.functions { put_forms(krate, view, named_types(krate, viewed)?, mut streaming, mut source, mut ops, mut skipped)? }
     if view.functions.any({ f => f.start is .Some(_) }) && krate.operations is .Some(o) { put_wait_any(krate, o, mut source)? }
     put_helpers(krate, mut streaming, mut source, mut ops)?
     put_streams(krate, mut streaming, mut source, mut ops)
     put_values(krate, mut source, mut ops)?
-    // The functions above call these by names that nothing else has.
+    put_needed(krate, view, mut source)
+    if !ops.is_empty() {
+        source.push(reply_source(krate.reply))
+        source.push("\n/// The library. Rust's panics trap. Any thread may call it; its types say what may be passed there.\npub shareable extern service $SERVICE {\n")
+        if view.functions.any({ f => f.start is .Some(_) }) && krate.operations is .Some(o) { put_operation_ops(krate, o, mut ops)? }
+        for op in ops { source.push("    $op\n") }
+        source.push("}\n")
+    }
+    Rendered { source, unit_path: "${krate.name}.bview.blood", skipped }
+}
+
+/// Adds what the functions in `source` need, each once. They call it by names that nothing else has.
+priv fn put_needed(krate: Crate, view: View, mut source: str) {
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
     if lends_any(view, { part => is_place(part) || is_places(part) }) { source.push(place_source(krate)) }
     if lends_any(view, is_places) { source.push(places_source(krate)) }
@@ -99,17 +87,7 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     if source.contains("[${krate.lender}]") {
         source.push("\n/// Nothing. An empty slice of it stands for an object that has to stay as it is.\n@repr(C)\npriv struct ${krate.lender} { priv words: [u64; 1] }\n")
     }
-    if !ops.is_empty() {
-        source.push(reply_source(krate.reply))
-        source.push("\n/// The library. Rust's panics trap. Any thread may call it; its types say what may be passed there.\npub shareable extern service $SERVICE {\n")
-        if view.functions.any({ f => f.start is .Some(_) }) && krate.operations is .Some(o) { put_operation_ops(krate, o, mut ops)? }
-        for op in ops { source.push("    $op\n") }
-        source.push("}\n")
-    }
-    Rendered { source, unit_path: "${krate.name}.bview.blood", skipped }
 }
-
-// ---- what the crate has
 
 // ---- types
 
@@ -128,9 +106,34 @@ priv fn type_doc(krate: Crate, known: Known) -> str {
     else { "\n/// `${krate.name}::${known.def.name}`" }
 }
 
-// ---- words
-
 // ---- functions
+
+/// Adds all that the source has of `f`: the function, the same for what Rust lends of its object, the one that ends the states
+/// of its closures, and the one that only starts it.
+priv fn put_forms(krate: Crate, view: View, f: Function, mut streaming: Streaming, mut source: str, mut ops: Vec<str>, mut skipped: Vec<Skipped>) fails { RustImportFault } {
+    try {
+        put_function(krate, f, .Own, mut streaming, mut source, mut ops)?
+        // What Rust lends of an object has its methods, too: as `&` those with `&self`.
+        for by in lent_forms(krate, f)? { put_function(krate, f, by, mut streaming, mut source, mut ops)? }
+        if ending(f) is .Some(own) {
+            if view.functions.any({ other => other.owner == own.owner && other.name == own.name }) {
+                skipped.push(Skipped { item: rust_name(own), why: "the crate has another function of this name" })
+            } else {
+                put_function(krate, own, .Own, mut streaming, mut source, mut ops)?
+                for by in lent_forms(krate, own)? { put_function(krate, own, by, mut streaming, mut source, mut ops)? }
+            }
+        }
+    } catch {
+        LeftOut { why } => skipped.push(Skipped { item: rust_name(f), why })
+        _ => ?
+    }
+    if f.start is .Some(start) {
+        try { put_operation(krate, f, start, mut streaming, mut source, mut ops)? } catch {
+            LeftOut { why } => skipped.push(Skipped { item: rust_name(starting(f)), why })
+            _ => ?
+        }
+    }
+}
 
 /// Adds `f`, and its wrapper to `ops`. As the method of a `TRef` or a `TMut`, it takes `self` as `by` says, and a
 /// `&self` method already has its wrapper.
@@ -180,54 +183,15 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     let is_read = given.words > 0 || can_fail || (given.opaque.is_empty() && !(f.result is .Unit))
     if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
-    if given.failure is .Some(e) {
-        // Plain data comes in a stream too, where it stands in for a type of another crate.
-        let failed = if f.error is .Some(.Stream(_)) { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
-        let left = if given.held.is_empty() { "fail $failed" } else {
-            let parts = given.held.clone()
-            parts.push(".Err($failed)")
-            "return ${group(parts)}"
-        }
-        source.push("    if $reply.status == 1 { $left }\n")
-    }
-    if given.back is .Some(back) {
-        let parts = given.held.clone()
-        parts.push(".Err(${if back is .Unit { "()" } else if back is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, back, out, "", 0, given.back_rest)? }})")
-        source.push("    if $reply.status == 1 { return ${group(parts)} }\n")
-    }
+    put_failure(krate, f, given, out, mut streaming, mut source)?
+    let is_unit = f.result is .Unit
+    let result = whole(mut streaming, krate, f.result, out, given.rest)?
     if !given.held.is_empty() {
         let parts = given.held.clone()
-        let result = if f.result is .Unit { "" } else if f.result is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, f.result, out, "", 0, given.rest)? }
-        if can_fail { parts.push(".Ok(${if result == "" { "()" } else { result }})") } else if result != "" { parts.push(result) }
+        if can_fail { parts.push(".Ok($result)") } else if !is_unit { parts.push(result) }
         source.push("    ${group(parts)}\n")
-    } else if given.back is .Some(_) {
-        let result = if f.result is .Unit { "()" } else if f.result is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, f.result, out, "", 0, given.rest)? }
-        source.push("    .Ok($result)\n")
-    } else if f.result is .Stream(of) { source.push("    ${taking(mut streaming, krate, of.view(), out)?}\n") }
-    else if !(f.result is .Unit) { source.push("    ${decoded(krate, f.result, out, "", 0, given.rest)?}\n") }
+    } else if given.back is .Some(_) { source.push("    .Ok($result)\n") }
+    else if !is_unit { source.push("    $result\n") }
     source.push("}\n")
     for function in call.apart { source.push(function) }
 }
-
-/// Calls the wrapper `op`. If it waits, another thread runs Blood's other tasks meanwhile.
-priv fn put_waiting_call(op: str, passed: Vec<str>, reply: str, waits: bool, mut names: Set<str>, mut source: str) {
-    let line = "    let $reply = ${blood.print.escape_path("$SERVICE.$op")}(${std.text.join(passed, ", ")})\n"
-    if !waits {
-        source.push(line)
-        return
-    }
-    let token = fresh(mut names, "token")
-    // Rust ends a panic before it returns, so nothing gets past the last line.
-    source.push("    let $token = std.rust.wait_begins()\n$line    std.rust.wait_ends($token)\n")
-}
-
-/// An object or a list that a started operation may change: it is the operation's until that ends.
-pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fails { RustImportFault, LeftOut } {
-    if p.type is .Slice { mutable: true, element } { return call.add_taken_block(krate, p, element.view(), i)? }
-    let type = type_text(p.type)
-    call.add_taken_object(krate.known(lent_object(p.type))?, type, i)
-    type
-}
-
-/// One value, or a tuple of several.
-priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } else { "(${std.text.join(list, ", ")})" } }

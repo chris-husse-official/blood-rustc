@@ -15,3 +15,28 @@ priv fn need_failure(krate: Crate, f: Function) -> Option<Known> fails { RustImp
     let known = krate.known(name)?
     if is_plain(known.def) { .Some(known.to_owned()) } else { .None }
 }
+
+/// The lines that leave the body of `f` if the call has failed, with what else it gives back in front.
+priv fn put_failure(krate: Crate, f: Function, given: Given, out: str, mut streaming: Streaming, mut source: str) fails { RustImportFault } {
+    if given.failure is .Some(e) {
+        // Plain data comes in a stream too, where it stands in for a type of another crate.
+        let failed = if f.error is .Some(.Stream(_)) { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
+        let left = if given.held.is_empty() { "fail $failed" } else {
+            let parts = given.held.clone()
+            parts.push(".Err($failed)")
+            "return ${group(parts)}"
+        }
+        source.push("    if ${given.reply}.status == 1 { $left }\n")
+    }
+    if given.back is .Some(back) {
+        let parts = given.held.clone()
+        parts.push(".Err(${whole(mut streaming, krate, back, out, given.back_rest)?})")
+        source.push("    if ${given.reply}.status == 1 { return ${group(parts)} }\n")
+    }
+}
+
+/// How many words the error has.
+priv fn failure_words(krate: Crate, f: Function, failure: Option<Known>, back: Option<TypeUse>) -> u64 {
+    if failure is .Some(e) { return if f.error is .Some(.Stream(_)) { 6 } else { e.words } }
+    if back is .Some(e) { words_of(krate, e) } else { 0 }
+}

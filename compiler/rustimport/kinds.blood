@@ -327,3 +327,11 @@ pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, 
         .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ()
     }
 }
+
+/// An object or a list that a started operation may change: it is the operation's until that ends.
+pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fails { RustImportFault, LeftOut } {
+    if p.type is .Slice { mutable: true, element } { return call.add_taken_block(krate, p, element.view(), i)? }
+    let type = type_text(p.type)
+    call.add_taken_object(krate.known(lent_object(p.type))?, type, i)
+    type
+}
