@@ -89,9 +89,6 @@ priv struct Crate {
     priv size_of: str
 }
 
-/// A function that makes a view of the Blood type `type`, and the name for it in the source.
-priv struct LendName { priv type: str, priv name: str }
-
 /// A type of the crate, and what the source calls the things that belong to it.
 priv struct Known {
     priv def: TypeDef
@@ -150,9 +147,9 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     put_values(krate, mut source, mut ops)?
     // The functions above call these by names that nothing else has.
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { source.push(place_source(krate)) }
-    if handed_types(view).any({ type => lent_parts(type).any(is_places) }) { source.push(places_source(krate)) }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { source.push(values_source(krate)) }
+    if lends_any(view, { part => is_place(part) || is_places(part) }) { source.push(place_source(krate)) }
+    if lends_any(view, is_places) { source.push(places_source(krate)) }
+    if lends_any(view, is_lent_values) { source.push(values_source(krate)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
     if !view.exact.is_empty() && source.contains("${krate.size_of}<") { source.push(size_source(krate, view.exact)) }
@@ -175,24 +172,6 @@ priv fn reply_source(name: str) -> str {
     "\n/// How a call ended, and the first word of what it gives.\n@repr(C) @derive(std.Copy)\npriv struct $name { priv status: u64, priv word: u64 }\n"
 }
 
-/// The function that makes the empty text by which a value keeps an owner.
-priv fn text_lender(krate: Crate) -> str { for l in krate.lends { if l.type == "view str" { break l.name.clone() } } else { "" } }
-
-/// The one place where an address from Rust becomes a view.
-priv fn lend_source(l: LendName) -> str {
-    """
-
-/// What Rust lends at `address`, which is a part of what `owner` holds: `owner` stays as it is while the view lives.
-priv fn ${l.name}<O: ?std.Discard>(owner: O, address: u64, length: u64) -> ${l.type} from { owner } = @intrinsic("rust_lend")
-
-"""
-}
-
-/// For a borrow that may come from either of two owners.
-priv fn lent_by_both_source(name: str) -> str {
-    "\n/// Nothing, as long as `a` and `b` stay as they are.\npriv fn $name(a: str, b: str) -> view str from { a, b } { if a.is_empty() { a } else { b } }\n"
-}
-
 // ---- what the crate has
 
 priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
@@ -212,9 +191,9 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         index.insert(t.clone(), i)
         heads.insert(t.clone())
     }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { heads.insert(PLACE.clone()) }
-    if handed_types(view).any({ type => lent_parts(type).any(is_places) }) { heads.insert(PLACES.clone()) }
-    if handed_types(view).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { heads.insert(VALUES.clone()) }
+    if lends_any(view, { part => is_place(part) || is_places(part) }) { heads.insert(PLACE.clone()) }
+    if lends_any(view, is_places) { heads.insert(PLACES.clone()) }
+    if lends_any(view, is_lent_values) { heads.insert(VALUES.clone()) }
     for f in view.functions {
         let .Some(start) = f.start else { continue }
         if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
@@ -256,7 +235,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     let lends: Vec<LendName> = [LendName { type: "[$lender]", name: lender_of.clone() }]
     // What a value keeps of its owner is an empty text.
     let lent: Vec<TypeUse> = [.Text]
-    for handed in handed_types(view) { for part in lent_parts(handed) { if !(part is .Ref { .. } || is_value_slice(part) || is_places(part)) { lent.push(part.clone()) } } }
+    for handed in handed_types(view) { for part in lent_parts(handed) { if is_block(part) { lent.push(part.clone()) } } }
     for type in lent {
         let text = result_text(type)
         if lends.any({ l => l.type == text }) { continue }
@@ -407,7 +386,7 @@ priv fn type_text(type: TypeUse) -> str {
         .Scalar(name) => name.clone()
         .Text => "str"
         .Ordering => "std.Ordering"
-        .Slice { element, .. } => "[${type_text(element.view())}]"
+        .Slice { element, .. } => block_text(element.view())
         .Ref { to, .. } => type_text(to.view())
         .OwnedText => "str"
         .OwnedList { element } => "std.Vec<$element>"
@@ -440,8 +419,7 @@ priv fn type_text(type: TypeUse) -> str {
 priv fn result_text(type: TypeUse) -> str {
     match type {
         .Text => "view str"
-        .Slice { mutable: true, element } => "$PLACES<${type_text(element.view())}>"
-        .Slice { element, .. } if is_value_slice(type) => "$VALUES<${type_text(element.view())}>"
+        .Slice { mutable, element } => slice_result_text(mutable, element.view())
         .Option(some) => "std.Option<${result_text(some.view())}>"
         .Ref { mutable, to } if to.view() is .Element(_) => if mutable { "$PLACE<${type_text(to.view())}>" } else { "view ${type_text(to.view())}" }
         .Parts { name, variants } => parts_text(name, variants)
@@ -465,8 +443,8 @@ priv fn word_at(base: str, offset: u64) -> str {
 priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     match type {
         .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
-        .Slice { .. } if is_value_slice(type) || is_places(type) => 3
-        .Text | .Slice { .. } => 2
+        .Text => 2
+        .Slice { mutable, element } => slice_words(mutable, element.view())
         .OwnedText | .OwnedList { .. } | .ElementList(_) | .Rows(_) => 3
         .Element(_) => ELEMENT_WORDS
         // Where the words and the texts are.
@@ -507,13 +485,8 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
             _ => rest[0].clone()
         }
-        .Slice { .. } if is_places(type) => "$PLACES { address: $word, count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], pin: std.Linear.new(), lender_0: ${rest[0]} }"
-        .Slice { .. } if is_value_slice(type) => "$VALUES { address: $word, count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], lender_0: ${rest[0]} }"
-        .Text | .Slice { .. } => {
-            let text = result_text(type)
-            let lend = for l in krate.lends { if l.type == text { break l.name.clone() } } else { "" }
-            "$lend(${rest[0]}, $word, $words[${word_at(base, offset + 1)}])"
-        }
+        .Text => lent_block(krate, "view str", words, base, offset, rest[0])
+        .Slice { mutable, element } => slice_decoded(krate, mutable, element.view(), words, base, offset, rest[0])
         .Element(name) => "std.rust.take<${blood.print.escape_ident(name)}>($words, ${word_at(base, offset)})"
         .Rows(row) => taken_rows(krate, row.view(), words, base, offset)?
         .ElementList(name) => "std.rust.take_list<${blood.print.escape_ident(name)}>($words, ${word_at(base, offset)})"
@@ -731,7 +704,7 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
         let lenders: Vec<str> = []
         for n in first..first + counts[i] {
             // Ownership analysis wants a returned view to come from a call or a parameter, and not from a literal.
-            lenders.push(if !is_object && lent_object(parts[i]) == "" && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { Call.lender(call, krate, f, f.borrows[n], is_object || parts[i] is .Ref { .. } || is_value_slice(parts[i]) || is_places(parts[i]))? })
+            lenders.push(if !is_object && lent_object(parts[i]) == "" && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { Call.lender(call, krate, f, f.borrows[n], is_object || !is_block(parts[i]))? })
         }
         first += counts[i]
         if !is_object {
@@ -870,18 +843,8 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             if is_plain(known.def) { [] } else { [known.to_owned()] }
         }
         .Text => []
-        .Slice { mutable: true, element } => {
-            need_places(krate)?
-            if element.view() is .Element(_) { return [] }
-            need_element(krate, "returns a slice", element.view())?
-            []
-        }
-        .Slice { .. } if is_value_slice(type) => {
-            need_values(krate)?
-            []
-        }
-        .Slice { element, .. } => {
-            need_element(krate, "returns a slice", element.view())?
+        .Slice { mutable, element } => {
+            need_slice(krate, mutable, element.view())?
             []
         }
         .Ref { mutable, to } => {
@@ -917,14 +880,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
     match p.type {
         .Scalar(name) => call.add_scalar(name, i)
         .Text | .OwnedText => call.add_text(krate, i)
-        .Slice { mutable, element } if is_value_slice(p.type) => call.add_value_slice(element.view(), i, mutable)
-        .Slice { mutable, element } => {
-            need_element(krate, "takes the slice `${p.name}`", element.view())?
-            let mode = if mutable { "mut " } else { "" }
-            call.params.push("$mode$name: $type")
-            call.declared.push("@ptr ${mode}a$i: $type, a${i}_len: u64")
-            call.passed.push("$mode$name, $name.len()")
-        }
+        .Slice { mutable, element } => call.add_slice(krate, p, mutable, element.view(), i)?
         .OwnedList { element } => call.add_list(element, i)
         .Closure(c) => Call.add_closure(mut call, krate, c.view(), i, mut streaming)?
         .Stream(of) => call.add_streamed(krate, of.view(), i, mut streaming)?
@@ -991,18 +947,7 @@ priv fn changes_a_copy(p: Field) -> LeftOut { LeftOut { why: "changes `${p.name}
 
 /// An object or a list that a started operation may change: it is the operation's until that ends.
 pub fn Call.add_taken(mut call: Call, krate: Crate, p: Field, i: u64) -> str fails { RustImportFault, LeftOut } {
-    let name = call.called[i].clone()
-    if p.type is .Slice { mutable: true, element } {
-        need_element(krate, "takes the slice `${p.name}`", element.view())?
-        let type = "std.Vec<${type_text(element.view())}>"
-        call.params.push("move $name: $type")
-        call.declared.push("@ptr mut a$i: ${type_text(p.type)}, a${i}_len: u64")
-        // The list cannot say how long it is while it is lent.
-        let len = fresh(mut call.names, "${plain_name(name)}_len")
-        call.before.push("let $len = $name.len()")
-        call.passed.push("mut $name, $len")
-        return type
-    }
+    if p.type is .Slice { mutable: true, element } { return call.add_taken_block(krate, p, element.view(), i)? }
     let type = type_text(p.type)
     call.add_taken_object(krate.known(lent_object(p.type))?, type, i)
     type
@@ -1013,13 +958,3 @@ priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } el
 
 /// `name` without the `r#` that lets it be a name.
 priv fn plain_name(name: str) -> str { blood.codec.normalize_raw_ident_path(name) }
-
-/// Rust and Blood read the elements of a slice in place, so they are scalars or laid out as in C.
-priv fn need_element(krate: Crate, what: str, element: TypeUse) fails { RustImportFault, LeftOut } {
-    let fits = match element {
-        .Scalar(_) => true
-        .Named { name, .. } => is_c_struct(krate, krate.known(name)?.def)
-        _ => false
-    }
-    if !fits { fail LeftOut { why: "$what, whose elements Blood lays out differently" } }
-}

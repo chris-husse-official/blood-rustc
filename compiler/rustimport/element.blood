@@ -124,54 +124,6 @@ priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
     std.text.join(parts, " | ")
 }
 
-/// What a `&mut` of a value is in Blood.
-priv const PLACE: str = "Place"
-
-/// Whether `type` is a `&mut` of a value of a type parameter.
-priv fn is_place(type: TypeUse) -> bool { type is .Ref { mutable: true, to } && to.view() is .Element(_) }
-
-/// It is `linear`, like what Rust lends of an object: only of such a one does the checker know that there is no copy,
-/// and that no view of the value lives when it changes. Whatever changes the value ends the place, so few have to be
-/// released.
-priv fn place_source(krate: Crate) -> str {
-    let lender = text_lender(krate)
-    let end = "    let $PLACE { address, pin, lender_0: _ } = move this\n    std.Linear.consume(move pin)\n"
-    """
-
-/// A value that stays in Rust, to look at and to change there, once: [[$PLACE.with]] takes any number of changes.
-pub struct $PLACE<T: $HELD> {
-    priv address: u64
-    priv pin: std.Linear
-    priv lender_0: view str
-}
-
-/// The value as it is.
-pub fn $PLACE.get<T: $TAKEN>(this: $PLACE<T>) -> view T from { this } { std.rust.lent<T, str>($lender(this, 0, 0), this.address) }
-
-/// Puts another value there, and ends the one before.
-pub fn $PLACE.set<T: $TAKEN>(move this: $PLACE<T>, move value: T) {
-$end    std.Ends.end<T>(move std.rust.replace_at<T>(address, move value))
-}
-
-/// Puts another value there, and gives back the one before.
-pub fn $PLACE.replace<T: $TAKEN>(move this: $PLACE<T>, move value: T) -> T {
-$end    std.rust.replace_at<T>(address, move value)
-}
-
-/// Lets `change` change the value where it is, without a copy.
-@inline
-pub fn $PLACE.with<T: $TAKEN, R: ?std.Discard>(move this: $PLACE<T>, change: (mut T) -> R from { change } fails E) -> R fails E {
-$end    std.rust.change_at<T, R>(address, change)?
-}
-
-/// Leaves the value as it is.
-pub fn $PLACE.release<T: $TAKEN>(move this: $PLACE<T>) {
-    let $PLACE { address: _, pin, lender_0: _ } = move this
-    std.Linear.consume(move pin)
-}
-"""
-}
-
 /// The function that does for a value with `needs` what Rust asks. Each set of needs has one.
 priv fn glue_name(needs: Vec<str>) -> str { std.text.join(["${need}_" for need in needs], "") }
 

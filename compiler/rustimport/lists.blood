@@ -1,26 +1,13 @@
-/// Lists of values of a type parameter: `Vec<T>`, `&[T]` and `&mut [T]`.
+/// Lists by value: `Vec<u64>`, and `Vec<T>` of a type parameter, which may be a `&mut` too.
 ///
-/// Such a list is one of Blood's own on this side. In Rust each value has the address of its glue in front, so the values
-/// move to a list of Rust's and back, all in one call of the glue: see `std/rust/any_lists.blood`. What becomes of them:
+/// - A list of numbers that Rust gives away becomes Blood's with its buffer: `std.rust.vec` takes it over from three words.
+///   As an argument it is lent for the call, and Rust makes its own.
+/// - In Rust each value of a type parameter has the address of its glue in front, so the values move to a list of Rust's and
+///   back, all in one call of the glue: see `std/rust/any_lists.blood`. Of a `Vec<T>` Rust owns the values. The words of the
+///   parameter say where they are, and the list is gone.
 ///
-/// - Of a `Vec<T>` Rust owns the values. The words of the parameter say where they are, and the list is gone.
-/// - A `&[T]` is a copy of their bits, for one call. Nothing that Rust gives back can borrow from it: the driver sees to
-///   that.
-/// - The values of a `&mut [T]` are Rust's during the call. They are back when it ends, also if it panics.
-/// - A `&[T]` that Rust lends stays where it is, as [[VALUES]].
+/// Lists of tuples are in `rows.blood`. All others are data of any size, and cross in a stream.
 namespace blood.rustimport
-
-/// What a `&[T]` is that Rust lends.
-priv const VALUES: str = "Values"
-
-/// What a `&mut` slice is that Rust lends, of values of a type parameter or of what both languages have as themselves.
-priv const PLACES: str = "Places"
-
-/// Whether `type` is one. As a parameter such a slice is Blood's own.
-priv fn is_places(type: TypeUse) -> bool { type is .Slice { mutable: true, .. } }
-
-/// Whether `type` is a slice of values of a type parameter.
-priv fn is_value_slice(type: TypeUse) -> bool { type is .Slice { element, .. } && element.view() is .Element(_) }
 
 /// Whether a value of the type is, or has in it, a list of such values.
 priv fn has_list(type: TypeUse) -> bool {
@@ -42,156 +29,16 @@ priv fn asks_for_lists(view: View) -> bool { view.functions.any({ f => has_list(
 /// What the glue does then, by the numbers in the driver's `erased.rs`.
 priv const LIST_GLUE: str = "        6 => std.rust.fill_list<T>(a, b)\n        7 => std.rust.empty_list<T>(a, b)\n        8 => std.rust.give_list<T>(a, b)\n        9 => std.rust.end_list<T>(a)\n"
 
-/// Refuses a crate that has something else of the names.
-priv fn need_places(krate: Crate) fails { LeftOut } {
-    for name in [PLACES, PLACE] {
-        if krate.index.contains(name) { fail LeftOut { why: "returns a `&mut` slice, for which Blood needs the name `$name`, and the crate has a type of that name" } }
-    }
-}
-
-/// Refuses a crate that has something else of the name.
-priv fn need_values(krate: Crate) fails { LeftOut } {
-    if krate.index.contains(VALUES) { fail LeftOut { why: "returns a slice of values, for which Blood needs the name `$VALUES`, and the crate has a type of that name" } }
-}
-
-/// It is `linear` for the reasons that a [[PLACE]] is. One place at a time comes out of it: nobody can use the list while it
-/// lives.
-priv fn places_source(krate: Crate) -> str {
-    let lender = text_lender(krate)
-    """
-
-/// Values that stay in Rust, one behind the other, to look at and to change there.
-pub struct $PLACES<T: $HELD> {
-    priv address: u64
-    priv count: u64
-    /// How many bytes one is after the other.
-    priv step: u64
-    priv pin: std.Linear
-    priv lender_0: view str
-}
-
-/// How many there are, or are left.
-@inline
-pub fn $PLACES.len<T: $TAKEN>(this: $PLACES<T>) -> u64 { this.count }
-
-/// Whether there is none.
-@inline
-pub fn $PLACES.is_empty<T: $TAKEN>(this: $PLACES<T>) -> bool { this.count == 0 }
-
-/// The value number `at` as it is. It has to be there.
-@inline
-pub fn $PLACES.get<T: $TAKEN>(this: $PLACES<T>, at: u64) -> view T from { this } {
-    std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, this.step)
-}
-
-/// The place of the value number `at`, which has to be there.
-@inline
-pub fn $PLACES.at<T: $TAKEN>(move this: $PLACES<T>, at: u64) -> $PLACE<T> from { this } {
-    assert at < this.count
-    let $PLACES { address, count: _, step, pin, lender_0 } = move this
-    $PLACE { address: address + at * step, pin, lender_0 }
-}
-
-/// The place of the first value, which is none of the others from then on.
-@inline
-pub fn $PLACES.next<T: $TAKEN>(mut this: $PLACES<T>) -> std.Option<$PLACE<T>> from { this } {
-    if this.count == 0 { return .None }
-    let address = this.address
-    this.address += this.step
-    this.count -= 1
-    .Some($PLACE { address, pin: std.Linear.new(), lender_0: $lender(this, 0, 0) })
-}
-
-/// Puts `value` in the place number `at`, which has to be there, and ends the one before.
-@inline
-pub fn $PLACES.set<T: $TAKEN>(mut this: $PLACES<T>, at: u64, move value: T) {
-    assert at < this.count
-    std.Ends.end<T>(move std.rust.replace_at<T>(this.address + at * this.step, move value))
-}
-
-/// Leaves the values that are left as they are.
-pub fn $PLACES.release<T: $TAKEN>(move this: $PLACES<T>) {
-    let $PLACES { address: _, count: _, step: _, pin, lender_0: _ } = move this
-    std.Linear.consume(move pin)
-}
-"""
-}
-
-/// It borrows, so nobody can keep it for longer than what lends it stays as it is.
-priv fn values_source(krate: Crate) -> str {
-    let lender = text_lender(krate)
-    """
-
-/// Values that stay in Rust, one behind the other, to look at. A `for` over them takes them one by one.
-pub struct $VALUES<T: $HELD> {
-    priv address: u64
-    priv count: u64
-    /// How many bytes one is after the other.
-    priv step: u64
-    priv lender_0: view str
-}
-
-/// How many there are, or are left.
-@inline
-pub fn $VALUES.len<T: $TAKEN>(this: $VALUES<T>) -> u64 { this.count }
-
-/// Whether there is none.
-@inline
-pub fn $VALUES.is_empty<T: $TAKEN>(this: $VALUES<T>) -> bool { this.count == 0 }
-
-/// The value number `at`, which has to be there.
-@inline
-pub fn $VALUES.get<T: $TAKEN>(this: $VALUES<T>, at: u64) -> view T from { this } {
-    std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, this.step)
-}
-
-/// The first value, which is none of the others from then on.
-@inline
-pub fn $VALUES.next<T: $TAKEN>(mut this: $VALUES<T>) -> std.Option<view T> from { this } {
-    if this.count == 0 { return .None }
-    let address = this.address
-    this.address += this.step
-    this.count -= 1
-    .Some(std.rust.lent_of<T, str>($lender(this, 0, 0), address, 1, 0, this.step))
-}
-
-/// Copies of all.
-pub fn $VALUES.to_vec<T: std.Clone + $BOUNDS>(this: $VALUES<T>) -> std.Vec<T> { [std.rust.copy_of<T>(this.get(i)) for i in 0..this.count] }
-"""
-}
-
-/// A slice that Rust gets as a list of its own, for one call. `mut` if Rust may change it.
-pub fn Call.add_value_slice(mut call: Call, element: TypeUse, i: u64, mutable: bool) {
-    let name = call.called[i].clone()
-    let type = type_text(element)
-    call.params.push("${if mutable { "mut " } else { "" }}$name: [$type]")
-    call.declared.push("a$i: u64, a${i}_len: u64")
-    call.passed.push(if mutable { "std.rust.address_to_change<$type>(mut $name), $name.len()" } else { "std.rust.address_of<$type>($name), $name.len()" })
-    call.after.push("std.rust.hold<[$type]>($name)")
-}
-
-/// The same for one that may be absent.
-pub fn Call.add_optional_slice(mut call: Call, element: TypeUse, i: u64) {
-    let name = call.called[i].clone()
-    let type = type_text(element)
-    call.params.push("$name: std.Option<[$type]>")
-    call.declared.push("a${i}_some: bool, a$i: u64, a${i}_len: u64")
-    // A local for the slice would have to be consumed, for all that the checker knows about its values.
-    call.passed.push("$name is .Some(_), std.rust.address_if_some<$type>($name), std.rust.len_if_some<$type>($name)")
-    call.after.push("std.rust.hold<std.Option<[$type]>>($name)")
-}
-
 /// A list that Rust may change in any way: it is Rust's during the call, and the caller's variable is what Rust makes of it.
 pub fn Call.add_changed_list(mut call: Call, element: str, i: u64) {
     let name = call.called[i].clone()
-    let words = fresh(mut call.names, "${plain_name(name)}_words")
+    let words = call.local("${plain_name(name)}_words")
     let type = blood.print.escape_ident(element)
-    call.params.push("mut $name: std.Vec<$type>")
-    call.before.push("let $words: [u64; 3] = [0; 3]")
-    call.before.push("std.rust.put_list<$type>(move std.mem.take(mut $name), mut $words, 0)")
-    call.declared.push("@ptr mut a$i: [u64]")
-    call.passed.push("mut $words")
-    call.after.push("std.rust.change_list<$type>(mut $name, $words)")
+    call.take("mut $name: std.Vec<$type>")
+    call.prepare("let $words: [u64; 3] = [0; 3]")
+    call.prepare("std.rust.put_list<$type>(move std.mem.take(mut $name), mut $words, 0)")
+    call.pass("@ptr mut a$i: [u64]", "mut $words")
+    call.settle("std.rust.change_list<$type>(mut $name, $words)")
 }
 
 /// An expression for the list of numbers whose three words start at `offset`.

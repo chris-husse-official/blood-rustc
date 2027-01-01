@@ -1,15 +1,189 @@
-/// Slices.
+/// Slices. The one word of Rust is four things on this side:
+///
+/// - A **block**: `&[u64]`, or `&[Point]` for a struct that has the layout of C. Both languages read it in place, so it is a
+///   slice here as well, also where Rust lends it. As a parameter, a `&mut` of one is a block too.
+/// - **[[VALUES]]**: a `&[T]` of a type parameter that Rust lends. It stays where it is, and each value is a view.
+/// - **Places**: a `&mut` slice that Rust lends, to change what is in it there: see `place.blood`.
+/// - A **value slice**: a parameter that is a `&[T]` or a `&mut [T]`. In Rust each value has the address of its glue in front,
+///   so Rust gets a list of its own, for one call. For a `&[T]` that is a copy of the bits, and nothing that Rust gives back
+///   can borrow from it: the driver sees to that. With `&mut` the values are Rust's during the call, and back when it ends,
+///   also if it panics.
 namespace blood.rustimport
 
-/// A `&[u64]` that may be absent: see [[Call.add_optional]].
+/// What a slice is that Rust lends.
+@derive(Copy)
+priv enum LentSlice { Block, Values, Places }
+
+priv fn lent_slice(mutable: bool, element: TypeUse) -> LentSlice { if mutable { .Places } else if element is .Element(_) { .Values } else { .Block } }
+
+/// Whether `type` is a slice of values of a type parameter.
+priv fn is_value_slice(type: TypeUse) -> bool { type is .Slice { element, .. } && element.view() is .Element(_) }
+
+/// Whether what Rust lends is [[VALUES]].
+priv fn is_lent_values(type: TypeUse) -> bool { type is .Slice { mutable, element } && lent_slice(mutable, element.view()) is .Values }
+
+/// The type of one that Rust lends.
+priv fn slice_result_text(mutable: bool, element: TypeUse) -> str {
+    match lent_slice(mutable, element) {
+        .Places => places_text(element)
+        .Values => "$VALUES<${type_text(element)}>"
+        .Block => block_text(element)
+    }
+}
+
+priv fn block_text(element: TypeUse) -> str { "[${type_text(element)}]" }
+
+/// Where it is and how long, and for all but a block the bytes from one value to the next.
+priv fn slice_words(mutable: bool, element: TypeUse) -> u64 { match lent_slice(mutable, element) { .Places | .Values => 3, .Block => 2 } }
+
+/// An expression for the slice in what `lender` lends, whose words start at `offset`.
+priv fn slice_decoded(krate: Crate, mutable: bool, element: TypeUse, words: str, base: str, offset: u64, lender: str) -> str {
+    match lent_slice(mutable, element) {
+        .Places => places_decoded(words, base, offset, lender)
+        .Values => "$VALUES { address: $words[${word_at(base, offset)}], count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], lender_0: $lender }"
+        .Block => lent_block(krate, block_text(element), words, base, offset, lender)
+    }
+}
+
+/// Fails if Blood can't take it: see [[need_result]].
+priv fn need_slice(krate: Crate, mutable: bool, element: TypeUse) fails { RustImportFault, LeftOut } {
+    match lent_slice(mutable, element) {
+        .Places => {
+            need_places(krate)?
+            if !(element is .Element(_)) { need_element(krate, "returns a slice", element)? }
+        }
+        .Values => need_values(krate)?
+        .Block => need_element(krate, "returns a slice", element)?
+    }
+}
+
+/// Rust and Blood read the elements of a slice in place, so they are scalars or laid out as in C.
+priv fn need_element(krate: Crate, what: str, element: TypeUse) fails { RustImportFault, LeftOut } {
+    let fits = match element {
+        .Scalar(_) => true
+        .Named { name, .. } => is_c_struct(krate, krate.known(name)?.def)
+        _ => false
+    }
+    if !fits { fail LeftOut { why: "$what, whose elements Blood lays out differently" } }
+}
+
+// ---- as an argument
+
+/// The parameter `p`, a slice.
+pub fn Call.add_slice(mut call: Call, krate: Crate, p: Field, mutable: bool, element: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    if !(element is .Element(_)) { call.add_block(krate, p, mutable, element, i)? }
+    else if mutable { call.add_changed_slice(element, i) }
+    else { call.add_value_slice(element, i) }
+}
+
+/// A block, which Rust reads in place, or changes there.
+pub fn Call.add_block(mut call: Call, krate: Crate, p: Field, mutable: bool, element: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    need_element(krate, "takes the slice `${p.name}`", element)?
+    let (name, type) = (call.called[i].clone(), block_text(element))
+    let mode = if mutable { "mut " } else { "" }
+    call.take("$mode$name: $type")
+    call.pass("@ptr ${mode}a$i: $type, a${i}_len: u64", "$mode$name, $name.len()")
+}
+
+/// A block that may be absent: see [[Call.add_optional]].
 pub fn Call.add_optional_block(mut call: Call, krate: Crate, p: Field, mutable: bool, element: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
     if mutable { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }
     need_element(krate, "takes the slice `${p.name}`", element)?
     let name = call.called[i].clone()
     let held = call.local("${plain_name(name)}_slice")
-    let type = "[${type_text(element)}]"
+    let type = block_text(element)
     call.take("$name: std.Option<$type>")
     call.prepare("let $held = $name ?? []")
     call.pass("@ptr a$i: $type, a${i}_len: u64", "$held, $held.len()")
     if lends { call.add_lender(name, "${text_lender(krate)}(some, 0, 0)", Source { param: i, lifetime: .None }) }
+}
+
+/// Values that Rust only looks at.
+pub fn Call.add_value_slice(mut call: Call, element: TypeUse, i: u64) {
+    let (name, type) = (call.called[i].clone(), type_text(element))
+    call.take("$name: [$type]")
+    call.pass("a$i: u64, a${i}_len: u64", "std.rust.address_of<$type>($name), $name.len()")
+    call.settle("std.rust.hold<[$type]>($name)")
+}
+
+/// The same for ones that may be absent.
+pub fn Call.add_optional_slice(mut call: Call, element: TypeUse, i: u64) {
+    let (name, type) = (call.called[i].clone(), type_text(element))
+    call.take("$name: std.Option<[$type]>")
+    // A local for the slice would have to be consumed, for all that the checker knows about its values.
+    call.pass("a${i}_some: bool, a$i: u64, a${i}_len: u64", "$name is .Some(_), std.rust.address_if_some<$type>($name), std.rust.len_if_some<$type>($name)")
+    call.settle("std.rust.hold<std.Option<[$type]>>($name)")
+}
+
+/// Values that Rust may change.
+pub fn Call.add_changed_slice(mut call: Call, element: TypeUse, i: u64) {
+    let (name, type) = (call.called[i].clone(), type_text(element))
+    call.take("mut $name: [$type]")
+    call.pass("a$i: u64, a${i}_len: u64", "std.rust.address_to_change<$type>(mut $name), $name.len()")
+    call.settle("std.rust.hold<[$type]>($name)")
+}
+
+/// A block that a started operation may change, so a list that is the operation's until that ends. Gives its type.
+pub fn Call.add_taken_block(mut call: Call, krate: Crate, p: Field, element: TypeUse, i: u64) -> str fails { RustImportFault, LeftOut } {
+    need_element(krate, "takes the slice `${p.name}`", element)?
+    let (name, type) = (call.called[i].clone(), "std.Vec<${type_text(element)}>")
+    call.take("move $name: $type")
+    // The list cannot say how long it is while it is lent.
+    let len = call.local("${plain_name(name)}_len")
+    call.prepare("let $len = $name.len()")
+    call.pass("@ptr mut a$i: ${type_text(p.type)}, a${i}_len: u64", "mut $name, $len")
+    type
+}
+
+// ---- values that Rust lends
+
+/// What a `&[T]` is that Rust lends.
+priv const VALUES: str = "Values"
+
+/// Refuses a crate that has something else of the name.
+priv fn need_values(krate: Crate) fails { LeftOut } {
+    if krate.index.contains(VALUES) { fail LeftOut { why: "returns a slice of values, for which Blood needs the name `$VALUES`, and the crate has a type of that name" } }
+}
+
+/// It borrows, so nobody can keep it for longer than what lends it stays as it is.
+priv fn values_source(krate: Crate) -> str {
+    let lender = text_lender(krate)
+    """
+
+/// Values that stay in Rust, one behind the other, to look at. A `for` over them takes them one by one.
+pub struct $VALUES<T: $HELD> {
+    priv address: u64
+    priv count: u64
+    /// How many bytes one is after the other.
+    priv step: u64
+    priv lender_0: view str
+}
+
+/// How many there are, or are left.
+@inline
+pub fn $VALUES.len<T: $TAKEN>(this: $VALUES<T>) -> u64 { this.count }
+
+/// Whether there is none.
+@inline
+pub fn $VALUES.is_empty<T: $TAKEN>(this: $VALUES<T>) -> bool { this.count == 0 }
+
+/// The value number `at`, which has to be there.
+@inline
+pub fn $VALUES.get<T: $TAKEN>(this: $VALUES<T>, at: u64) -> view T from { this } {
+    std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, this.step)
+}
+
+/// The first value, which is none of the others from then on.
+@inline
+pub fn $VALUES.next<T: $TAKEN>(mut this: $VALUES<T>) -> std.Option<view T> from { this } {
+    if this.count == 0 { return .None }
+    let address = this.address
+    this.address += this.step
+    this.count -= 1
+    .Some(std.rust.lent_of<T, str>($lender(this, 0, 0), address, 1, 0, this.step))
+}
+
+/// Copies of all.
+pub fn $VALUES.to_vec<T: std.Clone + $BOUNDS>(this: $VALUES<T>) -> std.Vec<T> { [std.rust.copy_of<T>(this.get(i)) for i in 0..this.count] }
+"""
 }

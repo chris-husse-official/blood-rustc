@@ -66,10 +66,3 @@ pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, 
         .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ()
     }
 }
-
-/// Names what the result borrows from the optional `name`: `lender`, which names the value in it `some`.
-pub fn Call.add_lender(mut call: Call, name: str, lender: str, source: Source) {
-    let kept = call.local("${plain_name(name)}_lender_${source.lifetime ?? 0}")
-    call.prepare("let $kept: view str = if $name is .Some(some) { $lender } else { \"\" }")
-    call.passed_on.push((source, kept))
-}
