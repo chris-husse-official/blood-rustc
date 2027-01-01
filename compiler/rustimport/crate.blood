@@ -5,7 +5,7 @@ namespace blood.rustimport
 /// Why the item being rendered has no place in the source.
 priv struct LeftOut { priv why: str }
 
-priv struct Crate {
+struct Crate {
     priv name: str
     priv types: Vec<Known>
     /// Where each type is in `types`.

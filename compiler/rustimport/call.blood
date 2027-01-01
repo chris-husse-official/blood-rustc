@@ -13,7 +13,7 @@ priv const REGISTER_WORDS: u64 = 4
 ///
 /// A kind adds its part with [[Call.take]], [[Call.pass]], [[Call.prepare]], [[Call.settle]] and [[Call.pass_on]]. The fields
 /// behind these have what only one part of the renderer writes.
-priv struct Call {
+struct Call {
     /// Every name in the body so far: see [[Call.local]].
     priv names: Set<str>
     /// The parameters in Blood: see [[Call.take]].

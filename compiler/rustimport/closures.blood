@@ -125,7 +125,7 @@ priv fn is_moved(krate: Crate, type: TypeUse) -> bool {
 }
 
 /// What the literal around a closure consists of.
-priv struct Literal {
+struct Literal {
     /// The parameters of the callback, all words.
     priv words: Vec<str>
     priv lines: Vec<str>

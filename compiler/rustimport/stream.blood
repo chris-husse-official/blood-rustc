@@ -38,7 +38,7 @@ priv struct StreamNames {
 }
 
 /// The readers and writers in the source so far, and those it still lacks.
-priv struct Streaming {
+struct Streaming {
     /// The types whose methods are wanted, by the name of the method.
     priv wanted: Vec<Wanted> = []
     priv known: Set<str> = Set.new()

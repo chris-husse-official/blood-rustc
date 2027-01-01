@@ -21,7 +21,7 @@ namespace blood.rustimport
 ///
 /// `is_exact` says that Rust has the exact types of the view as themselves there. It is the same for all types and functions
 /// that a value can go through.
-priv struct Element { priv name: str, priv needs: Vec<str>, priv is_exact: bool }
+struct Element { priv name: str, priv needs: Vec<str>, priv is_exact: bool }
 
 /// The bounds that all type parameters have.
 priv const BOUNDS: str = "std.Portable + std.Shareable + std.Storable"
