@@ -1,0 +1,13 @@
+/// Which refusals are about an item that a Rust crate has and its import lacks.
+namespace blood.drive
+
+test "a refusal names the type of a method that is not imported" {
+    let missing = NotImported { item: "rx::List::sort", name: "rx.List.sort", why: "it needs `T: Ord`" }
+    for type in ["rx.List", "rx.List<u64>", "rx.ListRef", "rx.ListRef<(str, u64)>", "rx.ListMut<str>"] {
+        assert missing.meant("no method `.sort` on `$type`", "all.sort()")
+    }
+    for type in ["rx.Lists", "ry.List<u64>", "rx.ListReference", "arx.List"] {
+        assert !missing.meant("no method `.sort` on `$type`", "all.sort()")
+    }
+    assert !missing.meant("no method `.sorted` on `rx.List<u64>`", "all.sorted()")
+}
