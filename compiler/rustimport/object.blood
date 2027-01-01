@@ -107,6 +107,15 @@ priv fn object_in(known: Known, slot: str, lenders: [str]) -> str {
 /// Whether the type `name` is one.
 priv fn is_opaque(krate: Crate, name: str) -> bool { krate.index.lookup(name) is .Some(i) && !is_plain(krate.types[i].def) }
 
+/// Passes the place where Rust puts an object that it gives, which the wrapper calls `own`. Gives the local for it.
+pub fn Call.add_slot(mut call: Call, known: Known, own: str) -> str {
+    let slot = call.local("slot")
+    call.prepare("let $slot = ${empty_storage(known)}")
+    if known.def.kind is .Object { .. } { call.pass("@ptr mut $own: [${known.raw}]", "mut $slot.view_of_mut()") }
+    else { call.pass("mut $own: ${known.raw}", "mut $slot") }
+    slot
+}
+
 // ---- as an argument
 
 /// An object by value.

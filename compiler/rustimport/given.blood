@@ -32,8 +32,8 @@ priv struct Given {
 /// Makes room for the result and passes it to the wrapper, which has that in front of the arguments. The parameters of
 /// `f` have their names already. After they are added, [[Call.tie_result]] says the rest.
 pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails { RustImportFault, LeftOut } {
-    let out = fresh(mut call.names, "out")
-    let reply = fresh(mut call.names, "reply")
+    let out = call.local("out")
+    let reply = call.local("reply")
     let opaque = need_result(krate, f.result)?
     let failure = need_failure(krate, f)?
     let back: Option<TypeUse> = if failure is .None { f.error.clone() } else { .None }
@@ -43,40 +43,22 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
     }
     let words = std.num.max(words_of(krate, f.result), failure_words(krate, f, failure, back))
     if words > 1 {
-        call.before.push("let $out: [u64; $words] = [0; $words]")
-        call.declared.push("@ptr mut out: [u64]")
-        call.passed.push("mut $out")
+        call.prepare("let $out: [u64; $words] = [0; $words]")
+        call.pass("@ptr mut out: [u64]", "mut $out")
     }
     let slots: Vec<str> = []
-    for known in opaque {
-        let slot = fresh(mut call.names, "slot")
-        let own = if slots.is_empty() { "slot" } else { "slot${slots.len()}" }
-        call.before.push("let $slot = ${empty_storage(known)}")
-        if known.def.kind is .Object { .. } {
-            call.declared.push("@ptr mut $own: [${known.raw}]")
-            call.passed.push("mut $slot.view_of_mut()")
-        } else {
-            call.declared.push("mut $own: ${known.raw}")
-            call.passed.push("mut $slot")
-        }
-        slots.push(slot)
-    }
+    for known in opaque { slots.push(call.add_slot(known, if slots.is_empty() { "slot" } else { "slot${slots.len()}" })) }
     let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
     Given { words, out, reply, opaque, slots, rest: [], failure, back, back_rest: [], returns: "", fails_with, held: [] }
 }
 
 /// Adds what the words of the result don't say: what is in the slot, and what a borrow comes from.
 pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) fails { RustImportFault, LeftOut } {
-    // How many lifetimes each part has.
     let parts = given_parts(krate, f.result)
     let counts: Vec<u64> = []
+    for part in parts { counts.push(lifetimes_of(krate, part)?) }
     let count: u64 = 0
-    for part in parts {
-        let own: u64 = if part is .Named { name, .. } { krate.known(name)?.def.lifetimes }
-            else if lent_object(part) != "" { krate.known(lent_object(part))?.def.lifetimes + 1 } else { 1 }
-        counts.push(own)
-        count += own
-    }
+    for own in counts { count += own }
     if f.borrows.len() != count {
         if given.opaque.len() > 0 { fail LeftOut { why: "returns a `${given.opaque[0].def.name}` without saying what it borrows from" } }
         fail LeftOut { why: "returns a borrow without saying what it borrows from" }
@@ -116,6 +98,12 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
         " from { ${call.called[f.borrows[0][0].param]} }"
     } else { "" }
     given.returns = " -> ${result_text(f.result)}$from"
+}
+
+/// How many lifetimes one of [[given_parts]] has: those of an object, and the one of a borrow.
+priv fn lifetimes_of(krate: Crate, part: TypeUse) -> u64 fails { RustImportFault, LeftOut } {
+    if part is .Named { name, .. } { return krate.known(name)?.def.lifetimes }
+    if lent_object(part) != "" { krate.known(lent_object(part))?.def.lifetimes + 1 } else { 1 }
 }
 
 /// `status` is 0 for a result, 1 for the error, 2 for a panic. A result of more words has the others in `out`.

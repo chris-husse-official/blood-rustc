@@ -22,6 +22,22 @@ priv fn lent_block(krate: Crate, text: str, words: str, base: str, offset: u64, 
 /// A function that makes a view of the Blood type `type`, and the name for it in the source.
 priv struct LendName { priv type: str, priv name: str }
 
+/// A function for each type of what Rust lends in one piece. The text is always there: what a value keeps of its owner is an
+/// empty one. `lender_of` makes what an operation keeps: see [[put_operation]].
+priv fn lend_names(view: View, lender: str, lender_of: str, mut taken: Set<str>, mut heads: Set<str>) -> Vec<LendName> {
+    let lends: Vec<LendName> = [LendName { type: "[$lender]", name: lender_of.clone() }]
+    let lent: Vec<TypeUse> = [.Text]
+    for handed in handed_types(view) { for part in lent_parts(handed) { if is_block(part) { lent.push(part.clone()) } } }
+    for type in lent {
+        let text = result_text(type)
+        if lends.any({ l => l.type == text }) { continue }
+        let own = fresh(mut taken, if type is .Slice { element, .. } { "lend_${plain_name(type_text(element.view()))}" } else { "lend_str" })
+        heads.insert(own.clone())
+        lends.push(LendName { type: text, name: own })
+    }
+    lends
+}
+
 /// The function that makes the empty text by which a value keeps an owner.
 priv fn text_lender(krate: Crate) -> str { for l in krate.lends { if l.type == "view str" { break l.name.clone() } } else { "" } }
 
