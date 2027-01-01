@@ -488,8 +488,8 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
             source.push("}\n")
             if !known.def.is_streamed { put_enum_words(krate, known, variants, mut source)? }
         }
-        .Object { size, drop, .. } => {
-            put_storage(krate, known, size, "@repr(C)", mut source)
+        .Object { size, align, drop, .. } => {
+            put_storage(krate, known, size, align, "@repr(C)", mut source)
             source.push("$doc, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name${angled(held_parameters(known.def.elements))} {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
             let rest = lender_fields(known, { _ => "_" })
             let op = op_name(krate, drop)?
@@ -509,8 +509,8 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
             if known.is_lent { put_ref(krate, known, mut source) }
             if known.is_lent_mut { put_mut(krate, known, mut source) }
         }
-        .Inline { size, .. } => {
-            put_storage(krate, known, size, "@repr(C) @derive(std.Copy)", mut source)
+        .Inline { size, align, .. } => {
+            put_storage(krate, known, size, align, "@repr(C) @derive(std.Copy)", mut source)
             source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
         }
     }
@@ -532,9 +532,11 @@ priv fn object_size(known: Known) -> u64 { if known.def.kind is .Object { size, 
 
 /// Words, or bytes as aligned as words, so that Rust finds the alignment it needs. A value of size 0 needs an address
 /// as well.
-priv fn put_storage(krate: Crate, known: Known, size: u64, attrs: str, mut source: str) {
-    let (align, field) = if is_ever_lent(known) { ("@align(8) ", "bytes: [i8; ${8 * storage_words(size)}]") } else { ("", "words: [u64; ${storage_words(size)}]") }
-    source.push("\n/// Storage for a `${krate.name}::${known.def.name}`. Its padding is undefined.\n$align$attrs\npriv struct ${known.raw} { priv $field }\n")
+priv fn put_storage(krate: Crate, known: Known, size: u64, align: u64, attrs: str, mut source: str) {
+    let is_bytes = is_ever_lent(known)
+    let aligned = if is_bytes || align > 8 { "@align($align) " } else { "" }
+    let field = if is_bytes { "bytes: [i8; ${8 * storage_words(size)}]" } else { "words: [u64; ${storage_words(size)}]" }
+    source.push("\n/// Storage for a `${krate.name}::${known.def.name}`. Its padding is undefined.\n$aligned$attrs\npriv struct ${known.raw} { priv $field }\n")
 }
 
 priv fn storage_words(size: u64) -> u64 { std.num.max(1, size / 8 + (if size % 8 == 0 { 0 } else { 1 })) }

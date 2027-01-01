@@ -29,7 +29,7 @@ priv fn data_types() -> str {
 
 priv fn data_view(functions: str) -> str {
     let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}"
-    "{\"schema_version\": 7, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
+    "{\"schema_version\": 8, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
 }
 
 priv fn data_fn(name: str, params: str, result: str, error: str) -> str {
