@@ -1,0 +1,168 @@
+/// How a call passes its arguments to the wrapper. Each kind of parameter adds its part to one [[Call]].
+///
+/// - A plain value is up to [[REGISTER_WORDS]] words, each a parameter of its own, or a pointer to its words if they are more.
+/// - Data of any size is in one stream that all such arguments share, and that comes last.
+/// - What a kind passes instead is in its own file.
+namespace blood.rustimport
+
+/// A plain argument or a `Copy` object of more words than this is passed as a pointer to them. The driver knows the same
+/// number.
+priv const REGISTER_WORDS: u64 = 4
+
+/// A call of a wrapper while its parameters are added one by one.
+///
+/// A kind adds its part with [[Call.take]], [[Call.pass]], [[Call.prepare]], [[Call.settle]] and [[Call.pass_on]]. The fields
+/// behind these have what only one part of the renderer writes.
+priv struct Call {
+    /// Every name in the body so far: see [[Call.local]].
+    priv names: Set<str>
+    /// The parameters in Blood: see [[Call.take]].
+    priv params: Vec<str>
+    /// What the body calls each. [[Call.name_params]] writes it, before any is added.
+    priv called: Vec<str>
+    /// The parameters of the wrapper, and the arguments for them: see [[Call.pass]].
+    priv declared: Vec<str>
+    priv passed: Vec<str>
+    /// The statements in front of the call: see [[Call.prepare]].
+    priv before: Vec<str>
+    /// The statements behind the call: see [[Call.settle]].
+    priv after: Vec<str>
+    /// What a parameter borrows, where it isn't in the field of that name: it is moved into the call, may be absent,
+    /// or is a `TRef`. With the parameter and the lifetime. See [[Call.pass_on]].
+    priv passed_on: Vec<(Source, str)>
+    /// The type parameters: [[Call.new]] and [[Call.add_elements]] write those of the function. A parameter may have one of
+    /// its own: an object that Rust may have lent, and a closure that Rust keeps.
+    priv generics: Vec<str>
+    /// Whether the first parameter is the value whose method this is. Only [[Call.new]] writes it.
+    priv has_self: bool
+    /// The stream with the arguments that cross in one, `""` if none does, and the lines that write them. Only
+    /// [[Call.add_streamed]] writes these three.
+    priv sent: str
+    priv writes: Vec<str>
+    /// Whether one of them can be nested without an end.
+    priv sends_deep: bool
+    /// Functions that belong to this one: see [[Call.put_apart]]. This one and the next three are for closures alone.
+    priv apart: Vec<str>
+    /// Whether the states of closures come with functions that end them.
+    priv ends: bool
+    /// Whether Rust gets a closure of the caller for the time of the call, and whether one of these gets a `mut`.
+    priv lends_closure: bool
+    priv lends_mut: bool
+}
+
+pub fn Call.new(krate: Crate, f: Function) -> Call {
+    let has_self = f.owner is .Some(_) && f.params.len() > 0 && f.params[0].name == "self"
+    let names = krate.heads.clone()
+    for g in f.generics { names.insert(g.name.clone()) }
+    Call { names, params: [], called: [], declared: [], passed: [], before: [], after: [], passed_on: [], generics: type_params(f), has_self, sent: "", writes: [], sends_deep: false, apart: [], ends: f.ends, lends_closure: false, lends_mut: false }
+}
+
+/// A name for a local of the body, like `wanted`.
+pub fn Call.local(mut call: Call, wanted: str) -> str { fresh(mut call.names, wanted) }
+
+/// Adds a parameter in Blood.
+pub fn Call.take(mut call: Call, param: str) { call.params.push(param.clone()) }
+
+/// Says the parameter in Blood that was added last in another way.
+pub fn Call.take_instead(mut call: Call, param: str) { call.params[call.params.len() - 1] = param.clone() }
+
+/// Adds `declared` to the parameters of the wrapper, and `passed` as the argument for it. Each may be several.
+pub fn Call.pass(mut call: Call, declared: str, passed: str) {
+    call.declared.push(declared.clone())
+    call.passed.push(passed.clone())
+}
+
+/// Adds a statement in front of the call.
+pub fn Call.prepare(mut call: Call, line: str) { call.before.push(line.clone()) }
+
+/// Adds a statement behind the call.
+pub fn Call.settle(mut call: Call, line: str) { call.after.push(line.clone()) }
+
+/// Says that `lender` is what the `i`-th parameter borrows for `lifetime`, or what lends the parameter itself.
+pub fn Call.pass_on(mut call: Call, i: u64, lifetime: Option<u64>, lender: str) {
+    call.passed_on.push((Source { param: i, lifetime }, lender.clone()))
+}
+
+/// Names the parameters as in Rust, unless Blood can't. `self` is `this`, which makes way for the others.
+pub fn Call.name_params(mut call: Call, f: Function) {
+    let rest: Vec<str> = []
+    let first: u64 = if call.has_self { 1 } else { 0 }
+    for i in first..f.params.len() {
+        let rust = f.params[i].name
+        // The longest name made from it.
+        let usable = is_rust_name(rust) && blood.codec.nominal_ident_ok("${rust}_words")
+        rest.push(blood.print.escape_ident(fresh(mut call.names, if usable { rust.clone() } else { "arg$i" })))
+    }
+    if call.has_self { call.called.push(fresh(mut call.names, "this")) }
+    call.called.append_move(move rest)
+}
+
+/// The parameters in Blood, with those for types.
+pub fn Call.signature(call: Call) -> str {
+    "${angled(call.generics)}(${std.text.join(call.params, ", ")})"
+}
+
+/// The plain value of `p`, or the one `p` refers to, goes over as its words: each a parameter, or a pointer to them if
+/// they are many.
+fn Call.add_plain(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    if !lent_parts(type).is_empty() { fail LeftOut { why: "takes `${p.name}`, which holds a borrow" } }
+    let held = need_result(krate, type)?
+    if held.len() > 0 { fail LeftOut { why: "takes a `${held[0].def.name}` inside an `Option`" } }
+    if owns_list(krate, type) {
+        fail LeftOut { why: "takes `${p.name}`, which owns a text or a list: Rust can only borrow them from Blood, as `&str` or `&[T]`" }
+    }
+    let name = call.called[i].clone()
+    let count = words_of(krate, type)
+    call.take("$name: ${type_text(type)}")
+    if count == 0 { return }
+    if count <= REGISTER_WORDS {
+        for k in 0..count { call.declared.push("a${i}_$k: u64") }
+        if flat_words(krate, type, name) is .Some(flat) { return call.passed.append_cloned(flat) }
+    }
+    let words = call.local("${plain_name(name)}_words")
+    call.prepare("let $words: [u64; $count] = [0; $count]")
+    call.before.append_move(move encoded(krate, type, name, words, "", 0))
+    if count > REGISTER_WORDS {
+        call.pass("@ptr a$i: [u64]", words)
+    } else {
+        for k in 0..count { call.passed.push("$words[$k]") }
+    }
+}
+
+/// Writes the argument, which is data of any size, into the stream that all such arguments share.
+pub fn Call.add_streamed(mut call: Call, krate: Crate, of: TypeUse, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
+    need_streamed(krate, of)?
+    let name = call.called[i].clone()
+    call.take("$name: ${sent_type(of)}")
+    if call.sent == "" { call.sent = call.local("sent") }
+    let to = call.sent.clone()
+    if is_deep(krate, of) { call.sends_deep = true }
+    writing(mut streaming, of, name, to, mut call.writes)
+}
+
+/// Passes the stream that the arguments share, after all others.
+pub fn Call.end_params(mut call: Call, krate: Crate) fails { RustImportFault } {
+    if call.sent == "" { return }
+    let .Some(names) = krate.streams else { fail bad_view("a value crosses in a stream, and it has no `stream`") }
+    call.prepare("let ${call.sent} = ${names.sent} {${if call.sends_deep { " stack: $SERVICE.${names.stack_end}().word " } else { "" }}}")
+    call.before.append_cloned(call.writes)
+    call.pass("@ptr words: [u64], words_len: u64, @ptr texts: [u8], texts_len: u64",
+        "${call.sent}.words, ${call.sent}.words.len(), ${krate.text_bytes}(${call.sent}.texts), ${call.sent}.texts.len()")
+}
+
+/// A text or a list that Rust may change: it has a copy, and the caller's is what Rust makes of that. The two own their
+/// memory in different ways.
+fn Call.add_changed(mut call: Call, krate: Crate, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    let words = call.local("${plain_name(name)}_words")
+    call.prepare("let $words: [u64; 3] = [0; 3]")
+    let streaming = Streaming {}
+    Call.add_param(mut call, krate, Field { name: name.clone(), type: type.clone() }, i, .Own, false, mut streaming)?
+    call.take_instead("mut $name: ${type_text(type)}")
+    call.pass("@ptr mut a${i}_out: [u64]", "mut $words")
+    call.settle("$name = ${decoded(krate, type, words, "", 0, [])?}")
+}
+
+priv fn wrapper_op(krate: Crate, op: str, declared: Vec<str>, symbol: str) -> str {
+    "priv fn ${blood.print.escape_ident(op)}(${std.text.join(declared, ", ")}) -> ${krate.reply} = \"$symbol\""
+}
