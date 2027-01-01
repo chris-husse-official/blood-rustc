@@ -1,0 +1,120 @@
+/// What a call gives: the places for it that the call passes along, the type of the function's result, and what that borrows
+/// from.
+///
+/// The wrapper returns two words, a status and the first word of the result or the error. The others are in `out`, and each
+/// object has a slot.
+namespace blood.rustimport
+
+/// What a call gives, and what its body calls the places for it.
+priv struct Given {
+    /// The words of the result or the error, whichever has more.
+    priv words: u64
+    priv out: str
+    priv reply: str
+    /// The opaque types in the result, and the place for a value of each.
+    priv opaque: Vec<Known>
+    priv slots: Vec<str>
+    /// The value that is no words, or the owners of what the result borrows: see [[decoded]].
+    priv rest: Vec<str>
+    priv failure: Option<Known>
+    /// The type of an error that no failure in Blood can be: those are structs and enums with a name, and hold no object
+    /// and no value of a type parameter. The function gives a `Result` then.
+    priv back: Option<TypeUse>
+    /// The same as `rest` for it.
+    priv back_rest: Vec<str>
+    /// The parts of the signature.
+    priv returns: str
+    priv fails_with: str
+    /// What the call gives back in front of its result, which is then a `Result` if it can fail.
+    priv held: Vec<str>
+}
+
+/// Makes room for the result and passes it to the wrapper, which has that in front of the arguments. The parameters of
+/// `f` have their names already. After they are added, [[Call.tie_result]] says the rest.
+pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails { RustImportFault, LeftOut } {
+    let out = call.local("out")
+    let reply = call.local("reply")
+    let opaque = need_result(krate, f.result)?
+    let failure = need_failure(krate, f)?
+    let back: Option<TypeUse> = if failure is .None { f.error.clone() } else { .None }
+    if back is .Some(e) {
+        if !lent_parts(e).is_empty() { fail bad_view("`${rust_name(f)}` fails with a borrow") }
+        opaque.append_move(move need_result(krate, e)?)
+    }
+    let words = std.num.max(words_of(krate, f.result), failure_words(krate, f, failure, back))
+    if words > 1 {
+        call.prepare("let $out: [u64; $words] = [0; $words]")
+        call.pass("@ptr mut out: [u64]", "mut $out")
+    }
+    let slots: Vec<str> = []
+    for known in opaque { slots.push(call.add_slot(known, if slots.is_empty() { "slot" } else { "slot${slots.len()}" })) }
+    let fails_with = match failure { .Some(e) => " fails { ${blood.print.escape_ident(e.def.name)} }", .None => "" }
+    Given { words, out, reply, opaque, slots, rest: [], failure, back, back_rest: [], returns: "", fails_with, held: [] }
+}
+
+/// Adds what the words of the result don't say: what is in the slot, and what a borrow comes from.
+pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) fails { RustImportFault, LeftOut } {
+    let parts = given_parts(krate, f.result)
+    let counts: Vec<u64> = []
+    for part in parts { counts.push(lifetimes_of(krate, part)?) }
+    let count: u64 = 0
+    for own in counts { count += own }
+    if f.borrows.len() != count {
+        if given.opaque.len() > 0 { fail LeftOut { why: "returns a `${given.opaque[0].def.name}` without saying what it borrows from" } }
+        fail LeftOut { why: "returns a borrow without saying what it borrows from" }
+    }
+    let (first, object): (u64, u64) = (0, 0)
+    for i in 0..parts.len() {
+        let is_object = parts[i] is .Named { .. }
+        let lenders: Vec<str> = []
+        for n in first..first + counts[i] {
+            // Ownership analysis wants a returned view to come from a call or a parameter, and not from a literal.
+            lenders.push(if !is_object && lent_object(parts[i]) == "" && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { Call.lender(call, krate, f, f.borrows[n], is_object || !is_block(parts[i]))? })
+        }
+        first += counts[i]
+        if !is_object {
+            given.rest.push(std.text.join(lenders, ", "))
+            continue
+        }
+        let (known, slot) = (given.opaque[object].clone(), given.slots[object].clone())
+        object += 1
+        given.rest.push(object_in(known, slot, lenders))
+    }
+    if given.back is .Some(back) {
+        for part in given_parts(krate, back) {
+            let (known, slot) = (given.opaque[object].clone(), given.slots[object].clone())
+            object += 1
+            if known.def.lifetimes > 0 { fail bad_view("`${rust_name(f)}` fails with a borrow") }
+            given.back_rest.push(object_in(known, slot, []))
+        }
+        // The value that comes back is no borrow, and what the call lends it lends in both cases.
+        given.returns = " -> std.Result<${if f.result is .Unit { "()" } else { result_text(f.result) }}, ${type_text(back)}>"
+        return
+    }
+    if f.result is .Unit { return }
+    // The checker finds the rest itself, and more exactly than a clause can say it: for each part of the result.
+    let from = if f.borrows.len() == 1 && f.borrows[0].len() == 1 && f.borrows[0][0].lifetime is .None
+        && !call.passed_on.any({ p => p.0 == f.borrows[0][0] }) {
+        " from { ${call.called[f.borrows[0][0].param]} }"
+    } else { "" }
+    given.returns = " -> ${result_text(f.result)}$from"
+}
+
+/// How many lifetimes one of [[given_parts]] has: those of an object, and the one of a borrow.
+priv fn lifetimes_of(krate: Crate, part: TypeUse) -> u64 fails { RustImportFault, LeftOut } {
+    if part is .Named { name, .. } { return krate.known(name)?.def.lifetimes }
+    if lent_object(part) != "" { krate.known(lent_object(part))?.def.lifetimes + 1 } else { 1 }
+}
+
+/// `status` is 0 for a result, 1 for the error, 2 for a panic. A result of more words has the others in `out`.
+priv fn reply_source(name: str) -> str {
+    "\n/// How a call ended, and the first word of what it gives.\n@repr(C) @derive(std.Copy)\npriv struct $name { priv status: u64, priv word: u64 }\n"
+}
+
+/// One value, or a tuple of several.
+priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } else { "(${std.text.join(list, ", ")})" } }
+
+/// An expression for the whole value of a result or an error, whose words are in `out`, or say there where its stream is.
+priv fn given_value(mut streaming: Streaming, krate: Crate, type: TypeUse, out: str, rest: [str]) -> str fails { RustImportFault } {
+    if type is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, type, out, "", 0, rest)? }
+}

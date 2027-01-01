@@ -24,10 +24,6 @@ priv struct View {
     priv exact: Vec<Exact>
 }
 
-/// A type of Blood that is one of Rust's, too. Its values are kept as that, and `size` stands for it where a call says how
-/// many words a value has.
-priv struct Exact { priv type: str, priv size: u64 }
-
 /// The symbols of the wrappers that say which number the description of a type has, and that take a new one.
 priv struct Values { priv shape: str, priv describe: str }
 
@@ -210,12 +206,7 @@ priv fn read_whole_view(text: str) -> View fails { RustImportFault, std.json.Bad
     let exact: Vec<Exact> = []
     if view.opt_field("exact")? is .Some(all) {
         let list = all
-        while list.next_elem()? is .Some(e) {
-            let one = Exact { type: e.field("type")?.as_str()?, size: e.field("size")?.as_u64()? }
-            // Each is a byte in what a call says.
-            if blood.codec.scalar_spelled(one.type) is .None || one.size > 255 { fail bad_view("the exact type `${one.type}` of size ${one.size}") }
-            exact.push(move one)
-        }
+        while list.next_elem()? is .Some(e) { exact.push(read_exact(e)?) }
     }
     let operations: Option<Operations> = match view.opt_field("operations")? {
         .Some(o) => .Some(Operations {
@@ -352,25 +343,6 @@ priv fn read_params(list: std.json.Cursor) -> Vec<Field> fails { RustImportFault
     params
 }
 
-/// The scalar in Blood for one in Rust, and `""` if `name` is none.
-priv fn blood_scalar(name: str) -> str {
-    match name {
-        "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => name.clone()
-        // They cross with 64 bits on every target; the wrapper refuses a number that Rust's have no room for.
-        "usize" => "u64"
-        "isize" => "i64"
-        _ => ""
-    }
-}
-
-/// The element of a list that Rust gives away.
-priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
-    let name = c.field("kind")?.as_str()?
-    let scalar = blood_scalar(name)
-    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
-    scalar
-}
-
 priv fn read_variants(c: std.json.Cursor) -> Vec<Variant> fails { RustImportFault, std.json.Bad } {
     let variants: Vec<Variant> = []
     let list = c.field("variants")?
@@ -407,12 +379,7 @@ priv fn read_type_use(c: std.json.Cursor) -> TypeUse fails { RustImportFault, st
         "duration" => .Duration
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?)?) }
         "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?)?), error: Box.new(read_type_use(c.field("error")?)?) }
-        "tuple" => {
-            let parts: Vec<TypeUse> = []
-            let list = c.field("parts")?
-            while list.next_elem()? is .Some(part) { parts.push(read_type_use(part)?) }
-            .Tuple { parts }
-        }
+        "tuple" => read_tuple(c)?
         "array" => .Array { of: Box.new(read_type_use(c.field("of")?)?), len: c.field("len")?.as_u64()? }
         "map" => .Map {
             key: Box.new(read_type_use(c.field("key")?)?), value: Box.new(read_type_use(c.field("value")?)?), sorted: c.field("sorted")?.as_bool()?

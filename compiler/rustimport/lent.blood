@@ -1,4 +1,4 @@
-/// Objects that Rust lends, and what a result borrows from.
+/// Objects that Rust lends: `&Obj` and `&mut Obj` in what a function gives, and the functions that take either.
 ///
 /// - What Rust lends of an object `T` is a `TRef`: its bytes as a slice that `rust_lend` made, wherever they are, and
 ///   lenders as in any value that borrows, with the one of the `&` first. It has the `&self` methods of `T`; other
@@ -6,25 +6,27 @@
 /// - What Rust lends as `&mut` is a `TMut`, with all methods of `T`. It is `linear`: `release` ends the borrow. A
 ///   `&mut self` method gets `mut` of the slot with the address, by a wrapper of its own, so the checker sees the
 ///   write and LLVM is told nothing wrong about an object that Blood only knows as an address.
-/// - A result says for each of its lifetimes which arguments it borrows from. After the call its lenders are made from
-///   those, by [[Call.lender]].
+/// - Where the lenders come from is in `borrow.blood`.
 namespace blood.rustimport
 
-/// The object that a value refers to, below any number of `Option`s, and `""` if there is none.
-priv fn lent_object(type: TypeUse) -> str {
-    match type {
-        .Ref { to, .. } => if to.view() is .Named { name, .. } { name.clone() } else { "" }
-        .Option(some) => lent_object(some.view())
-        _ => ""
-    }
+/// The type of what Rust lends of the object `to`.
+priv fn lent_text(mutable: bool, to: TypeUse) -> str {
+    let of = type_text(to)
+    blood.print.escape_ident(if mutable { mut_name(of) } else { ref_name(of) })
 }
 
-/// Whether the borrow in a value is a `&mut`.
-priv fn lent_mut(type: TypeUse) -> bool {
-    match type {
-        .Ref { mutable, .. } => mutable
-        .Option(some) => lent_mut(some.view())
-        _ => false
+/// An expression for what Rust lends of the object `name` at the address `word`, with its lenders.
+priv fn lent_decoded(mutable: bool, name: str, word: str, lenders: str) -> str { "${if mutable { "mut" } else { "ref" }}_$name($lenders, $word)" }
+
+/// Fails if Blood can't take what Rust lends of `to`: see [[need_result]].
+priv fn need_lent(krate: Crate, mutable: bool, to: TypeUse) fails { RustImportFault, LeftOut } {
+    let .Named { name, .. } = to else { fail bad_view("a reference to a `${type_text(to)}` in a result") }
+    let known = krate.known(name)?
+    if !(known.def.kind is .Object { .. }) { fail bad_view("a reference to a `${type_text(to)}` in a result") }
+    if !known.def.elements.is_empty() { fail LeftOut { why: "lends a `&$name`: Blood cannot borrow an object that has type parameters from another one" } }
+    for own in [if mutable { mut_name(name) } else { ref_name(name) }, any_name(name)] {
+        need_name(own)?
+        if krate.index.contains(own) { fail LeftOut { why: "lends a `&$name`, for which Blood needs the name `$own`, and the crate has a type of that name" } }
     }
 }
 
@@ -176,16 +178,6 @@ priv fn mut_${known.def.name}($params, address: u64) -> $borrowed {
 """)
 }
 
-/// The fields that keep what a value borrows from.
-priv fn lender_declarations(count: u64) -> str {
-    std.text.join([ "    priv lender_$n: view str\n" for n in 0..count], "")
-}
-
-/// The same fields in a pattern or a value, after others.
-priv fn lender_fields(known: Known, each: (u64) -> str) -> str {
-    std.text.join([ ", lender_$n: ${each(n)}" for n in 0..known.def.lifetimes], "")
-}
-
 /// What the function takes for a `&T` or a `&mut T`: a `T`, a `TRef`, a `TMut`, or any of them if Rust lends some.
 @derive(Copy)
 priv enum Shared { Own, Ref, Mut, Either }
@@ -202,45 +194,46 @@ priv fn lent_forms(krate: Crate, f: Function) -> Vec<Shared> fails { RustImportF
     forms
 }
 
-/// Whether the result of `f` borrows from the `i`-th parameter.
-pub fn lends(f: Function, i: u64) -> bool { f.borrows.any({ sources => sources.any({ s => s.param == i }) }) }
+// ---- as an argument
 
-/// What one lifetime of the result borrows from, to be read after the call: an empty view for a field of the result
-/// (`as_field`), or anything that is tied to the owner.
-pub fn Call.lender(call: Call, krate: Crate, f: Function, sources: Vec<Source>, as_field: bool) -> str fails { RustImportFault, LeftOut } {
-    let all = "\"\""
-    for i in 0..sources.len() {
-        let value = Call.source(call, krate, f, sources[i], as_field || sources.len() > 1)?
-        all = if i == 0 { value } else { "${krate.lent_by_both}($all, $value)" }
-    }
-    all
+/// The `self` of a method of a `TMut`, for a `&` or a `&mut`. The result borrows from `self`, and not from what that borrows:
+/// this is the only `&mut`, too.
+pub fn Call.add_lent_mut(mut call: Call, known: Known, i: u64, mutable: bool) {
+    let (name, borrowed) = (call.called[i].clone(), blood.print.escape_ident(mut_name(known.def.name)))
+    call.take(if mutable { "mut $name: $borrowed" } else { "$name: $borrowed" })
+    if mutable { call.pass("@ptr mut a$i: [u64]", "mut $name.slot") } else { call.pass("@ptr a$i: ${shared_type(known)}", shared_slot(known, name)) }
+    for n in 0..known.def.lifetimes { call.pass_on(i, .Some(n), "$name.lender_${n + 1}") }
 }
 
-pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_field: bool) -> str fails { RustImportFault, LeftOut } {
-    let param = f.params[source.param]
-    let name = call.called[source.param]
-    let of = match param.type {
-        .Named { name: of, .. } => of.clone()
-        _ => lent_object(param.type)
-    }
-    let known: Option<Known> = if of == "" { .None } else { .Some(Crate.known(krate, of)?.to_owned()) }
-    for (other, kept) in call.passed_on {
-        if other != source { continue }
-        return kept.clone()
-    }
-    if source.lifetime is .Some(n) {
-        if known is .Some(k) && n < k.def.lifetimes { return "$name.lender_$n" }
-        fail bad_view("`${rust_name(f)}` passes on a borrow that `${param.name}` does not have")
-    }
-    // The bytes must be where the caller keeps them: what Blood passes as a copy is gone after the call.
-    let lends = match param.type {
-        .Text => true
-        // Rust gives up its right to change a `&mut` slice when it lends the slice back to be read.
-        .Slice { mutable, .. } => !mutable || !as_field
-        .Ref { .. } => known is .Some(k) && k.def.kind is .Object { .. }
-        _ => false
-    }
-    if !lends { fail LeftOut { why: "borrows from `${param.name}`, of which Blood passes a copy" } }
-    if !as_field { return name.clone() }
-    "${text_lender(krate)}($name, 0, 0)"
+/// The `self` of a method of a `TRef`.
+pub fn Call.add_lent_ref(mut call: Call, known: Known, p: Field, i: u64) {
+    let name = call.called[i].clone()
+    call.take("$name: ${result_text(p.type)}")
+    call.pass("@ptr a$i: ${shared_type(known)}", "$name.cell")
+    call.pass_on(i, .None, "$name.lender_0")
+    for n in 0..known.def.lifetimes { call.pass_on(i, .Some(n), "$name.lender_${n + 1}") }
+}
+
+/// An object, or what Rust lends of one: a type parameter of the function says which.
+pub fn Call.add_any(mut call: Call, known: Known, i: u64) {
+    let name = call.called[i].clone()
+    let (any, own) = (any_name(known.def.name), call.local("T$i"))
+    call.generics.push("$own: $any + ?std.Discard")
+    call.take("$name: $own")
+    call.pass("@ptr a$i: ${shared_type(known)}", "$any.shared($name)")
+}
+
+/// A `&` of an object that may be absent, as its `TRef`: see [[Call.add_optional]].
+pub fn Call.add_optional_ref(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
+    let known = krate.known(lent_object(some))?
+    if !(known.def.kind is .Object { .. }) { fail LeftOut { why: "takes `${p.name}`, a borrow of a copy inside an `Option`" } }
+    if !known.is_lent { fail LeftOut { why: "takes a `&${known.def.name}` inside an `Option`, and the crate has a type of the name that Blood gives it" } }
+    let name = call.called[i].clone()
+    let cell = call.local("${plain_name(name)}_cell")
+    call.take("$name: ${result_text(p.type)}")
+    call.prepare("let $cell: [i8] = if $name is .Some(some) { some.cell } else { [] }")
+    call.pass("@ptr a$i: [i8]", cell)
+    if !lends { return }
+    call.add_lender(name, "some.lender_0", Source { param: i, lifetime: .None })
+    for n in 0..known.def.lifetimes { call.add_lender(name, "some.lender_${n + 1}", Source { param: i, lifetime: .Some(n) }) }
 }

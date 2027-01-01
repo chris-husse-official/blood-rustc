@@ -1,0 +1,116 @@
+/// What a value borrows from, and how the checker gets to know it.
+///
+/// - A text or a block that Rust lends is a view that `rust_lend` made, which is tied to its owner: see [[lent_block]].
+/// - Any other value that borrows has a private field for each lifetime of its type, `lender_0` and on: an empty view, tied
+///   to what the value borrows for that lifetime.
+/// - A result says for each of its lifetimes which arguments it borrows from. After the call its lenders are made from those,
+///   by [[Call.lender]].
+namespace blood.rustimport
+
+/// Whether what Rust lends is a text or a block, so that the value itself is the view.
+priv fn is_block(part: TypeUse) -> bool { part is .Text || part is .Slice { mutable, element } && lent_slice(mutable, element.view()) is .Block }
+
+/// Whether Rust lends something for which `is` is true, in the result of a function or to a closure.
+priv fn lends_any(view: View, is: (TypeUse) -> bool) -> bool { handed_types(view).any({ type => lent_parts(type).any(is) }) }
+
+/// An expression for what Rust lends in one piece, as the type `text`, whose two words start at `offset`.
+priv fn lent_block(krate: Crate, text: str, words: str, base: str, offset: u64, lender: str) -> str {
+    let lend = for l in krate.lends { if l.type == text { break l.name.clone() } } else { "" }
+    "$lend($lender, $words[${word_at(base, offset)}], $words[${word_at(base, offset + 1)}])"
+}
+
+/// A function that makes a view of the Blood type `type`, and the name for it in the source.
+priv struct LendName { priv type: str, priv name: str }
+
+/// A function for each type of what Rust lends in one piece. The text is always there: what a value keeps of its owner is an
+/// empty one. `lender_of` makes what an operation keeps: see [[put_operation]].
+priv fn lend_names(view: View, lender: str, lender_of: str, mut taken: Set<str>, mut heads: Set<str>) -> Vec<LendName> {
+    let lends: Vec<LendName> = [LendName { type: "[$lender]", name: lender_of.clone() }]
+    let lent: Vec<TypeUse> = [.Text]
+    for handed in handed_types(view) { for part in lent_parts(handed) { if is_block(part) { lent.push(part.clone()) } } }
+    for type in lent {
+        let text = result_text(type)
+        if lends.any({ l => l.type == text }) { continue }
+        let own = fresh(mut taken, if type is .Slice { element, .. } { "lend_${plain_name(type_text(element.view()))}" } else { "lend_str" })
+        heads.insert(own.clone())
+        lends.push(LendName { type: text, name: own })
+    }
+    lends
+}
+
+/// The function that makes the empty text by which a value keeps an owner.
+priv fn text_lender(krate: Crate) -> str { for l in krate.lends { if l.type == "view str" { break l.name.clone() } } else { "" } }
+
+/// The one place where an address from Rust becomes a view.
+priv fn lend_source(l: LendName) -> str {
+    """
+
+/// What Rust lends at `address`, which is a part of what `owner` holds: `owner` stays as it is while the view lives.
+priv fn ${l.name}<O: ?std.Discard>(owner: O, address: u64, length: u64) -> ${l.type} from { owner } = @intrinsic("rust_lend")
+
+"""
+}
+
+/// For a borrow that may come from either of two owners.
+priv fn lent_by_both_source(name: str) -> str {
+    "\n/// Nothing, as long as `a` and `b` stay as they are.\npriv fn $name(a: str, b: str) -> view str from { a, b } { if a.is_empty() { a } else { b } }\n"
+}
+
+/// The fields that keep what a value borrows from.
+priv fn lender_declarations(count: u64) -> str {
+    std.text.join([ "    priv lender_$n: view str\n" for n in 0..count], "")
+}
+
+/// The same fields in a pattern or a value, after others.
+priv fn lender_fields(known: Known, each: (u64) -> str) -> str {
+    std.text.join([ ", lender_$n: ${each(n)}" for n in 0..known.def.lifetimes], "")
+}
+
+/// Whether the result of `f` borrows from the `i`-th parameter.
+pub fn lends(f: Function, i: u64) -> bool { f.borrows.any({ sources => sources.any({ s => s.param == i }) }) }
+
+/// What one lifetime of the result borrows from, to be read after the call: an empty view for a field of the result
+/// (`as_field`), or anything that is tied to the owner.
+pub fn Call.lender(call: Call, krate: Crate, f: Function, sources: Vec<Source>, as_field: bool) -> str fails { RustImportFault, LeftOut } {
+    let all = "\"\""
+    for i in 0..sources.len() {
+        let value = Call.source(call, krate, f, sources[i], as_field || sources.len() > 1)?
+        all = if i == 0 { value } else { "${krate.lent_by_both}($all, $value)" }
+    }
+    all
+}
+
+pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_field: bool) -> str fails { RustImportFault, LeftOut } {
+    let param = f.params[source.param]
+    let name = call.called[source.param]
+    let of = if param.type is .Named { name: of, .. } { of.clone() } else { lent_object(param.type) }
+    let known: Option<Known> = if of == "" { .None } else { .Some(Crate.known(krate, of)?.to_owned()) }
+    for (other, kept) in call.passed_on {
+        if other != source { continue }
+        return kept.clone()
+    }
+    if source.lifetime is .Some(n) {
+        if known is .Some(k) && n < k.def.lifetimes { return "$name.lender_$n" }
+        fail bad_view("`${rust_name(f)}` passes on a borrow that `${param.name}` does not have")
+    }
+    // The bytes must be where the caller keeps them: what Blood passes as a copy is gone after the call.
+    let lends = match param.type {
+        .Text => true
+        // Rust gives up its right to change a `&mut` slice when it lends the slice back to be read.
+        .Slice { mutable, .. } => !mutable || !as_field
+        .Ref { .. } => known is .Some(k) && k.def.kind is .Object { .. }
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } => false
+        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+    }
+    if !lends { fail LeftOut { why: "borrows from `${param.name}`, of which Blood passes a copy" } }
+    if !as_field { return name.clone() }
+    "${text_lender(krate)}($name, 0, 0)"
+}
+
+/// Names what the result borrows from the optional `name`: `lender`, which names the value in it `some`.
+pub fn Call.add_lender(mut call: Call, name: str, lender: str, source: Source) {
+    let kept = call.local("${plain_name(name)}_lender_${source.lifetime ?? 0}")
+    call.prepare("let $kept: view str = if $name is .Some(some) { $lender } else { \"\" }")
+    call.pass_on(source.param, source.lifetime, kept)
+}

@@ -1,0 +1,202 @@
+/// Plain data: structs and enums of the crate whose fields are all public are the same in Blood.
+///
+/// - Where its size is fixed, a value crosses as words: a struct as those of its fields, an enum as the number of the variant
+///   and its fields. The source has a function for each way. Few words are parameters of their own: see [[Call.add_plain]].
+/// - A type that holds data of any size only crosses in a stream, and has no words: see `stream.blood`.
+/// - A slice of structs that Rust lays out as C does is read in place: see [[is_c_struct]].
+/// - An error of which only the text crosses is a struct with the field `message`.
+namespace blood.rustimport
+
+// ---- what it is
+
+priv fn is_plain(def: TypeDef) -> bool { def.kind is .Struct { .. } | .Enum { .. } }
+
+/// A type of the crate by its name, with its type parameters.
+priv fn named_text(name: str, of: Vec<str>) -> str { "${blood.print.escape_ident(name)}${angled([blood.print.escape_ident(p) for p in of])}" }
+
+/// All fields of a plain type, with those of every variant.
+priv fn plain_fields(def: TypeDef) -> Vec<Field> {
+    match def.kind {
+        .Struct { fields } => fields.clone()
+        .Enum { variants } => held_fields(variants)
+        .Object { .. } | .Inline { .. } => []
+    }
+}
+
+/// Whether Rust may read a slice of it in place: the driver checks that Rust lays such a struct out as C does.
+priv fn is_c_struct(krate: Crate, def: TypeDef) -> bool {
+    let .Struct { fields } = def.kind else { return false }
+    fields.len() > 0 && fields.all({ f => match f.type {
+        .Scalar(_) => true
+        .Named { name, .. } => krate.index.lookup(name) is .Some(i) && is_c_struct(krate, krate.types[i].def)
+        .Unit | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
+        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+    } })
+}
+
+/// A field of a tuple struct is `f0`, `f1`, ..: a Blood struct has no positions.
+priv fn field_name(f: Field) -> str { if is_position(f) { "f${f.name}" } else { blood.print.escape_ident(f.name) } }
+
+/// The fields of a variant with `each` in place of the values: `(..)` for positions, ` { name: .. }` for names.
+priv fn fields_text(fields: Vec<Field>, each: (Field, u64) -> str) -> str {
+    if fields.is_empty() { return "" }
+    let tuple = is_position(fields[0])
+    let parts: Vec<str> = []
+    for i in 0..fields.len() {
+        let text = each(fields[i], i)
+        parts.push(if tuple { text } else { "${field_name(fields[i])}: $text" })
+    }
+    let list = std.text.join(parts, ", ")
+    if tuple { "($list)" } else { " { $list }" }
+}
+
+/// Whether a value of the type `name` owns a text or a list: see [[owns_list]].
+priv fn plain_owns_list(krate: Crate, name: str) -> bool {
+    krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).any({ f => owns_list(krate, f.type) })
+}
+
+// ---- its words
+
+/// The words of a plain value of type `def`, 0 for an object and for one that crosses in a stream. Fails for a type that Blood can't have.
+priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
+    if depth > view.types.len() { fail bad_view("the plain type `${def.name}` holds itself") }
+    let builtin = blood.codec.scalar_spelled(def.name) is .Some(_) || def.name == "bool" || def.name == "str"
+    if builtin || def.name == SERVICE || def.name == "std" {
+        fail LeftOut { why: "Blood uses this name itself: expose the type under another one" }
+    }
+    // The longest name made from it.
+    need_name("decode_${def.name}")?
+    match def.kind {
+        .Object { .. } | .Inline { .. } => 0
+        .Struct { fields } => fields_words(view, index, fields, depth, def.is_streamed)?
+        .Enum { variants } => {
+            if variants.is_empty() { fail LeftOut { why: "is an enum without variants, which Blood does not have" } }
+            let most: u64 = 0
+            for v in variants {
+                need_name(v.name)?
+                if blood.resolve.item_copy_word(v.name) != "" { fail LeftOut { why: "has the variant `${v.name}`, a name that Blood keeps for itself" } }
+                most = std.num.max(most, fields_words(view, index, v.fields, depth, def.is_streamed)?)
+            }
+            1 + most
+        }
+    }
+}
+
+priv fn fields_words(view: View, index: Map<str, u64>, fields: Vec<Field>, depth: u64, is_streamed: bool) -> u64 fails { RustImportFault, LeftOut } {
+    let sum: u64 = 0
+    for f in fields {
+        if !is_position(f) { need_name(f.name)? }
+        // Such a type may hold itself. [[leave_out_holders]] looks at what it holds.
+        if !is_streamed { sum += field_words(view, index, f.type, depth)? }
+    }
+    sum
+}
+
+/// The words of the type `name` as a field of another.
+priv fn plain_field_words(view: View, index: Map<str, u64>, name: str, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
+    let def = view.types[type_at(index, name)?]
+    if !is_plain(def) { fail LeftOut { why: "holds the object `$name`" } }
+    try { plain_words(view, index, def, depth + 1)? } catch {
+        LeftOut => fail LeftOut { why: "uses `$name`, which is left out" }
+        _ => ?
+    }
+}
+
+/// How many words the type `name` has. An object has none: it is in its own slot.
+priv fn named_words(krate: Crate, name: str) -> u64 { match krate.index.lookup(name) { .Some(i) => krate.types[i].words, .None => 0 } }
+
+/// An expression for the value of the type `name`: out of its words, or, for an opaque one, what `rest` has.
+priv fn named_decoded(krate: Crate, name: str, words: str, at: str, rest: [str]) -> str {
+    if krate.index.lookup(name) is .Some(i) && is_plain(krate.types[i].def) { "${krate.types[i].decode}($words, $at)" } else { rest[0].clone() }
+}
+
+/// Statements that put `value` to `to`, which are the arguments for the words and the place in them.
+priv fn named_encoded(krate: Crate, name: str, value: str, to: str) -> Vec<str> {
+    match krate.index.lookup(name) {
+        .Some(i) => ["${krate.types[i].encode}($value, $to)"]
+        .None => []
+    }
+}
+
+/// The same as [[flat_words]] for a struct: an enum has more than a list of words.
+priv fn plain_flat_words(krate: Crate, name: str, value: str) -> Option<Vec<str>> {
+    let .Some(i) = krate.index.lookup(name) else { return .None }
+    let .Struct { fields } = krate.types[i].def.kind else { return .None }
+    flat_parts(krate, [(f.type.clone(), "$value.${field_name(f)}") for f in fields])
+}
+
+// ---- its source
+
+priv fn put_struct(krate: Crate, known: Known, fields: Vec<Field>, mut source: str) fails { RustImportFault } {
+    let derives = plain_derives(krate, known)
+    let attrs = if is_c_struct(krate, known.def) { "@repr(C) $derives" } else { derives }
+    source.push("${type_doc(krate, known)}\n$attrs\npub struct ${blood.print.escape_ident(known.def.name)} {")
+    for f in fields { source.push("\n    pub ${field_name(f)}: ${type_text(f.type)}") }
+    source.push(if fields.is_empty() { "}\n" } else { "\n}\n" })
+    if !known.def.is_streamed { put_struct_words(krate, known, fields, mut source)? }
+}
+
+priv fn put_enum(krate: Crate, known: Known, variants: Vec<Variant>, mut source: str) fails { RustImportFault } {
+    source.push("${type_doc(krate, known)}\n${plain_derives(krate, known)}\npub enum ${blood.print.escape_ident(known.def.name)} {\n")
+    for v in variants { source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { f, _ => type_text(f.type) })}\n") }
+    source.push("}\n")
+    if !known.def.is_streamed { put_enum_words(krate, known, variants, mut source)? }
+}
+
+priv fn plain_derives(krate: Crate, known: Known) -> str {
+    let itself: TypeUse = .Named { name: known.def.name.clone(), of: [] }
+    let is_copy = if known.def.is_streamed { is_copied(krate, itself) } else { !owns_list(krate, itself) }
+    "@derive(${if is_copy { "std.Copy, " } else { "" }}std.Eq${if known.def.is_key { ", std.Ord, std.Hash" } else { "" }})"
+}
+
+priv fn put_struct_words(krate: Crate, known: Known, fields: Vec<Field>, mut source: str) fails { RustImportFault } {
+    let name = blood.print.escape_ident(known.def.name)
+    let (values, lines): (Vec<str>, Vec<str>) = ([], [])
+    let offset: u64 = 0
+    for f in fields {
+        let field = field_name(f)
+        values.push("$field: ${decoded(krate, f.type, "words", "at", offset, [])?}")
+        lines.append_move(move encoded(krate, f.type, "value.$field", "words", "at", offset))
+        offset += words_of(krate, f.type)
+    }
+    let made = if values.is_empty() { "$name {}" } else { "$name { ${std.text.join(values, ", ")} }" }
+    put_words_functions(krate, known, [made], lines, mut source)
+}
+
+priv fn put_enum_words(krate: Crate, known: Known, variants: Vec<Variant>, mut source: str) fails { RustImportFault } {
+    let (made, lines): (Vec<str>, Vec<str>) = (["assert words[at] < ${variants.len()}", "match words[at] {"], ["match value {"])
+    for number in 0..variants.len() {
+        let v = variants[number]
+        // Where each field starts, after the number of the variant.
+        let offsets: Vec<u64> = [1]
+        for i in 0..v.fields.len() { offsets.push(offsets[i] + words_of(krate, v.fields[i].type)) }
+        let arm = if number + 1 == variants.len() { "_" } else { "$number" }
+        let variant = variant_name(v)
+        let values: Vec<str> = []
+        for i in 0..v.fields.len() { values.push(decoded(krate, v.fields[i].type, "words", "at", offsets[i], [])?) }
+        made.push("    $arm => $variant${fields_text(v.fields, { _, i => values[i].clone() })}")
+        lines.push("    $variant${fields_text(v.fields, { _, i => "f$i" })} => {")
+        lines.push("        words[at] = $number")
+        for i in 0..v.fields.len() {
+            for line in encoded(krate, v.fields[i].type, "f$i", "words", "at", offsets[i]) { lines.push("        $line") }
+        }
+        lines.push("    }")
+    }
+    made.push("}")
+    lines.push("}")
+    put_words_functions(krate, known, made, lines, mut source)
+}
+
+/// The two functions that take a plain value out of words and put it into words that are all 0. One that owns a list goes
+/// back to Rust only next to a value of a type parameter: see [[moved_in]].
+priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: Vec<str>, mut source: str) {
+    let name = blood.print.escape_ident(known.def.name)
+    source.push("\npriv fn ${known.decode}(words: [u64], at: u64) -> $name {\n")
+    for line in made { source.push("    $line\n") }
+    source.push("}\n")
+    if krate.glues.is_empty() && owns_list(krate, .Named { name: known.def.name.clone(), of: [] }) { return }
+    source.push("\npriv fn ${known.encode}(value: $name, mut words: [u64], at: u64) {\n")
+    for line in lines { source.push("    $line\n") }
+    source.push("}\n")
+}

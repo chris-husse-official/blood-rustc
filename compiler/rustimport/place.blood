@@ -1,0 +1,149 @@
+/// What Rust lends as a `&mut` of a value: a [[PLACE]] for a `&mut T`, and [[PLACES]] for a `&mut [T]`.
+///
+/// - The value stays in Rust. In words a place is its address, and places are the address of the first, their number and the
+///   bytes from one to the next.
+/// - Both are `linear`, like what Rust lends of an object: only of such a one does the checker know that there is no copy, and
+///   that no view of the value lives when it changes. Whatever changes the value of a place ends the place, so few have to be
+///   released.
+/// - `T` is a type parameter. Places can also be of what both languages have as themselves, as `&mut [u64]`.
+///
+/// This is about what Rust lends, mostly in a result. As a parameter a `&mut [T]` is a list of Blood's own that Rust changes:
+/// see `slice.blood`. What Rust lends of an object as `&mut` is in `lent.blood`.
+namespace blood.rustimport
+
+/// What a `&mut` of a value is in Blood.
+priv const PLACE: str = "Place"
+
+/// What a `&mut` slice is that Rust lends, of values of a type parameter or of what both languages have as themselves.
+priv const PLACES: str = "Places"
+
+/// Whether `type` is a `&mut` of a value of a type parameter.
+priv fn is_place(type: TypeUse) -> bool { type is .Ref { mutable: true, to } && to.view() is .Element(_) }
+
+/// Whether `type` is one. As a parameter such a slice is Blood's own.
+priv fn is_places(type: TypeUse) -> bool { type is .Slice { mutable: true, .. } }
+
+priv fn place_text(of: TypeUse) -> str { "$PLACE<${type_text(of)}>" }
+priv fn places_text(of: TypeUse) -> str { "$PLACES<${type_text(of)}>" }
+
+/// An expression for the place whose address is `word`, in what `lender` lends.
+priv fn place_decoded(word: str, lender: str) -> str { "$PLACE { address: $word, pin: std.Linear.new(), lender_0: $lender }" }
+
+/// The same for places, whose three words start at `offset`.
+priv fn places_decoded(words: str, base: str, offset: u64, lender: str) -> str {
+    "$PLACES { address: $words[${word_at(base, offset)}], count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], pin: std.Linear.new(), lender_0: $lender }"
+}
+
+/// Refuses a crate that has something else of the name.
+priv fn need_place(krate: Crate) fails { LeftOut } {
+    if krate.index.contains(PLACE) { fail LeftOut { why: "lends a `&mut` of a value, for which Blood needs the name `$PLACE`, and the crate has a type of that name" } }
+}
+
+/// The same for places, which come with the place of one.
+priv fn need_places(krate: Crate) fails { LeftOut } {
+    for name in [PLACES, PLACE] {
+        if krate.index.contains(name) { fail LeftOut { why: "returns a `&mut` slice, for which Blood needs the name `$name`, and the crate has a type of that name" } }
+    }
+}
+
+/// The type with its methods.
+priv fn place_source(krate: Crate) -> str {
+    let lender = text_lender(krate)
+    let end = "    let $PLACE { address, pin, lender_0: _ } = move this\n    std.Linear.consume(move pin)\n"
+    """
+
+/// A value that stays in Rust, to look at and to change there, once: [[$PLACE.with]] takes any number of changes.
+pub struct $PLACE<T: $HELD> {
+    priv address: u64
+    priv pin: std.Linear
+    priv lender_0: view str
+}
+
+/// The value as it is.
+pub fn $PLACE.get<T: $TAKEN>(this: $PLACE<T>) -> view T from { this } { std.rust.lent<T, str>($lender(this, 0, 0), this.address) }
+
+/// Puts another value there, and ends the one before.
+pub fn $PLACE.set<T: $TAKEN>(move this: $PLACE<T>, move value: T) {
+$end    std.Ends.end<T>(move std.rust.replace_at<T>(address, move value))
+}
+
+/// Puts another value there, and gives back the one before.
+pub fn $PLACE.replace<T: $TAKEN>(move this: $PLACE<T>, move value: T) -> T {
+$end    std.rust.replace_at<T>(address, move value)
+}
+
+/// Lets `change` change the value where it is, without a copy.
+@inline
+pub fn $PLACE.with<T: $TAKEN, R: ?std.Discard>(move this: $PLACE<T>, change: (mut T) -> R from { change } fails E) -> R fails E {
+$end    std.rust.change_at<T, R>(address, change)?
+}
+
+/// Leaves the value as it is.
+pub fn $PLACE.release<T: $TAKEN>(move this: $PLACE<T>) {
+    let $PLACE { address: _, pin, lender_0: _ } = move this
+    std.Linear.consume(move pin)
+}
+"""
+}
+
+/// The type with its methods. One place at a time comes out of it: nobody can use the list while it lives.
+priv fn places_source(krate: Crate) -> str {
+    let lender = text_lender(krate)
+    """
+
+/// Values that stay in Rust, one behind the other, to look at and to change there.
+pub struct $PLACES<T: $HELD> {
+    priv address: u64
+    priv count: u64
+    /// How many bytes one is after the other.
+    priv step: u64
+    priv pin: std.Linear
+    priv lender_0: view str
+}
+
+/// How many there are, or are left.
+@inline
+pub fn $PLACES.len<T: $TAKEN>(this: $PLACES<T>) -> u64 { this.count }
+
+/// Whether there is none.
+@inline
+pub fn $PLACES.is_empty<T: $TAKEN>(this: $PLACES<T>) -> bool { this.count == 0 }
+
+/// The value number `at` as it is. It has to be there.
+@inline
+pub fn $PLACES.get<T: $TAKEN>(this: $PLACES<T>, at: u64) -> view T from { this } {
+    std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, this.step)
+}
+
+/// The place of the value number `at`, which has to be there.
+@inline
+pub fn $PLACES.at<T: $TAKEN>(move this: $PLACES<T>, at: u64) -> $PLACE<T> from { this } {
+    assert at < this.count
+    let $PLACES { address, count: _, step, pin, lender_0 } = move this
+    $PLACE { address: address + at * step, pin, lender_0 }
+}
+
+/// The place of the first value, which is none of the others from then on.
+@inline
+pub fn $PLACES.next<T: $TAKEN>(mut this: $PLACES<T>) -> std.Option<$PLACE<T>> from { this } {
+    if this.count == 0 { return .None }
+    let address = this.address
+    this.address += this.step
+    this.count -= 1
+    .Some($PLACE { address, pin: std.Linear.new(), lender_0: $lender(this, 0, 0) })
+}
+
+/// Puts `value` in the place number `at`, which has to be there, and ends the one before.
+@inline
+pub fn $PLACES.set<T: $TAKEN>(mut this: $PLACES<T>, at: u64, move value: T) {
+    assert at < this.count
+    std.Ends.end<T>(move std.rust.replace_at<T>(this.address + at * this.step, move value))
+}
+
+/// Leaves the values that are left as they are.
+pub fn $PLACES.release<T: $TAKEN>(move this: $PLACES<T>) {
+    let $PLACES { address: _, count: _, step: _, pin, lender_0: _ } = move this
+    std.Linear.consume(move pin)
+}
+"""
+}

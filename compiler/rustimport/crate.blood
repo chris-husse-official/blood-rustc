@@ -1,0 +1,167 @@
+/// What the renderer knows of a crate before it writes the first line: its types, and a name for everything that the source
+/// needs of its own.
+namespace blood.rustimport
+
+/// Why the item being rendered has no place in the source.
+priv struct LeftOut { priv why: str }
+
+priv struct Crate {
+    priv name: str
+    priv types: Vec<Known>
+    /// Where each type is in `types`.
+    priv index: Map<str, u64>
+    /// Names the bodies use, which no parameter may hide.
+    priv heads: Set<str>
+    /// The function that lends the bytes of a `str`.
+    priv text_bytes: str
+    /// The struct that every wrapper returns.
+    priv reply: str
+    priv operations: Option<Operations>
+    /// The view of an operation, and the function that waits for several.
+    priv pending: str
+    priv wait_any: str
+    /// What an operation keeps of an object is an empty slice of this struct: see [[put_operation]].
+    priv lender: str
+    /// The function that makes one.
+    priv lender_of: str
+    /// The functions that lend from Rust, and the Blood type of what each lends.
+    priv lends: Vec<LendName>
+    priv helpers: Vec<Helper>
+    /// What the names of functions begin with that belong to another one, and no other name does.
+    priv apart: str
+    /// If any value crosses in a stream.
+    priv streams: Option<StreamNames>
+    /// The function that ties an empty view to two others.
+    priv lent_by_both: str
+    /// What Rust asks of values that it keeps: see [[glue_source]].
+    priv glues: Vec<Glue>
+    /// If any function takes or gives values of Blood's own types.
+    priv values: Option<ValueNames>
+    /// What says how Rust keeps the values of a type: see [[size_source]].
+    priv size_of: str
+}
+
+/// A type of the crate, and what the source calls the things that belong to it.
+priv struct Known {
+    priv def: TypeDef
+    /// The words of a plain value.
+    priv words: u64
+    priv left_out: Option<str>
+    /// The struct of an object's storage.
+    priv raw: str
+    priv decode: str
+    priv encode: str
+    /// Whether Rust lends such an object as `&`, and as `&mut`. Then the names in [[lent_names]] are taken.
+    priv is_lent: bool
+    priv is_lent_mut: bool
+}
+
+/// The type `name`, unless the source doesn't have it.
+pub fn Crate.known(krate: Crate, name: str) -> view Known from { krate } fails { RustImportFault, LeftOut } {
+    let known: view Known = krate.types[type_at(krate.index, name)?]
+    if known.left_out is .Some(_) { fail LeftOut { why: "uses `$name`, which is left out" } }
+    known
+}
+
+priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
+    let name = view.r#crate.clone()
+    if blood.drive_core.pkg_external_name_refusal(name) is .Some(_) || !blood.codec.nominal_ident_ok(name) || !is_rust_name(name) {
+        fail RustImportFault.Unsupported {
+            item: name, why: "a crate of this name cannot be a Blood namespace: it needs a lower-case name that Blood does not use itself"
+        }
+    }
+    let index: Map<str, u64> = Map.new()
+    let heads: Set<str> = Set.new()
+    heads.insert("std")
+    heads.insert(SERVICE.clone())
+    for i in 0..view.types.len() {
+        let t = view.types[i].name
+        if index.contains(t) { fail bad_view("two types are called `$t`") }
+        index.insert(t.clone(), i)
+        heads.insert(t.clone())
+    }
+    if lends_any(view, { part => is_place(part) || is_places(part) }) { heads.insert(PLACE.clone()) }
+    if lends_any(view, is_places) { heads.insert(PLACES.clone()) }
+    if lends_any(view, is_lent_values) { heads.insert(VALUES.clone()) }
+    for f in view.functions {
+        let .Some(start) = f.start else { continue }
+        if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
+        heads.insert(start.type.clone())
+    }
+    // A generated name also keeps clear of the free functions.
+    let taken = heads.clone()
+    for f in view.functions { if f.owner is .None { taken.insert(f.name.clone()) } }
+    let types = known_types(view, index, mut taken)?
+    leave_out_holders(index, mut types)?
+    let text_bytes = fresh(mut taken, "text_bytes")
+    for known in types {
+        if known.is_lent || known.is_lent_mut { for name in lent_names(known) { heads.insert(name.clone()) } }
+        heads.insert(known.raw.clone())
+        heads.insert(known.decode.clone())
+        heads.insert(known.encode.clone())
+    }
+    heads.insert(text_bytes.clone())
+    let reply = fresh(mut taken, "Reply")
+    heads.insert(reply.clone())
+    let lender = fresh(mut taken, "Lender")
+    heads.insert(lender.clone())
+    let lender_of = fresh(mut taken, "lender_of")
+    heads.insert(lender_of.clone())
+    let lends = lend_names(view, lender, lender_of, mut taken, mut heads)
+    let streams: Option<StreamNames> = match view.streams {
+        .Some(s) => .Some(stream_names(view, s, mut taken, mut heads)?)
+        .None => .None
+    }
+    // The symbol of a helper ends in `0put1` or `0take2`.
+    let helpers: Vec<Helper> = [Helper { function: f.clone(), name: head(mut taken, mut heads, f.name) } for f in view.helpers]
+    let lent_by_both = fresh(mut taken, "lent_by_both")
+    heads.insert(lent_by_both.clone())
+    let glues = glues(view, mut taken, mut heads)
+    let values: Option<ValueNames> = match view.values {
+        .Some(v) => .Some(ValueNames { shape_of: head(mut taken, mut heads, "shape_of"), symbols: v.clone() })
+        .None => .None
+    }
+    let (pending, wait_any): (str, str) = if view.operations is .Some(_) { (head(mut taken, mut heads, "Pending"), head(mut taken, mut heads, "wait_any")) } else { ("", "") }
+    let apart = "called_"
+    while taken.items().any({ t => t.starts_with(apart) }) || view.functions.any({ f => f.params.any({ p => p.name.starts_with(apart) }) }) { apart.push("_") }
+    let size_of = if view.exact.is_empty() { "std.rust.size_of" } else { head(mut taken, mut heads, "size_of") }
+    Crate { name, types, index, heads, text_bytes, reply, operations: view.operations.clone(), pending, wait_any, lender, lender_of, lends, helpers, apart, streams, lent_by_both, glues, values, size_of }
+}
+
+/// The types of the view, each with names that are not `taken`.
+priv fn known_types(view: View, index: Map<str, u64>, mut taken: Set<str>) -> Vec<Known> fails { RustImportFault } {
+    let types: Vec<Known> = []
+    for def in view.types {
+        let (words, left_out): (u64, Option<str>) = try { (plain_words(view, index, def, 0)?, .None) } catch {
+            LeftOut { why } => (0, .Some(why))
+            _ => ?
+        }
+        types.push(Known {
+            def: def.clone(), words, left_out,
+            raw: fresh(mut taken, "${def.name}Raw"),
+            decode: fresh(mut taken, "decode_${def.name}"),
+            encode: fresh(mut taken, "encode_${def.name}"),
+            is_lent: is_lent(view, index, def, false),
+            is_lent_mut: is_lent(view, index, def, true)
+        })
+    }
+    types
+}
+
+/// What the source calls the things that belong to streams.
+priv fn stream_names(view: View, s: Streams, mut taken: Set<str>, mut heads: Set<str>) -> StreamNames fails { RustImportFault } {
+    need_symbol(view.r#crate, s.release)?
+    if s.stack is .Some(stack) { need_symbol(view.r#crate, stack.symbol)? }
+    else if view.types.any({ t => t.is_recursive }) { fail bad_view("a type holds itself, and the `stream` has no `stack`") }
+    StreamNames {
+        received: head(mut taken, mut heads, "Received"), sent: head(mut taken, mut heads, "Sent"),
+        lend_words: head(mut taken, mut heads, "lend_words"), lend_texts: head(mut taken, mut heads, "lend_texts"),
+        release: head(mut taken, mut heads, "release_stream"), symbol: s.release.clone(),
+        stack_end: head(mut taken, mut heads, "stack_end"), stack: s.stack.clone()
+    }
+}
+
+priv fn need_symbol(krate: str, symbol: str) fails { RustImportFault } {
+    let rest = symbol_rest(krate, symbol)
+    if rest == "" || !blood.codec.nominal_ident_ok("_$rest") { fail bad_view("the symbol `$symbol` is not one of `$krate`") }
+}

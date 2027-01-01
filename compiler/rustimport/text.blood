@@ -1,0 +1,35 @@
+/// Texts: `&str` is a `str` or a view of one, `String` is a `str`.
+///
+/// - A text that Blood passes is lent for the call, also where Rust wants a `String`: then Rust makes its own.
+/// - One that Rust lends is a view, of two words: see [[lent_block]].
+/// - The buffer of one that Rust gives away becomes Blood's: `std.rust.text` takes it over from three words.
+/// - Rust gets a `String` of its own in words only next to a value of a type parameter. It is a copy.
+namespace blood.rustimport
+
+/// The one place where the text of a `str` argument becomes bytes for Rust.
+priv fn text_bytes_source(name: str) -> str {
+    "\n/// The bytes of `text` itself, for Rust to read during one call.\npriv fn $name(text: str) -> [u8] from { text } { text }\n"
+}
+
+/// An expression for the text whose three words start at `offset`.
+priv fn text_decoded(words: str, base: str, offset: u64) -> str { "std.rust.text(${three_words(words, base, offset)})" }
+
+/// A copy, which Rust frees.
+priv fn text_encoded(value: str, words: str, at: str) -> str { "std.rust.give_copy<u8>($value, mut $words, $at)" }
+
+/// Rust makes its own of what it takes by value.
+pub fn Call.add_text(mut call: Call, krate: Crate, i: u64) {
+    let name = call.called[i].clone()
+    call.take("$name: str")
+    call.pass("@ptr a$i: [u8], a${i}_len: u64", "${krate.text_bytes}($name), $name.len()")
+}
+
+/// A `&str` that may be absent: see [[Call.add_optional]].
+pub fn Call.add_optional_text(mut call: Call, krate: Crate, i: u64, lends: bool) {
+    let name = call.called[i].clone()
+    let held = call.local("${plain_name(name)}_text")
+    call.take("$name: std.Option<view str>")
+    call.prepare("let $held = $name ?? \"\"")
+    call.pass("@ptr a$i: [u8], a${i}_len: u64", "${krate.text_bytes}($held), $held.len()")
+    if lends { call.add_lender(name, "${text_lender(krate)}(some, 0, 0)", Source { param: i, lifetime: .None }) }
+}

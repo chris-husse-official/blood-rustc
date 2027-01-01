@@ -1,0 +1,57 @@
+/// The glue of a type parameter: the function that does for Rust what it cannot do itself with a value it does not know. It
+/// drops one, copies, compares and hashes, and moves whole lists. The source has one for each set of needs, and a call passes
+/// its address for a `T` that Rust gets values of.
+namespace blood.rustimport
+
+priv struct Glue { priv needs: Vec<str>, priv name: str, priv has_lists: bool }
+
+/// The function that does for a value with `needs` what Rust asks. Each set of needs has one.
+priv fn glue_name(needs: Vec<str>) -> str { std.text.join(["${need}_" for need in needs], "") }
+
+/// All that the crate can need.
+priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue> {
+    let all: Vec<Glue> = []
+    let has_lists = asks_for_lists(view)
+    for f in view.functions {
+        for e in f.elements {
+            if all.any({ g => g.needs == e.needs }) { continue }
+            all.push(Glue { needs: e.needs.clone(), name: head(mut taken, mut heads, "${glue_name(e.needs)}glue"), has_lists })
+        }
+    }
+    all
+}
+
+/// The numbers are those in the driver's `erased.rs`. Each has the copy, because a value takes its glue along when it goes
+/// into a container, and what copies the container comes later: that asks for `Clone`, so no other value gets there.
+priv fn glue_source(g: Glue) -> str {
+    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone(), is_exact: false }, TAKEN)}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
+    for need in g.needs {
+        source.push(match need {
+            "clone" | "copy" => ""
+            "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
+            // Who relies on a total order gets one from both of Rust's traits.
+            "ord" => "        3 | 13 => std.rust.cmp_values<T>(a, b)\n"
+            "partial_ord" => "        13 => std.rust.partial_cmp_values<T>(a, b)\n"
+            "hash" => "        4 => std.rust.hash_value<T>(a, b)\n        5 => std.rust.end_hashed(a)\n"
+            "show" => "        10 => std.rust.show_value<T>(a, b)\n        11 => std.rust.end_shown(a)\n"
+            "default" => "        12 => std.rust.put_default<T>(a)\n"
+            "write" => "        16 => std.rust.write_value<T>(a, b)\n"
+            _ => "        19 => std.rust.read_value<T>(a, b)\n"
+        })
+    }
+    if g.has_lists { source.push(LIST_GLUE) }
+    if g.needs.any({ need => blood_trait(need) == "std.Serde" }) {
+        source.push("        17 => std.rust.describe_value<T>(b)\n        18 => std.rust.end_sent(b)\n        20 => std.rust.identify_value<T>(b)\n")
+    }
+    "$source        _ => std.rust.not_asked()\n    }\n}\n"
+}
+
+/// What the glue does then, by the numbers in the driver's `erased.rs`.
+priv const LIST_GLUE: str = "        6 => std.rust.fill_list<T>(a, b)\n        7 => std.rust.empty_list<T>(a, b)\n        8 => std.rust.give_list<T>(a, b)\n        9 => std.rust.end_list<T>(a)\n"
+
+/// Whether Rust can ask the glue of the crate for whole lists. Most crates have none, and need no code for them.
+priv fn asks_for_lists(view: View) -> bool { view.functions.any({ f => has_list(f.result) || f.params.any({ p => has_list(p.type) }) }) }
+
+/// Whether Rust gets the glue of the type parameter: a value of it stands in a parameter, a closure gives one, or Rust
+/// can make one itself.
+priv fn takes_element(f: Function, e: Element) -> bool { e.has("read") || e.has("default") || f.params.any({ p => mentions(p.type, e.name) }) }

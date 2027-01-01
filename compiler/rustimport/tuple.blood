@@ -1,0 +1,80 @@
+/// Tuples: `(A, B)` is a tuple of Blood's, and crosses as the words of its parts, one behind the other.
+///
+/// One with a value of a type parameter in it is moved apart, see [[tuple_moved_in]], and one that holds a borrow or an object
+/// only comes from Rust. A tuple of two bounds is a range: see `bound.blood`.
+namespace blood.rustimport
+
+priv fn tuple_field_words(view: View, index: Map<str, u64>, parts: Vec<TypeUse>, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
+    let sum: u64 = 0
+    for part in parts { sum += field_words(view, index, part, depth)? }
+    sum
+}
+
+/// What is borrowed in it: see [[lent_parts]].
+priv fn tuple_lent(parts: Vec<TypeUse>) -> Vec<TypeUse> {
+    let all: Vec<TypeUse> = []
+    for part in parts { all.append_move(move lent_parts(part)) }
+    all
+}
+
+/// The same with the objects: see [[given_parts]].
+priv fn tuple_given(krate: Crate, parts: Vec<TypeUse>) -> Vec<TypeUse> {
+    let all: Vec<TypeUse> = []
+    for part in parts { all.append_move(move given_parts(krate, part)) }
+    all
+}
+
+priv fn tuple_text(parts: Vec<TypeUse>) -> str { "(${std.text.join([type_text(part) for part in parts], ", ")})" }
+
+/// As a result, where what Rust lends is a view.
+priv fn tuple_result_text(parts: Vec<TypeUse>) -> str { "(${std.text.join([result_text(part) for part in parts], ", ")})" }
+
+priv fn tuple_words(krate: Crate, parts: Vec<TypeUse>) -> u64 {
+    let sum: u64 = 0
+    for part in parts { sum += words_of(krate, part) }
+    sum
+}
+
+/// The parts, and how to ask `value` for each.
+priv fn tuple_parts(parts: Vec<TypeUse>, value: str) -> Vec<(TypeUse, str)> { [(parts[i].clone(), "$value.$i") for i in 0..parts.len()] }
+
+priv fn tuple_decoded(krate: Crate, parts: Vec<TypeUse>, words: str, base: str, offset: u64, rest: [str]) -> str fails { RustImportFault } {
+    let (values, at, lent): (Vec<str>, u64, u64) = ([], offset, 0)
+    for part in parts {
+        let own = given_parts(krate, part).len()
+        values.push(decoded(krate, part, words, base, at, rest[lent..lent + own])?)
+        at += words_of(krate, part)
+        lent += own
+    }
+    "(${std.text.join(values, ", ")})"
+}
+
+/// The opaque types in it: see [[need_result]].
+priv fn need_tuple(krate: Crate, parts: Vec<TypeUse>) -> Vec<Known> fails { RustImportFault, LeftOut } {
+    let all: Vec<Known> = []
+    for part in parts {
+        all.append_move(move need_result(krate, part)?)
+        for lent in lent_parts(part) {
+            if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a tuple: it has to cross alone" } }
+        }
+    }
+    all
+}
+
+/// Statements that take it apart, and move each part to its words: see [[moved_in]].
+priv fn tuple_moved_in(mut names: Set<str>, krate: Crate, parts: Vec<TypeUse>, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let held: Vec<str> = [fresh(mut names, "${base}part${offset}_$i") for i in 0..parts.len()]
+    let (lines, next): (Vec<str>, u64) = (["let (${std.text.join(held, ", ")}) = move $value"], offset)
+    for i in 0..parts.len() {
+        lines.append_move(move moved_in(mut names, krate, parts[i], held[i], words, base, next))
+        next += words_of(krate, parts[i])
+    }
+    lines
+}
+
+priv fn read_tuple(c: std.json.Cursor) -> TypeUse fails { RustImportFault, std.json.Bad } {
+    let parts: Vec<TypeUse> = []
+    let list = c.field("parts")?
+    while list.next_elem()? is .Some(part) { parts.push(read_type_use(part)?) }
+    .Tuple { parts }
+}
