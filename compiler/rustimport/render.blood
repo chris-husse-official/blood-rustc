@@ -154,8 +154,9 @@ pub fn render(view_text: str) -> Rendered fails { RustImportFault } {
     put_values(krate, mut source, mut ops)?
     // The functions above call these by names that nothing else has.
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
-    if handed_types(view).any({ type => lent_parts(type).any(is_place) }) { source.push(place_source(krate)) }
-    if handed_types(view).any({ type => lent_parts(type).any(is_value_slice) }) { source.push(values_source(krate)) }
+    if handed_types(view).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { source.push(place_source(krate)) }
+    if handed_types(view).any({ type => lent_parts(type).any(is_places) }) { source.push(places_source(krate)) }
+    if handed_types(view).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { source.push(values_source(krate)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
     if !view.exact.is_empty() && source.contains("${krate.size_of}<") { source.push(size_source(krate, view.exact)) }
@@ -220,8 +221,9 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
         index.insert(t.clone(), i)
         heads.insert(t.clone())
     }
-    if handed_types(view).any({ type => lent_parts(type).any(is_place) }) { heads.insert(PLACE.clone()) }
-    if handed_types(view).any({ type => lent_parts(type).any(is_value_slice) }) { heads.insert(VALUES.clone()) }
+    if handed_types(view).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { heads.insert(PLACE.clone()) }
+    if handed_types(view).any({ type => lent_parts(type).any(is_places) }) { heads.insert(PLACES.clone()) }
+    if handed_types(view).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { heads.insert(VALUES.clone()) }
     for f in view.functions {
         let .Some(start) = f.start else { continue }
         if heads.contains(start.type) { fail bad_view("two types are called `${start.type}`") }
@@ -263,7 +265,7 @@ priv fn know_crate(view: View) -> Crate fails { RustImportFault } {
     let lends: Vec<LendName> = [LendName { type: "[$lender]", name: lender_of.clone() }]
     // What a value keeps of its owner is an empty text.
     let lent: Vec<TypeUse> = [.Text]
-    for handed in handed_types(view) { for part in lent_parts(handed) { if !(part is .Ref { .. } || is_value_slice(part)) { lent.push(part.clone()) } } }
+    for handed in handed_types(view) { for part in lent_parts(handed) { if !(part is .Ref { .. } || is_value_slice(part) || is_places(part)) { lent.push(part.clone()) } } }
     for type in lent {
         let text = result_text(type)
         if lends.any({ l => l.type == text }) { continue }
@@ -651,6 +653,7 @@ priv fn type_text(type: TypeUse) -> str {
 priv fn result_text(type: TypeUse) -> str {
     match type {
         .Text => "view str"
+        .Slice { mutable: true, element } => "$PLACES<${type_text(element.view())}>"
         .Slice { element, .. } if is_value_slice(type) => "$VALUES<${type_text(element.view())}>"
         .Option(some) => "std.Option<${result_text(some.view())}>"
         .Ref { mutable, to } if to.view() is .Element(_) => if mutable { "$PLACE<${type_text(to.view())}>" } else { "view ${type_text(to.view())}" }
@@ -727,7 +730,7 @@ priv fn put_words_functions(krate: Crate, known: Known, made: Vec<str>, lines: V
 priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     match type {
         .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
-        .Slice { .. } if is_value_slice(type) => 3
+        .Slice { .. } if is_value_slice(type) || is_places(type) => 3
         .Text | .Slice { .. } => 2
         .OwnedText | .OwnedList { .. } | .ElementList(_) | .Rows(_) => 3
         .Element(_) => ELEMENT_WORDS
@@ -810,6 +813,7 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
             .Some(i) if is_plain(krate.types[i].def) => "${krate.types[i].decode}($words, ${word_at(base, offset)})"
             _ => rest[0].clone()
         }
+        .Slice { .. } if is_places(type) => "$PLACES { address: $word, count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], pin: std.Linear.new(), lender_0: ${rest[0]} }"
         .Slice { .. } if is_value_slice(type) => "$VALUES { address: $word, count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], lender_0: ${rest[0]} }"
         .Text | .Slice { .. } => {
             let text = result_text(type)
@@ -1144,7 +1148,7 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
         let lenders: Vec<str> = []
         for n in first..first + counts[i] {
             // Ownership analysis wants a returned view to come from a call or a parameter, and not from a literal.
-            lenders.push(if !is_object && lent_object(parts[i]) == "" && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { Call.lender(call, krate, f, f.borrows[n], is_object || parts[i] is .Ref { .. } || is_value_slice(parts[i]))? })
+            lenders.push(if !is_object && lent_object(parts[i]) == "" && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { Call.lender(call, krate, f, f.borrows[n], is_object || parts[i] is .Ref { .. } || is_value_slice(parts[i]) || is_places(parts[i]))? })
         }
         first += counts[i]
         if !is_object {
@@ -1313,7 +1317,12 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
             if is_plain(known.def) { [] } else { [known.to_owned()] }
         }
         .Text => []
-        .Slice { mutable: true, .. } => fail LeftOut { why: "returns a `&mut` slice, and Blood only gets a view to read" }
+        .Slice { mutable: true, element } => {
+            need_places(krate)?
+            if element.view() is .Element(_) { return [] }
+            need_element(krate, "returns a slice", element.view())?
+            []
+        }
         .Slice { .. } if is_value_slice(type) => {
             need_values(krate)?
             []

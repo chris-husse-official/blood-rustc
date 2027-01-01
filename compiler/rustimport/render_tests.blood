@@ -577,7 +577,6 @@ priv fn demo_slice_from_0(mutable: bool, of: str) -> str {
 test "borrows_blood_cannot_follow_are_left_out" {
     let (rope, text_from_0) = (demo_param("self", demo_ref("Rope", false)), "\"result\": $TEXT, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let cases: Vec<(str, str, str)> = [
-        (rope.clone(), demo_slice_from_0(true, U64), "returns a `&mut` slice, and Blood only gets a view to read"),
         (rope.clone(), demo_slice_from_0(false, demo_named("Cut")), "returns a slice, whose elements Blood lays out differently"),
         (rope.clone(), demo_returns(TEXT), "returns a borrow without saying what it borrows from"),
         // The bytes may be in the value itself, and Rust gets a copy of that.
