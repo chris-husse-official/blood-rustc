@@ -380,10 +380,7 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
         made.lines.push("let $held: $type_name = $value")
         made.types.push("mut $type_name")
         made.passed.push("mut $held")
-        if type is .Option(_) {
-            let some = fresh(mut call.names, "some$n")
-            made.after.push("match move $held { .Some($some) => $some.release(), .None => () }")
-        } else { made.after.push("$held.release()") }
+        made.after.push(released(mut call.names, type, held))
         return
     }
     let held = fresh(mut call.names, "given$n")
@@ -401,6 +398,13 @@ priv fn Call.hand(mut call: Call, krate: Crate, p: Handed, mut made: Literal, mu
         made.types.push(type_name)
         made.passed.push(held)
     }
+}
+
+/// The expression that ends the borrow in the local `held`, which may be in an `Option`, or in one of one.
+priv fn released(mut names: Set<str>, type: TypeUse, held: str) -> str {
+    let .Option(of) = type else { return "$held.release()" }
+    let some = fresh(mut names, "some")
+    "match move $held { .Some($some) => ${released(mut names, of.view(), some)}, .None => () }"
 }
 
 /// The type of what a closure gives.

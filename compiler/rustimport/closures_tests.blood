@@ -88,7 +88,9 @@ test "what_rust_gives_to_a_closure" {
     assert source.contains("        g(mut held0)\n        held0.release()\n")
     let source = closure_source([given("{\"kind\": \"option\", \"of\": ${demo_named("Walk")}}", ", \"take\": \"__blood_demo__0take4\"")], "\"type\": $UNIT")?
     assert source.contains("pub fn f(g: (mut std.Option<Walk>) -> ()) needs { Rust } {")
-    assert source.contains("        match move held0 { .Some(some0) => some0.release(), .None => () }\n")
+    assert source.contains("        match move held0 { .Some(some) => some.release(), .None => () }\n")
+    let source = closure_source([given("{\"kind\": \"option\", \"of\": {\"kind\": \"option\", \"of\": ${demo_named("Walk")}}}", ", \"take\": \"__blood_demo__0take4\"")], "\"type\": $UNIT")?
+    assert source.contains("match move held0 { .Some(some) => match move some { .Some(some_) => some_.release(), .None => () }, .None => () }\n")
 }
 
 test "what_a_closure_changes" {
