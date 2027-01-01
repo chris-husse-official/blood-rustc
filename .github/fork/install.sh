@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs this release of the fork beside an official Blood, never over it: each release in ~/.blood-rust/<tag>, the one
-# installed last in ~/.blood-rust/bin. BLOOD_RUST_HOME is another place than ~/.blood-rust. Linux and macOS.
+# installed last in ~/.blood-rust/bin. BLOOD_RUST_HOME is another place than ~/.blood-rust. Linux.
 set -eu
 repo=chris-husse/blood-rustc
 tag=@TAG@
@@ -9,8 +9,7 @@ home=${BLOOD_RUST_HOME:-$HOME/.blood-rust}
 case "$(uname -sm)" in
     "Linux x86_64") platform=linux-x86_64 ;;
     "Linux aarch64") platform=linux-arm64 ;;
-    "Darwin arm64") platform=macos-arm64 ;;
-    *) echo "no compiler for $(uname -sm): there are linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64" >&2; exit 1 ;;
+    *) echo "no compiler for $(uname -sm): there are linux-x86_64, linux-arm64 and windows-x86_64" >&2; exit 1 ;;
 esac
 archive=blood-$version-$platform.tar.gz
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
