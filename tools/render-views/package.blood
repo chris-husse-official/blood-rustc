@@ -1,0 +1,7 @@
+/// What the compiler makes of views of Rust libraries, for whoever changes the renderer.
+Package {
+    name: "render_views"
+    entry: "render_views.main"
+    caps: [.Env, .Fs, .Net]
+    deps: [Dep { name: "blood", caps: [.Net] }]
+}

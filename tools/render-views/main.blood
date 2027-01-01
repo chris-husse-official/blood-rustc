@@ -1,0 +1,21 @@
+/// Renders views outside of the compiler, for whoever changes the renderer: the source and what is left out of each view that
+/// is named in the arguments goes beside it, as `<view>.blood`. `tools/same.py` of blood.contact compares two renderers with it.
+namespace render_views
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let failed: u8 = 0
+    for path in std.os.args() {
+        let made = try {
+            let rendered = blood.rustimport.render(std.sys.Fs.read_text(path)?)?
+            let text = rendered.source.clone()
+            for s in rendered.skipped { text.push("// left out: ${s.item}: ${s.why}\n") }
+            text
+        } catch {
+            blood.rustimport.RustImportFault.BadView { at } => "// bad view: $at\n"
+            blood.rustimport.RustImportFault.Unsupported { item, why } => "// unsupported: $item: $why\n"
+            _ => "// cannot be read\n"
+        }
+        try { std.sys.Fs.write_atomic("$path.blood", made)? } catch { std.sys.IoError { .. } => { failed = 1 } }
+    }
+    failed
+}
