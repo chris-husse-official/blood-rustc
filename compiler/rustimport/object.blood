@@ -10,6 +10,90 @@
 /// What Rust lends of an object is in `lent.blood`.
 namespace blood.rustimport
 
+// ---- its source
+
+priv fn put_object(krate: Crate, known: Known, size: u64, align: u64, drop: str, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
+    let name = blood.print.escape_ident(known.def.name)
+    let elements = known.def.elements
+    put_storage(krate, known, size, align, "@repr(C)", mut source)
+    source.push("${type_doc(krate, known)}, in storage that Blood owns. `release` drops it.\npub ${if is_shared(known) { "" } else { "linear " }}struct $name${angled(held_parameters(elements))} {\n    priv cell: std.Box<${known.raw}>\n    priv pin: ${pin_type(known)}\n${lender_declarations(known.def.lifetimes)}}\n")
+    let rest = lender_fields(known, { _ => "_" })
+    let op = op_name(krate, drop)?
+    source.push("""
+
+/// Drops the Rust value and frees its storage.
+pub fn $name.release${angled(element_parameters(elements))}(move this: ${name}${angled([blood.print.escape_ident(e.name) for e in elements])}) needs { $SERVICE } {
+    let $name { cell, pin: ${if is_shared(known) { "pin" } else { "_" }}$rest } = move this
+${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    let reply = ${blood.print.escape_path("$SERVICE.$op")}(${if elements.is_empty() { "" } else { "${element_sizes(krate, elements)}, " }}mut cell.view_of_mut())
+    assert reply.status == 0
+}
+
+""")
+    ops.push("priv fn ${blood.print.escape_ident(op)}(${if elements.is_empty() { "" } else { "sizes: u64, " }}@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
+    put_end(known, mut source)
+    if known.is_lent || known.is_lent_mut { put_any(known, mut source) }
+    if known.is_lent { put_ref(krate, known, mut source) }
+    if known.is_lent_mut { put_mut(krate, known, mut source) }
+}
+
+/// One that is `Copy`.
+priv fn put_inline(krate: Crate, known: Known, size: u64, align: u64, mut source: str) {
+    put_storage(krate, known, size, align, "@repr(C) @derive(std.Copy)", mut source)
+    source.push("${type_doc(krate, known)}, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct ${blood.print.escape_ident(known.def.name)}${angled(held_parameters(known.def.elements))} {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
+}
+
+/// Words, or bytes as aligned as words, so that Rust finds the alignment it needs. A value of size 0 needs an address
+/// as well.
+priv fn put_storage(krate: Crate, known: Known, size: u64, align: u64, attrs: str, mut source: str) {
+    let is_bytes = is_ever_lent(known)
+    let aligned = if is_bytes || align > 8 { "@align($align) " } else { "" }
+    let field = if is_bytes { "bytes: [i8; ${8 * storage_words(size)}]" } else { "words: [u64; ${storage_words(size)}]" }
+    source.push("\n/// Storage for a `${krate.name}::${known.def.name}`. Its padding is undefined.\n$aligned$attrs\npriv struct ${known.raw} { priv $field }\n")
+}
+
+priv fn storage_words(size: u64) -> u64 { std.num.max(1, size / 8 + (if size % 8 == 0 { 0 } else { 1 })) }
+
+priv fn object_size(known: Known) -> u64 { if known.def.kind is .Object { size, .. } { size } else { 0 } }
+
+/// What has room for the opaque value that Rust writes there.
+priv fn empty_storage(known: Known) -> str {
+    match known.def.kind {
+        .Inline { size, .. } => "${known.raw} { words: [0; ${storage_words(size)}] }"
+        _ => "std.rust.slot<${known.raw}>()"
+    }
+}
+
+/// Whether several threads may use a value at once: rustc says that the type is `Send` and `Sync`.
+priv fn is_shared(known: Known) -> bool {
+    known.def.kind is .Object { threads, .. } | .Inline { threads, .. } && threads.send && threads.sync
+}
+
+/// The mark in an object that tells Blood's checker what threads may do with it.
+///
+/// - `Send` and `Sync`: `std.Linear`, in a struct that is not declared `linear`, because Blood never lets two
+///   threads see one that is.
+/// - `Send`: `std.Unshared`. Being `linear` doesn't do, because the callback of a `par_map` may read such a struct.
+/// - Any other: `std.Pinned`, also one that is `Sync` alone.
+///
+/// A `&mut T` may go where a `T` may, so what Rust lends as one has the same mark.
+priv fn pin_type(known: Known) -> str {
+    match known.def.kind {
+        .Object { threads, .. } if threads.send => if threads.sync { "std.Linear" } else { "std.Unshared" }
+        _ => "std.Pinned"
+    }
+}
+
+priv fn pin_value(known: Known) -> str { if is_shared(known) { "std.Linear.new()" } else { "${pin_type(known)} {}" } }
+
+/// The opaque value in the local `slot`, with what it borrows from.
+priv fn object_in(known: Known, slot: str, lenders: [str]) -> str {
+    let storage = if known.def.kind is .Object { .. } { "cell: move $slot" } else { "raw: $slot" }
+    let pin = if known.def.kind is .Object { .. } || !is_shared(known) { ", pin: ${pin_value(known)}" } else { "" }
+    "${blood.print.escape_ident(known.def.name)} { $storage$pin${lender_fields(known, { n => lenders[n].clone() })} }"
+}
+
+// ---- as an argument
+
 /// A `Copy` object that may be absent: see [[Call.add_optional]].
 pub fn Call.add_optional_inline(mut call: Call, known: Known, p: Field, i: u64, lends: bool) {
     let name = call.called[i].clone()
@@ -27,8 +111,6 @@ pub fn Call.add_optional_inline(mut call: Call, known: Known, p: Field, i: u64, 
 pub fn Call.add_optional_object(mut call: Call, known: Known, p: Field, i: u64) {
     let name = call.called[i].clone()
     let short = plain_name(name)
-    // The name is taken, though only a `Copy` object needs the local.
-    let _ = call.local("${short}_raw")
     let type = blood.print.escape_ident(known.def.name)
     let taken: Vec<str> = [call.local("${short}_cell")]
     let inner: Vec<str> = ["cell"]
@@ -50,4 +132,16 @@ pub fn Call.add_optional_object(mut call: Call, known: Known, p: Field, i: u64) 
     call.prepare("    .None => ${group(none)}")
     call.prepare("}")
     call.pass("@ptr mut a$i: [${known.raw}]", "mut ${taken[0]}.view_of_mut()")
+}
+
+/// How an object ends that something else holds, such as a container of Rust's: `std.Ends`. The impl calls the library
+/// without asking its caller for it, which the checker lets this source do for that trait. Whoever has the object got it
+/// from the library.
+///
+/// Only what may be in a container has it: see [[HELD]].
+priv fn put_end(known: Known, mut source: str) {
+    if !is_shared(known) || known.def.lifetimes > 0 { return }
+    let name = blood.print.escape_ident(known.def.name)
+    let type = "$name${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}"
+    source.push("impl${angled(element_parameters(known.def.elements))} std.Ends for $type {\n    fn end(move x: $type) { provide { $SERVICE } { $name.release(move x) } }\n}\n")
 }
