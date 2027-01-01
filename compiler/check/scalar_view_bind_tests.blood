@@ -632,3 +632,21 @@ fn ok_wrap_closed(o: std.Option<view u64>, d: view u64) -> view u64 { let w = Wr
     }
     assert "seal=[$bad] own=[$own_bad]" == "seal=[] own=[]"
 }
+
+/// The view is bound, and the scalar read through it: what is behind a view was never part of the value that the pattern
+/// takes apart, so the linear value beside it is all that has to go.
+test "a scalar behind a view beside a linear value" {
+    let src = """
+namespace ce
+struct One { n: u64 }
+linear struct Held { n: u64 }
+fn end(move h: Held) -> u64 { let Held { n } = move h; n }
+fn find(one: One, hit: bool) -> std.Option<(view u64, Held)> from { one } {
+    if hit { .Some((one.n, Held { n: 3 })) } else { .None }
+}
+fn by_is(one: One) -> u64 { if find(one, true) is .Some((key, held)) { end(move held) + key } else { 0 } }
+fn by_match(one: One, hit: bool) -> u64 { match find(one, hit) { .Some((key, held)) => key * 10 + end(move held), .None => 100 } }
+fn entry() -> u64 { let one = One { n: 7 }; by_is(one) + by_match(one, true) + by_match(one, false) }
+"""
+    assert ce_status_in(src, 0, "$CE_STD\npub trait std.Copy {}\n", true) == "ok 183"
+}

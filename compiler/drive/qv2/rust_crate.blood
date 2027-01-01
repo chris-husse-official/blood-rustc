@@ -29,9 +29,15 @@ priv fn NotImported.note(n: NotImported) -> str { "`${n.item}` is not imported: 
 
 /// Whether a refusal of `text` that says `message` is about this item of a type: the message names the
 /// type and the code calls the item, however the refusal is worded.
-priv fn NotImported.meant(n: NotImported, message: str, text: str) -> bool {
+fn NotImported.meant(n: NotImported, message: str, text: str) -> bool {
     let split = (try std.text.rsplit_once(n.name, ".")).ok() ?? return false
-    message.contains("`${split.before}`") && text.contains(".${split.after}(")
+    names_type(message, split.before) && text.contains(".${split.after}(")
+}
+
+/// Whether `message` begins a quoted type with `type`, also with its parameters, as in `` `rx.List<u64>` ``, or with what Rust
+/// lends of it: `` `rx.ListRef` ``, `` `rx.ListMut<u64>` ``.
+priv fn names_type(message: str, type: str) -> bool {
+    ["", "Ref", "Mut"].any(|lent| ["`", "<"].any(|end| message.contains("`$type$lent$end")))
 }
 
 /// The Blood source of the Rust crate whose view is at `path`; `rust` takes the view's pin and what the
