@@ -575,6 +575,9 @@ priv fn chain_verdict(most: u64, ring: bool) -> str fails { blood.drive.CloseFau
 test "a chain of too many types names the limit" {
     let small = chain_verdict(20, false)?
     std.r#test.assert_msg(small == "ok 0", small)
+    // The ownership checker follows fewer. It can't say what such a value is, so not that it is linear either.
+    let middle = chain_verdict(40, false)?
+    std.r#test.assert_msg(middle.starts_with("unsupported budget") && middle.contains(": a type here is nested more than 64 levels deep"), middle)
     let large = chain_verdict(140, false)?
     std.r#test.assert_msg(large.starts_with("unsupported budget") && large.contains(": the types here hold each other in a chain of more than 128,"), large)
 }

@@ -192,6 +192,15 @@ priv fn check_body_rules_with(root: blood.cfg.Cfg, g: blood.cfg.Cfg, self_row: O
     out
 }
 
+/// A type that the walk over its parts could not finish counts as linear. Where a value of one is dropped, the reason is
+/// the type's size, not that somebody forgot to consume it.
+priv fn check_not_too_deep(d: BodyDomains, ty: blood.TyId, site: blood.Site) fails { blood.Unsupported } {
+    let ti = blood.Ordinal.index(ty)
+    if ti < d.type_own.len() && d.type_own[ti].kind_refused is .Some(.Budget) {
+        fail blood.Unsupported { site, feature: .Budget, rule: refused_type_rule(.Budget) }
+    }
+}
+
 /// Read-only per-body inputs shared across `check_body_rules_with` phase and op helpers.
 @derive(Copy)
 priv struct CheckBodyCtx {
@@ -587,6 +596,7 @@ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Op
     for drop in ctx.live.owner_drops {
         if ctx.domains.leaves[blood.Ordinal.index(drop.0)].linear {
             let site = check_linear_drop_site(ctx.g, drop.1)
+            check_not_too_deep(ctx.domains, ctx.domains.leaves[blood.Ordinal.index(drop.0)].ty, site)?
             check_note_at(mut out, site, blood.Code.LinearNotConsumed, Option.Some(ctx.domains.leaves[blood.Ordinal.index(drop.0)].path), ctx.domains)
         }
     }
@@ -594,6 +604,7 @@ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Op
         for leaf in ctx.domains.leaves {
             if leaf.linear && own_path_covers(ctx.domains.tree, drop.0, leaf.path) {
                 let site = check_linear_drop_site(ctx.g, drop.1)
+                check_not_too_deep(ctx.domains, leaf.ty, site)?
                 check_note_at(mut out, site, blood.Code.LinearNotConsumed, Option.Some(leaf.path), ctx.domains)
                 break
             }
