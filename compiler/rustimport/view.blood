@@ -281,7 +281,7 @@ priv fn read_type_def(c: std.json.Cursor) -> TypeDef fails { RustImportFault, st
         fail bad_view("byte ${c.offset()}: a type with $lifetimes lifetimes")
     }
     let elements = read_elements(c)?
-    if !elements.is_empty() && !(kind is .Object { .. }) { fail bad_view("byte ${c.offset()}: a type with type parameters that is no object") }
+    if !elements.is_empty() && !(kind is .Object { .. } | .Inline { .. }) { fail bad_view("byte ${c.offset()}: a type with type parameters that is no object") }
     TypeDef {
         name: read_name(c)?, kind, is_message: kind_name == "message", lifetimes, elements,
         is_streamed: read_mark(c, "stream")?, is_recursive: read_mark(c, "recursive")?, is_key: read_mark(c, "key")?

@@ -511,7 +511,7 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
         }
         .Inline { size, align, .. } => {
             put_storage(krate, known, size, align, "@repr(C) @derive(std.Copy)", mut source)
-            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
+            source.push("$doc, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct $name${angled(held_parameters(known.def.elements))} {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
         }
     }
 }
@@ -1373,7 +1373,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                     call.declared.push("@ptr mut a$i: [${known.raw}]")
                     call.passed.push("mut $cell.view_of_mut()")
                 }
-                .Inline { .. } => call.add_inline(known, name, i, false)
+                .Inline { .. } => call.add_inline(known, name, type, i, false)
             }
         }
         .Ref { mutable, to } => {
@@ -1425,7 +1425,7 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                     call.declared.push(if mutable { "@ptr mut a$i: [${known.raw}]" } else { "@ptr a$i: ${shared_type(known)}" })
                     call.passed.push(if mutable { "mut $name.cell.view_of_mut()" } else { shared_cell(known, "$name.cell") })
                 }
-                .Inline { .. } => call.add_inline(known, name, i, mutable)
+                .Inline { .. } => call.add_inline(known, name, type, i, mutable)
                 .Struct { .. } | .Enum { .. } => {
                     if mutable { fail LeftOut { why: "changes `${p.name}`, of which Blood passes a copy" } }
                     call.add_plain(krate, p, to.view(), i)?
@@ -1513,8 +1513,7 @@ fn Call.add_plain(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64)
     }
 }
 
-fn Call.add_inline(mut call: Call, known: Known, name: str, i: u64, mutable: bool) {
-    let type = blood.print.escape_ident(known.def.name)
+fn Call.add_inline(mut call: Call, known: Known, name: str, type: str, i: u64, mutable: bool) {
     if mutable {
         call.params.push("mut $name: $type")
         call.declared.push("mut a$i: ${known.raw}")
