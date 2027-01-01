@@ -126,8 +126,10 @@ priv fn Sent.write_Tree(mut to: Sent, value: Tree) {
         .Leaf => 0
         .In(f0, f1) => {
             to.words.push(1)
-            let boxed: view Tree = f0.view()
-            to.write_Tree(boxed)
+            {
+                let boxed: view Tree = f0.view()
+                to.write_Tree(boxed)
+            }
             to.text(f1)
             return
         }
@@ -183,4 +185,11 @@ test "streams_are_the_view's" {
     // An object is the business of the driver. This one says so, too, instead of rendering what cannot work.
     let r = render(data_view(data_fn("all", "", of("stream", list_of(named_type("Rope"), false)), "null")))?
     assert why_skipped(r, "all") == "sends the object `Rope` by value"
+}
+
+/// What a box holds gets a name in the body of the function, where a later parameter may have it, too.
+test "a_parameter_named_like_what_a_box_holds" {
+    let params = "${one_field("a", of("stream", of("box", WORD)))}, ${one_field("boxed", WORD)}"
+    let source = render(data_view(data_fn("f", params, "{\"kind\": \"unit\"}", "null")))?.source
+    assert source.contains("    {\n        let boxed: u64 = a.view()\n        sent.words.push(boxed)\n    }\n")
 }
