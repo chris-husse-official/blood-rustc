@@ -1495,14 +1495,14 @@ priv fn write_sparse_file(path: str, len: u64) needs { std.sys.Fs } fails { std.
 }
 
 @target(os: "linux", os: "macos")
-test "verdicts: -L delegates to link proof, rpath skips unrelated ELF subdirs, and libs allow 512 MiB" {
+test "verdicts: -L delegates to link proof, rpath skips unrelated ELF subdirs, and libs allow 2 GiB" {
     provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir = std.os.temp_dir(sse_tmp(), "verdict-lib-rpath")?
         defer { std.os.remove_all(dir) ?? () }
         let over_src = K2_VERDICT_READ_LIMIT + 1u64
         let obj_max = blood.emit.EMIT_MAX_OBJ_BYTES
         let over_obj = obj_max + 1u64
-        let lib_max = blood.emit.STD_ARCHIVE_FILE_MAX_BYTES
+        let lib_max = blood.emit.LINK_LIB_MAX_BYTES
         let over_lib = lib_max + 1u64
         let memo = K2NativeMemo {}
 
