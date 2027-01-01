@@ -11,3 +11,7 @@ test "a refusal names the type of a method that is not imported" {
     }
     assert !missing.meant("no method `.sorted` on `rx.List<u64>`", "all.sorted()")
 }
+
+test "a refusal in source made from a view says how to see it" {
+    assert made_source_hint("rx.List.sort").contains("`blood show rx.List.sort`")
+}

@@ -1014,7 +1014,9 @@ fn query_issue_contexts(mut cs: blood.query.QuerySession, sites: ImportSites) ->
     let out = Map.with_capacity<blood_core.DefId, blood.diag.DiagSpanContext>(entries.len())
     let at = 0u64
     for ctx in move entries {
-        let hint = query_derive_hint(entry_derive_target[at], !entry_non_expand[at])
+        let hint = if blood.drive_core.is_rust_view(ctx.path) { made_source_hint(ctx.pres.name) } else {
+            query_derive_hint(entry_derive_target[at], !entry_non_expand[at])
+        }
         out.insert(ids[at], blood.diag.DiagSpanContext.Store { ctx, hint })
         at += 1u64
     }
