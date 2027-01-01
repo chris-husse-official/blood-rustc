@@ -155,7 +155,7 @@ pub fn scan_unit_ops(m: BirModule, mut memo: EmitMemo, f: BirFunction, ops: Vec<
                             let seen_cb = for existing in refs.cb_list { let (et, _, _): (u32, CCallback, CLending) = existing; if et == target { break true } } else { false }
                             if !seen_cb {
                                 if sig.kind is FfiKind.ClassAddMethod { refs.cb_encs.push((target, cb.clone())) }
-                                refs.cb_list.push((target, cb.clone(), c_lending(sig.symbol)))
+                                refs.cb_list.push((target, cb.clone(), c_lending(sig)))
                                 if m.functions[fn_row_or_gap(memo.abi.functions, target)?].function.fails is Option.Some(fen) && !spill_u32_has(refs.fail_exits, mut refs.fail_exits_spill, fen.def) {
                                     spill_u32_push(mut refs.fail_exits, mut refs.fail_exits_spill, fen.def); refs.enums.push(fen.def)
                                 }

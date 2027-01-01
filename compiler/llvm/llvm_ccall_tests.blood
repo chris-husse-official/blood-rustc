@@ -123,21 +123,23 @@ test "an @indirect C call goes through its u64 first argument, traps on 0, decla
 
 /// Rust asks Blood to compare its keys in the middle of an insertion.
 test "no trap jumps to the host's boundary over the frames of a Rust library" {
-    let barred = rust_call_ir("__blood_demo__Table__insert", .Library)?
+    let barred = rust_call_ir("__blood_demo__Table__insert", true, .Library)?
     let away = barred.find("store ptr null, ptr %rjp_")?
     let call = barred.find("@__blood_demo__Table__insert(")?
     let back = barred.find("store ptr %rjs_")?
     assert barred.find("%rjs_")? < away && away < call && call < back
-    for mode in [RtMode.HostExport, RtMode.Shared] { assert rust_call_ir("__blood_demo__Table__insert", mode)?.contains("store ptr null") }
+    for mode in [RtMode.HostExport, RtMode.Shared] { assert rust_call_ir("__blood_demo__Table__insert", true, mode)?.contains("store ptr null") }
     // A program ends at a trap anyway, and C has its own way back into Blood.
-    for mode in [RtMode.Program, RtMode.Resident] { assert !rust_call_ir("__blood_demo__Table__insert", mode)?.contains("%rjp_") }
-    for symbol in ["mix", "__blood_mix"] { assert !rust_call_ir(symbol, .Library)?.contains("%rjp_") }
+    for mode in [RtMode.Program, RtMode.Resident] { assert !rust_call_ir("__blood_demo__Table__insert", true, mode)?.contains("%rjp_") }
+    // A name proves nothing.
+    for symbol in ["mix", "__blood_demo__Table__insert"] { assert !rust_call_ir(symbol, false, .Library)?.contains("%rjp_") }
 }
 
-priv fn rust_call_ir(symbol: str, mode: RtMode) -> str fails { BodyGap } {
+priv fn rust_call_ir(symbol: str, wraps_rust: bool, mode: RtMode) -> str fails { BodyGap } {
     let (c, fe, memo, m, sig) = indirect_ctx()
     c.rt_mode = mode
     sig.symbol = symbol.clone()
+    sig.wraps_rust = wraps_rust
     sig.kind = FfiKind.Plain
     let body = ""
     c_call(mut body, mut fe, c, m, mut memo, 0, .None, sig, [BirCallArg.ByValue { reg: r, convention: ParamConvention.Read } for r: u32 in 1..4])?
@@ -1899,12 +1901,12 @@ test "b1176: emit_fn_unit keeps SSA name for CRet.Void Fieldless results (missin
 }
 
 /// A function that lends one `[u64]` to read, one to write and a nullable one to the C function `symbol`.
-priv fn cc_lending_ir(symbol: str) -> str fails { BodyGap, std.Malformed } {
+priv fn cc_lending_ir(symbol: str, wraps_rust: bool) -> str fails { BodyGap, std.Malformed } {
     let m = empty_module()
     m.types = [BirTypeNode.Unit, ty_scalar(.U64), ty_slice(1)]
     m.refs = [tcallee(0x7E57)]
     let sig = CSignature {
-        symbol: symbol.clone(), kind: .Plain, ret: .Void, errno: false, variadic_from: .None, callbacks: []
+        symbol: symbol.clone(), kind: .Plain, ret: .Void, errno: false, variadic_from: .None, callbacks: [], wraps_rust
         params: [.SlicePtr { writable: true, nullable: false }, .SlicePtr { writable: false, nullable: false }, .Slice { writable: false }]
     }
     let params: Vec<BirParam> = [
@@ -1929,18 +1931,17 @@ priv fn cc_call_line(ir: str, symbol: str) -> str {
 }
 
 test "a wrapper of a Rust library may write behind every pointer it is lent" {
-    let c = cc_lending_ir("fill_from")?
-    let line = cc_call_line(c, "fill_from")
-    assert line.contains("ptr noalias %") && line.contains("ptr readonly %")
+    // A C function with such a name is a C function, whose signature says what it does.
+    for symbol in ["fill_from", "__blood_geom__fill_from"] {
+        let line = cc_call_line(cc_lending_ir(symbol, false)?, symbol)
+        assert line.contains("ptr noalias %") && line.contains("ptr readonly %")
+    }
     // Rust writes behind a `&T` that holds a `Cell`, and an object may point into itself.
-    let rust = cc_lending_ir("__blood_geom__Polygon__touch")?
+    let rust = cc_lending_ir("__blood_geom__Polygon__touch", true)?
     let line = cc_call_line(rust, "__blood_geom__Polygon__touch")
     assert line != ""
     for at in std.text.split(rust, "\n") {
         if !at.contains("@__blood_geom__Polygon__touch(") { continue }
         for attribute in ["readonly", "readnone", "noalias", "nocapture", "captures", "memory("] { assert !at.contains(attribute) }
     }
-    // The runtime's own `__blood_*` functions are C, whose signatures say what they do.
-    assert c_lending("__blood_geom__Polygon__touch") is .Unknown
-    for symbol in ["__blood_steps_left", "__blood_", "blood_geom__touch", "write"] { assert c_lending(symbol) is .Declared }
 }

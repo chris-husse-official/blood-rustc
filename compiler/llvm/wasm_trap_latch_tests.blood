@@ -361,7 +361,7 @@ test "wasm32 c_call guards foreign calls before result lowering; trampolines lat
     assert trap_has_site_key(mut fe.traps, "@__blood_wasm_host_leave")
 
     // The latch stays closed around a wrapper of a Rust library, whose callbacks do not enter.
-    let sig_rust = CSignature { symbol: "__blood_geom__area", kind: FfiKind.Plain, params: [], ret: CRet.Int { scalar: BirScalar.I32 }, errno: false, variadic_from: .None, callbacks: [] }
+    let sig_rust = CSignature { symbol: "__blood_geom__area", kind: FfiKind.Plain, params: [], ret: CRet.Int { scalar: BirScalar.I32 }, errno: false, variadic_from: .None, callbacks: [], wraps_rust: true }
     let fe_rust = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r0", "%r1"], next: 0 }, key: tsym(0), traps: trap_table(), glue: [], states: [], moved: [], at: .None, target: LlvmTarget.Wasm32Unknown, ptr_width: PtrWidth.B32 }
     let body_rust = ""
     c_call(mut body_rust, mut fe_rust, ctx, m, mut memo, 0, .None, sig_rust, [])?

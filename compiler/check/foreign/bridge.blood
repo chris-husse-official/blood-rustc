@@ -250,7 +250,7 @@ pub fn foreign_call_sig(sigs: blood.Sigs, env: blood.cfg.WriteEnv, g: blood.cfg.
     let row = sigs.slot[slot.to_u64()]
     if row.to_u64() >= sigs.sig_count() { return .None }
     let sig = sigs.sig_view(row.to_u64())
-    let blood.SigNode.Service { ops, foreign: true } = sig.node else { return .None }
+    let blood.SigNode.Service { ops, foreign: true, wraps_rust } = sig.node else { return .None }
     if op_idx.to_u64() >= ops.len() { fail ForeignCallGap.Declaration }
     let svc_op = ops[op_idx.to_u64()]
     let f = try { foreign_signature(sigs, row, svc_op)? } catch { ForeignRefused {} => fail ForeignCallGap.Refused }
@@ -287,7 +287,7 @@ pub fn foreign_call_sig(sigs: blood.Sigs, env: blood.cfg.WriteEnv, g: blood.cfg.
     match cret_opt {
         .Some(cret) => {
             let symbol = std.mem.take(mut f.symbol)
-            .Some(compiler.CSignature { symbol, kind: f.kind, params: cparams, ret: cret, errno: f.errno, variadic_from: f.variadic_from, callbacks, target_mask: f.target_mask, ctx_params: f.ctx_params })
+            .Some(compiler.CSignature { symbol, kind: f.kind, params: cparams, ret: cret, errno: f.errno, variadic_from: f.variadic_from, callbacks, target_mask: f.target_mask, ctx_params: f.ctx_params, wraps_rust })
         }
         .None => .None
     }

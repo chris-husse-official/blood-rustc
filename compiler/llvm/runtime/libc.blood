@@ -161,12 +161,8 @@ pub enum CLending {
     Unknown
 }
 
-/// What the function `symbol` may do: the wrappers of a Rust library, `__blood_<crate>__<item>`, take
-/// the crate's objects.
-pub fn c_lending(symbol: str) -> CLending {
-    let prefix = "__blood_"
-    if symbol.starts_with(prefix) && symbol[prefix.len()..].contains("__") { .Unknown } else { .Declared }
-}
+/// What the function that `sig` declares may do: the wrappers of a Rust library take the crate's objects.
+pub fn c_lending(sig: CSignature) -> CLending { if sig.wraps_rust { .Unknown } else { .Declared } }
 
 /// `c_lent` at a call site, where the pointee type `ty` is known: a read-only borrow of a value
 /// with no `Atomic` or other interior mutability inside is `readonly`.

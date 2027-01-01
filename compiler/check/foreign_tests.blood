@@ -2864,11 +2864,15 @@ test "a lone callback's by-value record parameter and result lower to StructVal 
         g.ops = blood.Column.new<blood.cfg.OpId, blood.cfg.Op>()
         g.ops.append(op.clone())
         let Option.Some(sig) = foreign_call_sig(sigs, env, g, op)? else { assert false; return }
-        assert sig.callbacks.len() == 1
+        assert sig.callbacks.len() == 1 && !sig.wraps_rust
         got.push(sig.callbacks[0].clone())
     }
     assert got[0].params.len() == 1 && got[0].params[0] is compiler.CParam.StructVal { def: 0 } && got[0].ret is compiler.CRet.Void
     assert got[1].params.len() == 0 && got[1].ret is compiler.CRet.StructVal { def: 0 }
+    // The call knows a Rust library's wrapper by its service.
+    sigs.sigs[0].node = blood.SigNode.Service { origin: fo_origin(90), ops: [each, make], foreign: true, wraps_rust: true }
+    let Option.Some(sig) = foreign_call_sig(sigs, env, g, g.ops.rows[0])? else { assert false; return }
+    assert sig.wraps_rust
 }
 
 priv fn fo_cb_write_env(move unit_refs: Vec<blood.UnitRef>, move refs: Vec<compiler.BirRef>) -> blood.cfg.WriteEnv {
