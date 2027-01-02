@@ -1,0 +1,37 @@
+/// Memory that a host lends for one call, and the addresses that it gets.
+namespace std.ffi
+
+test "lent values are read where they lie" {
+    provide { std.Unsafe } {
+        let list: Vec<u64> = [i * 3 for i in 0..1000]
+        let at = address_of<u64>(list.view_of())
+        assert at != 0
+        let sum = with_lent<u64, u64>(at, list.len(), { lent =>
+            assert address_of<u64>(lent) == at
+            let sum: u64 = 0
+            for x in lent { sum += x }
+            sum
+        })
+        assert sum == 1498500
+        assert list.len() == 1000
+    }
+}
+
+test "the bytes of a held text are where it says" {
+    provide { std.Unsafe } {
+        for text in ["", "a\0b", "a text that is longer than one has room inline"] {
+            let held = held_new<str>(text.clone())
+            let (at, length) = with_held<str, (u64, u64)>(held, { text => (address_of<u8>(text), text.len()) })
+            let same: [u8] = text
+            assert with_lent<u8, bool>(at, length, { bytes => bytes == same })
+            held_drop<str>(held)
+        }
+    }
+}
+
+test "no values are lent from any address" {
+    provide { std.Unsafe } {
+        assert with_lent<u8, u64>(0, 0, { bytes => bytes.len() }) == 0
+        assert with_lent<u8, u64>(1, 0, { bytes => bytes.len() }) == 0
+    }
+}

@@ -1,0 +1,28 @@
+/// Memory of a host that it lends for the time of one call, and the address of memory of Blood for the host to read.
+///
+/// That the address has that many values, that they stay there and that nobody changes them meanwhile is the host's
+/// promise, which is why both need `std.Unsafe`.
+namespace std.ffi
+
+/// A slice as it lies in memory.
+@interior_mut
+priv struct LentWords { priv address: u64, priv length: u64 }
+
+/// Where no values are: aligned for all, and never read.
+priv const LENT_NOTHING: u64 = 64
+
+priv fn lent_words_at(mut words: LentWords) -> u64 = @intrinsic("atomic_addr")
+priv fn lent_address<T: std.Copy>(list: [T]) -> u64 = @intrinsic("rt_slice_ptr")
+
+/// Lends the `length` values at `address` without a copy. The address of no values is not looked at.
+@inline
+pub fn with_lent<T: std.Copy, R: ?Discard>(address: u64, length: u64, f: |[T]| -> R from { f }) -> R needs { std.Unsafe } {
+    assert address != 0 || length == 0
+    let words = LentWords { address: if length == 0 { LENT_NOTHING } else { address }, length }
+    f(std.rt.cell_load_at<[T]>(lent_words_at(mut words)))
+}
+
+/// Where the values of `list` are. The address is good as long as the list is there and nobody changes it, so the host
+/// reads from a value that it holds: see [[held_new]]. A `str` is a list of its bytes, and a short one has them in itself.
+@inline
+pub fn address_of<T: std.Copy>(list: [T]) -> u64 needs { std.Unsafe } { lent_address<T>(list) }
