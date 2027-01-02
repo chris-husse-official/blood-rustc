@@ -123,3 +123,21 @@ test "a value that is half changed is lent to nobody, and a drop leaks it" {
         held_drop<Vec<u64>>(held)
     }
 }
+
+/// A text of up to 23 bytes that was made at run time has them in its own words.
+test "a short text is lent as it is" {
+    provide { std.Unsafe } {
+        let text = ""
+        text.push("sheep")
+        let held = held_new<str>(move text)
+        with_held<str, ()>(held, { text =>
+            assert text == "sheep"
+            assert with_lent<u8, u64>(address_of<u8>(text), text.len(), { bytes => bytes.len() + bytes[4].to_u64() }) == 5 + 112
+            // Rust reads the bytes after the call, so they have to be in the cell.
+            assert address_of<u8>(text) >= held && address_of<u8>(text) < held + 64
+        })
+        with_held_mut<str, ()>(held, { mut text => text.push("!") })
+        assert with_held<str, bool>(held, { text => text == "sheep!" })
+        held_drop<str>(held)
+    }
+}

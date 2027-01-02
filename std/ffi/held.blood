@@ -17,8 +17,6 @@ namespace std.ffi
 priv const HELD_WHOLE: u64 = 0x424C_4F4F_4448_454C
 priv const HELD_CHANGING: u64 = 1
 
-priv fn held_view_at<T: ?Discard>(address: u64) -> view T = @intrinsic("cell_load_at")
-
 /// Where the value starts in its cell, which is also the alignment of the cell.
 @inline
 priv fn held_offset<T: ?Discard>() -> u64 { std.num.max(std.mem.align_of<T>(), 8) }
@@ -49,7 +47,10 @@ pub fn held_new<T: std.Storable + ?Discard>(move value: T) -> u64 needs { std.Un
 @inline
 pub fn with_held<T: std.Storable + ?Discard, R: ?Discard>(held: u64, f: |T| -> R from { f }) -> R needs { std.Unsafe } {
     held_whole(held_state(held))
-    f(held_view_at<T>(held + held_offset<T>()))
+    // As a list of one. A short text or the like, whose bytes are in its own words, is then lent in its place too.
+    let words = LentWords { address: held + held_offset<T>(), length: 1 }
+    let values = std.rt.cell_load_at<[T]>(lent_words_at(mut words))
+    f(values[0])
 }
 
 /// Lends the value to change it. The caller promises that no other call has it meanwhile.
