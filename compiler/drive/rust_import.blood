@@ -76,14 +76,11 @@ priv fn rust_import_supported(host: blood.drive_core.Target) fails { blood.drive
 priv fn rust_import_tools() -> str needs { std.os.Libc } fails { blood.drive_core.WorkspaceFault } {
     let given = blood.drive_core.env_text(RUST_TOOLS_ENV)
     let dir = if given != "" { given } else { std.path.parent(blood.drive_core.self_image_path() ?? "") ?? "" }
-    if !is_file("$dir/${blood.drive_core.RUST_IMPORT_TOOL}") {
+    let there = provide { std.sys.SystemFs } { qv2_fs_is_regular_file("$dir/${blood.drive_core.RUST_IMPORT_TOOL}") }
+    if !there {
         fail rust_import_fault("this blood has no support for Rust crates: ${blood.drive_core.RUST_IMPORT_TOOL} is not beside it")
     }
     dir
-}
-
-priv fn is_file(path: str) -> bool needs { std.os.Libc } {
-    provide { std.sys.SystemFs } { (try std.sys.Fs.stat(path)) is .Ok(stat) && stat.kind is .File }
 }
 
 priv fn rust_import_for_use(

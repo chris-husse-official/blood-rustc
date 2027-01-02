@@ -127,6 +127,21 @@ test "what makes it stale" {
     }
 }
 
+/// As a package manager installs programs.
+test "the tool is a symbolic link" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        let dir = p.c.on_disk.dir.clone()
+        std.sys.Fs.rename("$dir/tools/cargo-blood", "$dir/cargo-blood-1")?
+        std.sys.Fs.symlink("../cargo-blood-1", "$dir/tools/cargo-blood")?
+        p.checked(1, "the first check")?
+        p.checked(1, "nothing")?
+    }
+}
+
 /// Each verb goes into the checkout by a way of its own.
 test "every command brings the crates up to date" {
     if !std.os.linux() { return }

@@ -513,7 +513,7 @@ priv fn missing_dep_single_msg(
     let where_msg = missing_dep_where(kind, state)
     let local = target_meta is .Some(cm) && !cm.is_external
     let in_test = state is .TestOnly
-    let imported = target_meta is .Some(cm) && cm.trust is .RustImport && cm.root.starts_with(".blood/rust/")
+    let imported = target_meta is .Some(cm) && cm.trust is .RustImport && cm.root.starts_with("${blood.drive_core.RUST_IMPORTS}/")
     let fix = if imported { "add `$pkg` to the `crates` of its `ffi`" }
         else if local && in_test { "move `Dep { name: \"$pkg\" }` from `test_deps` to `deps`" }
         else if local { "add `Dep { name: \"$pkg\" }`" }
