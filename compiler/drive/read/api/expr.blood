@@ -1,0 +1,73 @@
+/// A type where it is used, such as that of a parameter.
+namespace blood.drive
+
+priv fn api_object(kind: str, move more: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys: Vec<str> = ["kind"]
+    let values: Vec<std.json.Value> = [.Str { value: kind.clone() }]
+    for (key, value) in move more {
+        keys.push(key)
+        values.push(value)
+    }
+    .Object { keys: keys.items, values: values.items }
+}
+
+priv fn api_list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: items.items } }
+
+priv fn api_mode(b: blood.Binder) -> str { match b { .View => "borrow", .Mut => "mut", .Move => "move" } }
+
+priv fn api_params(read: K2Read, row: blood.query.FrontSigRow, generics: [str], params: [blood.SigParam]) -> std.json.Value fails { ApiRefused } {
+    let out: Vec<std.json.Value> = []
+    for p in params {
+        let keys: Vec<str> = ["type", "mode"]
+        let values: Vec<std.json.Value> = [api_type(read, row, generics, p.ty)?, .Str { value: api_mode(p.binder) }]
+        out.push(.Object { keys: keys.items, values: values.items })
+    }
+    api_list(move out)
+}
+
+/// A type as `{"kind": ..}`. Every kind of the compiler has its own: what a reader doesn't know, it can name.
+priv fn api_type(read: K2Read, row: blood.query.FrontSigRow, generics: [str], ty: blood.TyId) -> std.json.Value fails { ApiRefused } {
+    match row.sig.types.nodes[blood.Ordinal.index(ty)] {
+        .Unit => api_object("unit", [])
+        .Never => api_object("never", [])
+        .Bool => api_object("bool", [])
+        .Int { signed, bits } => api_object("${if signed { "i" } else { "u" }}$bits", [])
+        .Float { bits } => api_object("f$bits", [])
+        .Str => api_object("str", [])
+        .Named { slot, args } => {
+            let path = api_path(read, row, slot)?
+            if args.len() == 1 && (path == "std.Vec" || path == "std.Option") {
+                return api_object(if path == "std.Vec" { "vec" } else { "option" }, [("of", api_type(read, row, generics, args[0])?)])
+            }
+            let given: Vec<std.json.Value> = []
+            for a in args { given.push(api_type(read, row, generics, a)?) }
+            api_object("named", [("path", .Str { value: path }), ("args", api_list(move given))])
+        }
+        .Param { index } => {
+            let name = if index.to_u64() < generics.len() { generics[index.to_u64()].clone() } else { "$index" }
+            api_object("param", [("name", .Str { value: name })])
+        }
+        .Slice { elem } => api_object("slice", [("of", api_type(read, row, generics, elem)?)])
+        .Array { len, elem } => api_object("array", [("of", api_type(read, row, generics, elem)?), ("len", std.json.Value.from_u64(len.to_u64()))])
+        .Tuple { items } => {
+            let parts: Vec<std.json.Value> = []
+            for i in items { parts.push(api_type(read, row, generics, i)?) }
+            api_object("tuple", [("items", api_list(move parts))])
+        }
+        .Simd { lane, width } => api_object("simd", [("of", api_type(read, row, generics, lane)?), ("len", std.json.Value.from_u64(width.to_u64()))])
+        .Buf { elem } => api_object("buf", [("of", api_type(read, row, generics, elem)?)])
+        .View { elem } => api_object("view", [("of", api_type(read, row, generics, elem)?)])
+        .Mut { elem } => api_object("mut", [("of", api_type(read, row, generics, elem)?)])
+        .Fn { params, ret } => api_object("fn", [
+            ("params", api_params(read, row, generics, params)?)
+            ("result", api_type(read, row, generics, ret)?)
+        ])
+        .Closure { params, ret, forwards_fails } => api_object("closure", [
+            ("params", api_params(read, row, generics, params)?)
+            ("result", api_type(read, row, generics, ret)?)
+            ("fails", .Bool { value: forwards_fails })
+        ])
+        .Variant { slot, variant } => api_object("variant", [("path", .Str { value: api_path(read, row, slot)? }), ("variant", std.json.Value.from_u64(variant.to_u64()))])
+        .Infer => fail ApiRefused { message: "a signature has a type that is not settled" }
+    }
+}

@@ -1,0 +1,95 @@
+/// A type that is declared: its fields or variants.
+namespace blood.drive
+
+/// What is said of a generic type holds when it holds of its arguments.
+@derive(std.Json)
+priv struct ApiType {
+    path: str
+    /// The package that declares it, which its path does not have to begin with.
+    package: str
+    /// A private type is here when a public signature names it.
+    public: bool
+    /// `struct`, `union` for one of C, `enum`, or `refined` for a `type` with a rule.
+    kind: str
+    fields: Vec<ApiField> = []
+    variants: Vec<ApiVariant> = []
+    /// What a refined type is made of.
+    base: Option<std.json.Value> = .None
+    /// Those with an `impl`, derived ones too. What a type has by its parts is in the flags that follow.
+    traits: Vec<str> = []
+    copy: bool = false
+    clone: bool = false
+    linear: bool = false
+    /// Whether a value can hold a borrow, so that nobody can keep it.
+    borrows: bool = false
+    portable: bool = false
+    shareable: bool = false
+    generics: Vec<ApiGeneric> = []
+    doc: str
+}
+
+@derive(std.Json)
+priv struct ApiField {
+    name: str
+    @std.Json(rename: "type") ty: std.json.Value
+    public: bool
+    /// Whether a literal of the struct may leave it out.
+    default: bool
+    doc: str
+}
+
+@derive(std.Json)
+priv struct ApiVariant { name: str, public: bool, fields: Vec<ApiField>, doc: str }
+
+priv fn api_fields(read: K2Read, item: ApiItem, fields: [blood.SigField], within: str) -> Vec<ApiField> fails { ApiRefused } {
+    let side = read.defs[item.at].sidecar
+    let out: Vec<ApiField> = []
+    for f in fields {
+        let name = blood.ingest.vis_label(f.name)
+        out.push(ApiField {
+            ty: api_type(read, item.row, side.type_params, f.ty)?
+            public: !f.private
+            default: f.has_default
+            doc: side.member_docs.get_cloned("$within$name") ?? ""
+            name
+        })
+    }
+    out
+}
+
+/// The type of `item` without what the solver says of it.
+priv fn api_shape(read: K2Read, item: ApiItem) -> Option<ApiType> fails { ApiRefused } {
+    let side = read.defs[item.at].sidecar
+    let out = ApiType {
+        path: item.path.clone()
+        package: read.defs[item.at].name.pkg.clone()
+        public: !read.defs[item.at].private
+        kind: "struct"
+        doc: side.docs.clone()
+        generics: api_generics(read, item.row, side.type_params)?
+    }
+    match item.row.sig.node {
+        .Struct { fields, repr, .. } => {
+            if repr is .Union { out.kind = "union" }
+            out.fields = api_fields(read, item, fields, "")?
+        }
+        .Enum { variants, .. } => {
+            out.kind = "enum"
+            for v in variants {
+                let name = blood.ingest.vis_label(v.name)
+                out.variants.push(ApiVariant {
+                    public: !v.private
+                    fields: api_fields(read, item, v.fields, "$name.")?
+                    doc: side.member_docs.get_cloned(name) ?? ""
+                    name
+                })
+            }
+        }
+        .Refined { base, .. } => {
+            out.kind = "refined"
+            out.base = .Some(api_type(read, item.row, side.type_params, base)?)
+        }
+        _ => return .None
+    }
+    .Some(out)
+}

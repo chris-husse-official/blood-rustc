@@ -1,0 +1,27 @@
+/// The traits: those of the package, and what each type implements.
+namespace blood.drive
+
+/// What each type implements, by the id of the type: the paths, sorted. An `impl` of a package that `package` has nothing
+/// to do with is left out, so that the description is the same in every workspace.
+priv fn api_traits(read: K2Read, package: str) -> Map<blood_core.DefId, std.BTreeSet<str>> {
+    let out: Map<blood_core.DefId, std.BTreeSet<str>> = Map.new()
+    for d in read.defs {
+        let of = k2_impl_target_id(d) ?? continue
+        let .Impl { target, .. } = d.def.kind else { continue }
+        if target.id >= d.def.refs.len() || q_is_test_file(d.path) { continue }
+        let subject = read.by_id.get_cloned(of) ?? continue
+        if d.name.pkg != package && d.name.pkg != "std" && d.name.pkg != read.defs[subject].name.pkg { continue }
+        let .External { slot } = d.def.refs[target.id] else { continue }
+        if slot.to_u64() >= d.slots.len() { continue }
+        let at = read.by_id.get_cloned(d.slots[slot.to_u64()]) ?? continue
+        let all = out.get_cloned(of) ?? std.BTreeSet.new<str>()
+        let _ = all.insert(api_display(read.defs[at]))
+        out.insert(of, all)
+    }
+    out
+}
+
+/// What is said of a trait of the package itself.
+priv fn api_other_trait(read: K2Read, item: ApiItem) -> ApiOther {
+    ApiOther { path: item.path.clone(), kind: "trait", doc: read.defs[item.at].sidecar.docs.clone() }
+}

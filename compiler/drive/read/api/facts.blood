@@ -1,0 +1,55 @@
+/// What the ownership check knows of a type by its parts, and of a result.
+namespace blood.drive
+
+/// Asks the solver of the ownership check about each of `types`, and whether the result of each of `functions` borrows.
+priv fn api_solve(mut cs: blood.query.QuerySession, items: [ApiItem], mut types: Vec<ApiType>, functions: [ApiItem]) -> Vec<bool>
+    needs { std.sys.Fs }
+    fails { blood.query.QueryFault, blood.Unsupported }
+{
+    if items.len() + functions.len() == 0 { return [] }
+    let slots: Vec<Option<blood.ingest.Lineage>> = []
+    for i in items { slots.push(.Some(i.row.lin)) }
+    for f in functions { slots.push(.Some(f.row.lin)) }
+    let own = if items.len() != 0 { items[0].row } else { functions[0].row }
+    let env = cs.rows_env(own.lin, own.def_hash, slots, [])?
+    // One table for all: the parameters first, then each type given its own parameters.
+    let table = blood.Types { nodes: [] }
+    let most: u64 = 0
+    for i in items { most = std.num.max(most, i.row.sig.generics.len()) }
+    for k in 0..most { table.nodes.push(.Param { index: k.to_u32() }) }
+    for i in 0..items.len() {
+        table.nodes.push(.Named {
+            slot: blood.SlotPath { slots: [i.to_u16()] }
+            args: [blood.Ordinal.of(k) for k in 0..items[i].row.sig.generics.len()]
+        })
+    }
+    let granted = [true for _ in 0..most]
+    let grants = blood.own.TypeGrants { def_hash: own.def_hash, copy_params: granted.clone(), clone_params: granted, linear_params: [] }
+    let ctx = blood.own.type_ctx_new(own.def_hash, table.clone(), env.clone(), [])
+    let memo = blood.own.type_memo_new()
+    let q = blood.own.TypeQuery.new()
+    for i in 0..types.len() {
+        let ty: blood.TyId = blood.Ordinal.of(most + i)
+        let bounds: Vec<blood.SlotBound> = []
+        types[i].portable = blood.own.collect_crossing(ctx, mut memo, ty, .Portable, 0, mut bounds)?
+        types[i].shareable = blood.own.collect_crossing(ctx, mut memo, ty, .Shareable, 0, mut bounds)?
+        types[i].linear = blood.own.TypeQuery.basic(mut q, grants, table, env, .Linear, ty)? != 0
+        types[i].borrows = blood.own.TypeQuery.may_borrow(mut q, grants, table, env, ty)
+        if blood.own.TypeQuery.copy_facts(mut q, grants, table, env, ty) is .Some(facts) {
+            types[i].copy = facts.implicit_copy
+            types[i].clone = facts.copyable
+        }
+    }
+    let of_results = blood.own.TypeQuery.new()
+    let params = blood.Types { nodes: [] }
+    let out: Vec<bool> = []
+    for i in 0..functions.len() {
+        let .Fn { ret, .. } = functions[i].row.sig.node else { out.push(false); continue }
+        let slot = blood.SlotPath { slots: [(items.len() + i).to_u16()] }
+        out.push(match blood.row_from(env, std.u32.MAX, slot) {
+            .Some(row) => blood.own.TypeQuery.sig_may_borrow(mut of_results, mut params, env, row, ret)
+            .None => true
+        })
+    }
+    out
+}

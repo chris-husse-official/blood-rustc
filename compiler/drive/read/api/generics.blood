@@ -1,0 +1,15 @@
+/// The type parameters of a type or a function, and what they ask for.
+namespace blood.drive
+
+@derive(std.Json)
+priv struct ApiGeneric { name: str, bounds: Vec<str> }
+
+priv fn api_generics(read: K2Read, row: blood.query.FrontSigRow, names: [str]) -> Vec<ApiGeneric> fails { ApiRefused } {
+    let out: Vec<ApiGeneric> = []
+    for i in 0..row.sig.generics.len() {
+        let bounds: Vec<str> = []
+        for b in row.sig.generics[i].bounds { bounds.push(api_path(read, row, b.target)?) }
+        out.push(ApiGeneric { name: if i < names.len() { names[i].clone() } else { "$i" }, bounds })
+    }
+    out
+}

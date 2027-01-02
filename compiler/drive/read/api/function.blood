@@ -1,0 +1,56 @@
+/// A function, with its parameters and what it can fail with.
+namespace blood.drive
+
+@derive(std.Json)
+priv struct ApiFunction {
+    path: str
+    /// The type whose method or constructor it is.
+    self_type: Option<str>
+    params: Vec<ApiParam>
+    result: std.json.Value
+    /// Whether the result can borrow from what was given.
+    view: bool
+    fails: Vec<str>
+    needs: Vec<str>
+    generics: Vec<ApiGeneric>
+    doc: str
+}
+
+@derive(std.Json)
+priv struct ApiParam { name: str, @std.Json(rename: "type") ty: std.json.Value, mode: str }
+
+priv fn api_function(read: K2Read, item: ApiItem, move self_type: Option<str>, view_result: bool) -> Option<ApiFunction> fails { ApiRefused } {
+    let .Fn { params, ret, needs, fails: faults, .. } = item.row.sig.node else { return .None }
+    let side = read.defs[item.at].sidecar
+    let given: Vec<ApiParam> = []
+    for i in 0..params.len() {
+        given.push(ApiParam {
+            name: if i < side.locals.len() { side.locals[i].clone() } else { "$i" }
+            ty: api_type(read, item.row, side.type_params, params[i].ty)?
+            mode: api_mode(params[i].binder)
+        })
+    }
+    .Some(ApiFunction {
+        path: item.path.clone()
+        self_type
+        params: given
+        result: api_type(read, item.row, side.type_params, ret)?
+        view: view_result
+        fails: api_paths(read, item.row, faults)?
+        needs: api_paths(read, item.row, needs)?
+        generics: api_generics(read, item.row, side.type_params)?
+        doc: side.docs.clone()
+    })
+}
+
+/// The type that a function's path starts with, when it is one.
+priv fn api_self_type(read: K2Read, f: ApiItem) -> Option<str> {
+    let d = read.defs[f.at]
+    let label = blood.ingest.vis_label(d.name.label)
+    let dot = label.rfind(".") ?? return .None
+    let owner = blood.declared_join(d.name.ns, label[0..dot].clone())
+    for at in read.by_display.get_cloned(owner) ?? [] {
+        if read.defs[at].def.kind is .Struct | .Enum | .Refined { return .Some(owner) }
+    }
+    .None
+}

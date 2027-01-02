@@ -1,0 +1,157 @@
+/// `blood map --api PKG`: the public API of one package as JSON, for a program that makes another language's bindings.
+///
+/// Types are those of the checked signatures, each name resolved. What the compiler decides by a type's parts, such as
+/// whether a value may go to another thread, is asked of the same solver that a check asks.
+namespace blood.drive
+
+/// Goes up with every change that a reader of the old form would misread.
+priv const API_SCHEMA: u64 = 1
+
+@derive(std.Json)
+priv struct Api {
+    schema: u64
+    blood: str
+    package: str
+    /// Those of the package, and those of others that its API names, with theirs.
+    types: Vec<ApiType> = []
+    functions: Vec<ApiFunction> = []
+    constants: Vec<ApiConstant> = []
+    /// Public items that have no form here, such as traits and services, so that a reader can say what it leaves out.
+    others: Vec<ApiOther> = []
+}
+
+@derive(std.Json)
+priv struct ApiOther { path: str, kind: str, doc: str }
+
+/// Why there is no description, in one sentence.
+priv struct ApiRefused { message: str }
+
+/// A definition, by its place in the read, with its checked signature.
+priv struct ApiItem { at: u64, path: str, row: blood.query.FrontSigRow }
+
+/// The package that `want` names: the one with that root, or else with that name.
+priv fn api_package(read: K2Read, want: str) -> Option<str> {
+    let rel = cli_rel_to_root(read.root, want)
+    let seen: Set<str> = []
+    let named: Option<str> = .None
+    for d in read.defs {
+        if !seen.insert_str_view(d.name.pkg) { continue }
+        let raw = read.request.parameters.get_view(blood.query.pkg_meta_key(d.name.pkg)) ?? continue
+        let meta = blood_core.unpacked<blood.PkgMeta>(raw.view_of()) ?? continue
+        let root = if meta.root == "" { "." } else { meta.root.clone() }
+        if root == rel { return .Some(d.name.pkg.clone()) }
+        if d.name.pkg == want { named = .Some(d.name.pkg.clone()) }
+    }
+    named
+}
+
+priv fn api_id(row: blood.query.FrontSigRow, slot: blood.SlotPath) -> blood_core.DefId fails { ApiRefused } {
+    if slot.is_self() { return blood.query.as_id(row.lin) }
+    if slot.forwarded || slot.slots.len() != 1 || slot.slots[0].to_u64() >= row.edges.len() {
+        fail ApiRefused { message: "a signature names something that it has no place for" }
+    }
+    let .Some(to) = row.edges[slot.slots[0].to_u64()] else {
+        fail ApiRefused { message: "a signature names a definition that is not in the checkout" }
+    }
+    blood.query.as_id(to)
+}
+
+priv fn api_path(read: K2Read, row: blood.query.FrontSigRow, slot: blood.SlotPath) -> str fails { ApiRefused } {
+    let id = api_id(row, slot)?
+    let .Some(at) = read.by_id.get_cloned(id) else {
+        fail ApiRefused { message: "a signature names a definition that is not in the checkout" }
+    }
+    api_display(read.defs[at])
+}
+
+/// The dotted name, without what marks a private one in the store.
+priv fn api_display(d: K2Def) -> str { query_def_display_name(d.name) }
+
+priv fn api_paths(read: K2Read, row: blood.query.FrontSigRow, slots: [blood.SlotPath]) -> Vec<str> fails { ApiRefused } {
+    let out: Vec<str> = []
+    for s in slots { out.push(api_path(read, row, s)?) }
+    out
+}
+
+priv fn api_item(read: K2Read, mut cs: blood.query.QuerySession, at: u64) -> ApiItem needs { std.sys.Fs } fails { blood.query.QueryFault, ApiRefused } {
+    let path = api_display(read.defs[at])
+    let .Some(row) = cs.contract_row(read.defs[at].id)? else { fail ApiRefused { message: "the signature of $path was not checked" } }
+    ApiItem { at, path, row }
+}
+
+/// Describes what is at `rows`, which are public definitions of `package`.
+priv fn api_describe(read: K2Read, mut cs: blood.query.QuerySession, package: str, rows: [u64]) -> Api
+    needs { std.sys.Fs }
+    fails { blood.query.QueryFault, blood.Unsupported, ApiRefused }
+{
+    let out = Api { schema: API_SCHEMA, blood: blood.BLOOD_VERSION, package: package.clone() }
+    let items: std.BTreeMap<str, ApiItem> = std.BTreeMap.new()
+    let functions: std.BTreeMap<str, ApiItem> = std.BTreeMap.new()
+    let met: Set<blood_core.DefId> = []
+    let wanted: Vec<blood_core.DefId> = []
+    for at in rows {
+        let _ = met.insert(read.defs[at].id)
+        let item = api_item(read, mut cs, at)?
+        wanted.append_move(api_named(item)?)
+        match item.row.sig.node {
+            .Struct | .Enum | .Refined => { items.insert(item.path.clone(), item) }
+            .Fn => { functions.insert(item.path.clone(), item) }
+            .Const => if api_constant(read, item)? is .Some(c) { out.constants.push(c) }
+            .Trait => out.others.push(api_other_trait(read, item))
+            .Service | .Layer | .Bundle => if api_other_effect(read, item) is .Some(o) { out.others.push(o) }
+            .Impl | .Test => ()
+        }
+    }
+    let reached = api_reached(read, mut cs, move wanted, move met)?
+    for item in move reached { items.insert(item.path.clone(), item) }
+
+    let traits = api_traits(read, package)
+    let shown = [i.clone() for (_, i) in items.entries_cloned()]
+    for item in shown {
+        let .Some(ty) = api_shape(read, item)? else { continue }
+        if traits.get_cloned(read.defs[item.at].id) is .Some(all) { ty.traits = all.to_vec_cloned() }
+        out.types.push(ty)
+    }
+    let called = [f.clone() for (_, f) in functions.entries_cloned()]
+    let borrows = api_solve(mut cs, shown, mut out.types, called)?
+    for i in 0..called.len() {
+        let of = api_self_type(read, called[i])
+        if api_function(read, called[i], move of, borrows[i])? is .Some(f) { out.functions.push(f) }
+    }
+    out
+}
+
+priv fn exec_api(mut read: K2Read, want: str, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs, std.sys.Process } {
+    let .Some(package) = api_package(read, want) else {
+        return blood.diag.Rendered { text: "error: no package '$want' in this workspace; give its name or its folder\n", code: 1 }
+    }
+    let tests: Set<blood_core.DefName> = []
+    for d in read.decls { if d.is_test { let _ = tests.insert(d.name.clone()) } }
+    let named: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for at in 0..read.defs.len() {
+        let d = read.defs[at]
+        if d.name.pkg != package || d.private || q_is_test_file(d.path) || tests.contains(d.name) { continue }
+        if d.def.kind is .Impl | .Test { continue }
+        named.insert(api_display(d), at)
+    }
+    let rows = [at for (_, at) in named.entries_cloned()]
+    // The signature alone says nothing of bounds that its types do not meet.
+    let products: Vec<blood_core.Product> = []
+    for at in rows {
+        products.push(blood.query.member_product(read.defs[at].id, .Contract))
+        products.push(blood.query.member_product(read.defs[at].id, .Check))
+    }
+    try {
+        let cs = read.pin.inspect(read.request, move products)?
+        defer { cs.close() }
+        if !cs.is_clean() {
+            let contexts = query_issue_contexts(mut cs, read.sites)
+            return qv2_render_verdict(cs.result.issues.view_of(), fmt, "map", contexts)
+        }
+        blood.diag.Rendered.json(api_describe(read, mut cs, package, rows)?, 0)
+    } catch {
+        ApiRefused { message } => blood.diag.Rendered { text: "error: cannot describe $package: $message\n", code: 1 }
+        blood.Unsupported { .. } => blood.diag.Rendered { text: "error: cannot describe $package: the ownership check has no answer for one of its types\n", code: 1 }
+        fault => k2_render_query_fault(fault, fmt)
+    }
+}

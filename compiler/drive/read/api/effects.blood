@@ -1,0 +1,12 @@
+/// Services, and what provides them.
+namespace blood.drive
+
+priv fn api_other_effect(read: K2Read, item: ApiItem) -> Option<ApiOther> {
+    let kind = match item.row.sig.node {
+        .Service => "service"
+        .Layer => "layer"
+        .Bundle => "bundle"
+        _ => return .None
+    }
+    .Some(ApiOther { path: item.path.clone(), kind, doc: read.defs[item.at].sidecar.docs.clone() })
+}

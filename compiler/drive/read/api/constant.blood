@@ -1,0 +1,21 @@
+/// A constant, with its value if the signature has that.
+namespace blood.drive
+
+@derive(std.Json)
+priv struct ApiConstant {
+    path: str
+    @std.Json(rename: "type") ty: std.json.Value
+    /// The bits of a number, `bool` or character that the signature has.
+    value: Option<u64>
+    doc: str
+}
+
+priv fn api_constant(read: K2Read, item: ApiItem) -> Option<ApiConstant> fails { ApiRefused } {
+    let .Const { ty, value, .. } = item.row.sig.node else { return .None }
+    .Some(ApiConstant {
+        path: item.path.clone()
+        ty: api_type(read, item.row, [], ty)?
+        value: if value is .Bits { bits } { .Some(bits) } else { .None }
+        doc: read.defs[item.at].sidecar.docs.clone()
+    })
+}

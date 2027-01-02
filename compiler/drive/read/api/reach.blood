@@ -1,0 +1,55 @@
+/// What belongs to the description beside the public items of the package: the types of others that these name.
+namespace blood.drive
+
+/// The ids of the types that `item` shows: of its public fields, or of its parameters, result and faults.
+priv fn api_named(item: ApiItem) -> Vec<blood_core.DefId> fails { ApiRefused } {
+    let roots: Vec<blood.TyId> = []
+    let out: Vec<blood_core.DefId> = []
+    match item.row.sig.node {
+        .Struct { fields, .. } => for f in fields { if !f.private { roots.push(f.ty) } }
+        .Enum { variants, .. } => for v in variants { for f in v.fields { if !v.private && !f.private { roots.push(f.ty) } } }
+        .Refined { base, .. } => roots.push(base)
+        .Const { ty, .. } => roots.push(ty)
+        .Fn { params, ret, fails: faults, .. } => {
+            for p in params { roots.push(p.ty) }
+            roots.push(ret)
+            for f in faults { out.push(api_id(item.row, f)?) }
+        }
+        _ => ()
+    }
+    while (try roots.pop()).ok() is .Some(ty) {
+        match item.row.sig.types.nodes[blood.Ordinal.index(ty)] {
+            .Named { slot, args } => {
+                out.push(api_id(item.row, slot)?)
+                for a in args { roots.push(a) }
+            }
+            .Variant { slot, .. } => out.push(api_id(item.row, slot)?)
+            .Slice { elem } | .Array { elem, .. } | .Buf { elem } | .View { elem } | .Mut { elem } => roots.push(elem)
+            .Tuple { items } => for i in items { roots.push(i) }
+            .Fn { params, ret } | .Closure { params, ret, .. } => {
+                for p in params { roots.push(p.ty) }
+                roots.push(ret)
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// The types at `wanted` and those that they name in turn, without the ones in `met`.
+priv fn api_reached(read: K2Read, mut cs: blood.query.QuerySession, move wanted: Vec<blood_core.DefId>, move met: Set<blood_core.DefId>) -> Vec<ApiItem>
+    needs { std.sys.Fs }
+    fails { blood.query.QueryFault, ApiRefused }
+{
+    let out: Vec<ApiItem> = []
+    while (try wanted.pop()).ok() is .Some(id) {
+        if !met.insert(id) { continue }
+        let .Some(at) = read.by_id.get_cloned(id) else { fail ApiRefused { message: "a signature names a definition that is not in the checkout" } }
+        let item = api_item(read, mut cs, at)?
+        if item.path == "std.Vec" || item.path == "std.Option" { continue }
+        if !(item.row.sig.node is .Struct | .Enum | .Refined) { continue }
+        wanted.append_move(api_named(item)?)
+        out.push(item)
+    }
+    out
+}
