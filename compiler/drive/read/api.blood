@@ -24,6 +24,10 @@ priv struct Api {
 @derive(std.Json)
 priv struct ApiType {
     path: str
+    /// The package that declares it, which its path does not have to begin with.
+    package: str
+    /// A private type is here when a public signature names it.
+    public: bool
     /// `struct`, `enum`, or `refined` for a `type` with a rule.
     kind: str
     fields: Vec<ApiField> = []
@@ -239,7 +243,14 @@ priv fn api_fields(read: K2Read, item: ApiItem, fields: [blood.SigField], within
 /// The type of `item` without what the solver says of it.
 priv fn api_shape(read: K2Read, item: ApiItem) -> Option<ApiType> fails { ApiRefused } {
     let side = read.defs[item.at].sidecar
-    let out = ApiType { path: item.path.clone(), kind: "struct", doc: side.docs.clone(), generics: api_generics(read, item.row, side.type_params)? }
+    let out = ApiType {
+        path: item.path.clone()
+        package: read.defs[item.at].name.pkg.clone()
+        public: !read.defs[item.at].private
+        kind: "struct"
+        doc: side.docs.clone()
+        generics: api_generics(read, item.row, side.type_params)?
+    }
     match item.row.sig.node {
         .Struct { fields, .. } => { out.fields = api_fields(read, item, fields, "")? }
         .Enum { variants, .. } => {

@@ -61,7 +61,7 @@ priv fn api_has(text: str, part: str) -> bool {
 
 test "map --api describes a package of two items, whole" {
     let text = api_of("/// A point.\n@derive(Copy)\npub struct Point { pub x: u64, pub y: i32 = 0 }\nimpl Eq for Point { fn eq(a: Point, b: Point) -> bool { a.x == b.x } }\n/// Adds.\npub fn Point.plus(a: Point, n: u64) -> Point { Point { x: a.x + n, y: a.y } }\n")?
-    assert text == "{\"schema\":1,\"blood\":\"${blood.BLOOD_VERSION}\",\"package\":\"shop\",\"types\":[{\"path\":\"shop.Point\",\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":{\"kind\":\"u64\"},\"public\":true,\"default\":false,\"doc\":\"\"},{\"name\":\"y\",\"type\":{\"kind\":\"i32\"},\"public\":true,\"default\":true,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[\"std.Eq\"],\"copy\":true,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":true,\"shareable\":true,\"generics\":[],\"doc\":\"A point.\"}],\"functions\":[{\"path\":\"shop.Point.plus\",\"self_type\":\"shop.Point\",\"params\":[{\"name\":\"a\",\"type\":{\"kind\":\"named\",\"path\":\"shop.Point\",\"args\":[]},\"mode\":\"borrow\"},{\"name\":\"n\",\"type\":{\"kind\":\"u64\"},\"mode\":\"borrow\"}],\"result\":{\"kind\":\"named\",\"path\":\"shop.Point\",\"args\":[]},\"view\":false,\"fails\":[],\"needs\":[],\"generics\":[],\"doc\":\"Adds.\"}],\"constants\":[],\"others\":[]}\n"
+    assert text == "{\"schema\":1,\"blood\":\"${blood.BLOOD_VERSION}\",\"package\":\"shop\",\"types\":[{\"path\":\"shop.Point\",\"package\":\"shop\",\"public\":true,\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":{\"kind\":\"u64\"},\"public\":true,\"default\":false,\"doc\":\"\"},{\"name\":\"y\",\"type\":{\"kind\":\"i32\"},\"public\":true,\"default\":true,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[\"std.Eq\"],\"copy\":true,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":true,\"shareable\":true,\"generics\":[],\"doc\":\"A point.\"}],\"functions\":[{\"path\":\"shop.Point.plus\",\"self_type\":\"shop.Point\",\"params\":[{\"name\":\"a\",\"type\":{\"kind\":\"named\",\"path\":\"shop.Point\",\"args\":[]},\"mode\":\"borrow\"},{\"name\":\"n\",\"type\":{\"kind\":\"u64\"},\"mode\":\"borrow\"}],\"result\":{\"kind\":\"named\",\"path\":\"shop.Point\",\"args\":[]},\"view\":false,\"fails\":[],\"needs\":[],\"generics\":[],\"doc\":\"Adds.\"}],\"constants\":[],\"others\":[]}\n"
 }
 
 test "map --api is equal byte for byte in two runs and sorted by path" {
@@ -73,7 +73,7 @@ test "map --api is equal byte for byte in two runs and sorted by path" {
         let second = api_run(dir, body, ["map", "--api", "pkg/shop"])?
         assert first.code == 0
         assert first.text == second.text
-        assert std.text.find(first.text, "\"path\":\"shop.Early\"")? < std.text.find(first.text, "\"path\":\"shop.Mid\",\"kind\"")?
+        assert std.text.find(first.text, "\"path\":\"shop.Early\"")? < std.text.find(first.text, "\"path\":\"shop.Mid\",\"package\"")?
         assert std.text.find(first.text, "shop.alpha")? < std.text.find(first.text, "shop.zeta")?
     }
 }
@@ -86,9 +86,16 @@ test "map --api names a private field as private and leaves private items out" {
     assert !text.contains("secret")
 }
 
+test "map --api says whose a type is, and whether it is private" {
+    let text = api_of("priv struct Hidden { priv at: u64 }\npub fn hide() -> Hidden { Hidden { at: 1 } }\npub fn order() -> Ordering { .Less }\nnamespace elsewhere\npub struct Far { pub at: u64 }\n")?
+    assert api_has(text, "\"path\":\"shop.Hidden\",\"package\":\"shop\",\"public\":false")
+    assert api_has(text, "\"path\":\"elsewhere.Far\",\"package\":\"shop\",\"public\":true")
+    assert api_has(text, "\"path\":\"std.Ordering\",\"package\":\"std\",\"public\":true")
+}
+
 test "map --api describes an enum with data" {
     let text = api_of("/// What is sold.\npub enum Item {\n    /// Nothing.\n    None\n    Book { title: str, pages: u32 }\n    Box { items: Vec<u8> }\n}\n")?
-    assert api_has(text, "\"path\":\"shop.Item\",\"kind\":\"enum\",\"fields\":[],\"variants\":[{\"name\":\"None\",\"public\":true,\"fields\":[],\"doc\":\"Nothing.\"}")
+    assert api_has(text, "\"path\":\"shop.Item\",\"package\":\"shop\",\"public\":true,\"kind\":\"enum\",\"fields\":[],\"variants\":[{\"name\":\"None\",\"public\":true,\"fields\":[],\"doc\":\"Nothing.\"}")
     assert api_has(text, "{\"name\":\"Book\",\"public\":true,\"fields\":[{\"name\":\"title\",\"type\":{\"kind\":\"str\"},\"public\":true,\"default\":false,\"doc\":\"\"},{\"name\":\"pages\",\"type\":{\"kind\":\"u32\"}")
     assert api_has(text, "\"type\":{\"kind\":\"vec\",\"of\":{\"kind\":\"u8\"}}")
 }
@@ -121,22 +128,22 @@ test "map --api describes constants and names what it has no form for" {
     assert api_has(text, "{\"path\":\"shop.MOST\",\"type\":{\"kind\":\"u64\"},\"value\":7,\"doc\":\"The most.\"}")
     assert api_has(text, "{\"path\":\"shop.NAME\",\"type\":{\"kind\":\"str\"},\"value\":null,\"doc\":\"\"}")
     assert api_has(text, "\"others\":[{\"path\":\"shop.Priced\",\"kind\":\"trait\",\"doc\":\"\"}]")
-    assert api_has(text, "\"path\":\"shop.Small\",\"kind\":\"refined\",\"fields\":[],\"variants\":[],\"base\":{\"kind\":\"u8\"}")
+    assert api_has(text, "\"path\":\"shop.Small\",\"package\":\"shop\",\"public\":true,\"kind\":\"refined\",\"fields\":[],\"variants\":[],\"base\":{\"kind\":\"u8\"}")
 }
 
 test "map --api describes the types of std that the package names, and theirs" {
     let text = api_of("pub fn order(a: u64, b: u64) -> Ordering { .Less }\npub fn parse(x: str) -> u64 fails { std.Malformed, std.Overflow } { 0 }\n")?
-    assert api_has(text, "\"path\":\"std.Ordering\",\"kind\":\"enum\"")
-    assert api_has(text, "\"path\":\"std.Malformed\",\"kind\":\"struct\",\"fields\":[{\"name\":\"at\"")
-    assert api_has(text, "\"path\":\"std.Place\",\"kind\":\"struct\",\"fields\":[{\"name\":\"line\"")
+    assert api_has(text, "\"path\":\"std.Ordering\",\"package\":\"std\",\"public\":true,\"kind\":\"enum\"")
+    assert api_has(text, "\"path\":\"std.Malformed\",\"package\":\"std\",\"public\":true,\"kind\":\"struct\",\"fields\":[{\"name\":\"at\"")
+    assert api_has(text, "\"path\":\"std.Place\",\"package\":\"std\",\"public\":true,\"kind\":\"struct\",\"fields\":[{\"name\":\"line\"")
     // Another package gives it a trait, which is no matter of `shop`.
-    assert api_has(text, "\"path\":\"std.Overflow\",\"kind\":\"struct\",\"fields\":[],\"variants\":[],\"base\":null,\"traits\":[]")
+    assert api_has(text, "\"path\":\"std.Overflow\",\"package\":\"std\",\"public\":true,\"kind\":\"struct\",\"fields\":[],\"variants\":[],\"base\":null,\"traits\":[]")
     assert !text.contains("\"path\":\"std.Vec\"")
 }
 
 test "map --api has the solver's word on copies and threads" {
     let text = api_of("pub struct Plain { pub text: str }\npub struct Alone { priv pin: std.Pinned, pub at: u64 }\npub struct Many { pub all: Vec<Alone> }\npub linear struct Once { priv at: u64 }\n")?
-    assert api_has(text, "\"path\":\"shop.Plain\",\"kind\":\"struct\",\"fields\":[{\"name\":\"text\",\"type\":{\"kind\":\"str\"},\"public\":true,\"default\":false,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[],\"copy\":false,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":true,\"shareable\":true")
+    assert api_has(text, "\"path\":\"shop.Plain\",\"package\":\"shop\",\"public\":true,\"kind\":\"struct\",\"fields\":[{\"name\":\"text\",\"type\":{\"kind\":\"str\"},\"public\":true,\"default\":false,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[],\"copy\":false,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":true,\"shareable\":true")
     assert api_has(text, "\"of\":{\"kind\":\"named\",\"path\":\"shop.Alone\",\"args\":[]}},\"public\":true,\"default\":false,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[],\"copy\":false,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":false,\"shareable\":false")
     assert api_has(text, "\"copy\":false,\"clone\":false,\"linear\":true")
 }
