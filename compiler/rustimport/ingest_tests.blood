@@ -75,7 +75,7 @@ fn ImportCheckout.command(mut c: ImportCheckout, cmd: blood.drive.Command, read_
 } {
     let ask = blood.drive.tgt_inv("${c.on_disk.dir}/db", cmd)
     ask.read_only_store = read_only
-    blood.drive.tgt_run_with_std(ask, c.on_disk.repo, mut c.lib, c.id)?
+    blood.drive.tgt_dispatch_with_std(ask, c.on_disk.repo, mut c.lib, c.id)?
 }
 
 /// What `blood check --all-errors src/` says when the package also has a file with `text`.

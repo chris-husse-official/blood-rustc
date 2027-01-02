@@ -63,9 +63,9 @@ test "the crates of a package" {
     assert crates[0].version == .Some("0.2") && crates[0].path is .None && crates[0].default_features && crates[0].rename is .None
     assert crates[1].features == ["png"] && crates[1].require == ["RgbImage"] && crates[1].exact == []
     assert crates[2].version is .None && crates[2].path == .Some("../mylib")
-    let more = rc_crates("crates: [Crate { name: \"pulldown-cmark\", version: \"0.13\" }, Crate { name: \"url\", as: \"rust_url\", version: \"2\", default_features: false, exact: [\"len\"] }]")?
+    let more = rc_crates("crates: [Crate { name: \"pulldown-cmark\", version: \"0.13\" }, Crate { name: \"url\", as: \"rust_url\", version: \"2\", default_features: false, exact: [\"u64\"] }]")?
     assert more[0].blood_name() == "pulldown_cmark" && more[1].blood_name() == "rust_url"
-    assert !more[1].default_features && more[1].exact == ["len"]
+    assert !more[1].default_features && more[1].exact == ["u64"]
 }
 
 test "how the crates are compiled" {
@@ -93,19 +93,20 @@ test "refused crates" {
     ] {
         let said = rc_refusal(rust)
         std.r#test.assert_msg(said.contains(want) && !said.starts_with("no "), "$rust: $said")
+        if rust.contains("crates: ") { std.r#test.assert_msg(!said.contains("cargo blood build"), said) }
     }
 }
 
 test "what two packages ask for adds up" {
     provide { std.os.Libc } {
         let asked = rc_asked([
-            ("app", "crates: [Crate { name: \"front\", version: \"0.2\", features: [\"z\", \"b\"], exact: [\"len\"], default_features: false }, Crate { name: \"own\", path: \"../own\" }]"),
-            ("clash", "crates: [Crate { name: \"front\", version: \"0.2.5\", features: [\"b\", \"a\"], exact: [\"len\", \"at\"], require: [\"Top\"] }]"),
+            ("app", "crates: [Crate { name: \"front\", version: \"0.2\", features: [\"z\", \"b\"], exact: [\"u64\"], default_features: false }, Crate { name: \"own\", path: \"../own\" }]"),
+            ("clash", "crates: [Crate { name: \"front\", version: \"0.2.5\", features: [\"b\", \"a\"], exact: [\"u64\", \"i32\"], require: [\"Top\"] }]"),
         ])?
         assert asked.crates == ["front", "own"]
         let text = asked.text
         for want in [
-            "\"target\":\"x86_64-unknown-linux-gnu\"", "\"version\":\"0.2, 0.2.5\"", "\"features\":[\"a\",\"b\",\"z\"]", "\"exact\":[\"at\",\"len\"]",
+            "\"target\":\"x86_64-unknown-linux-gnu\"", "\"version\":\"0.2, 0.2.5\"", "\"features\":[\"a\",\"b\",\"z\"]", "\"exact\":[\"i32\",\"u64\"]",
             "\"require\":[\"Top\"]", "\"default_features\":true", "\"path\":\"/repo/own\"",
         ] { std.r#test.assert_msg(text.contains(want), "$want: $text") }
         assert asked.asks == "app asks for front 0.2, clash asks for front 0.2.5"

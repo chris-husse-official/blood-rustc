@@ -266,7 +266,9 @@ priv fn ctx_extra_hint(ctx: Option<DiagSpanContext>) -> str {
 
 /// Why what the code names at `site` is not there, or "".
 priv fn ctx_cause(ctx: Option<DiagSpanContext>, site: Option<blood.Site>) -> str {
-    if ctx is .Some(.Store { cause: .Some((at, why)), .. }) && site == .Some(at) { why.clone() } else { "" }
+    let .Some(.Store { causes, .. }) = ctx else { return "" }
+    for (at, why) in causes { if site == .Some(at) { return why.clone() } }
+    ""
 }
 
 priv fn dup_is_ident_byte(b: u8) -> bool {

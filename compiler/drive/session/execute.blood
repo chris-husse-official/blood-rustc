@@ -486,10 +486,10 @@ priv fn ScriptSourceOverride.remap_contexts(s: ScriptSourceOverride, mut context
         if !matched { continue }
         let taken = std.mem.replace<blood.diag.DiagSpanContext>(mut vals[i], .Text { path: "", source: "" })
         match move taken {
-            .Store { ctx, hint, cause } => {
+            .Store { ctx, hint, causes } => {
                 let updated = move ctx
                 updated.path = s.display_path.clone()
-                vals[i] = .Store { ctx: move updated, hint, cause }
+                vals[i] = .Store { ctx: move updated, hint, causes }
             }
             .Presented { .. } | .Text { .. } => ()
         }

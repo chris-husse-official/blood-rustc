@@ -127,6 +127,52 @@ test "what makes it stale" {
     }
 }
 
+/// Each verb goes into the checkout by a way of its own.
+test "every command brings the crates up to date" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        p.ready()?
+        // What `lint` without a name replays.
+        p.checked(1, "the first check")?
+        p.put("fails", "error: this is as far as the test goes\n")
+        // Nothing but the comparison with the last import sees this change: the views are as they were.
+        let (now, merged) = ("version = 4\n", "version = 4\n# merged\n")
+        let wrong: Vec<str> = []
+        let app = "src/app.blood"
+        let commands: Vec<(str, Command)> = [
+            ("lint", .Lint { targets: [], fix: .None })
+            ("lint FILE", .Lint { targets: [app.clone()], fix: .None })
+            ("lint --dead", .Lint { targets: [], fix: .None, dead: true })
+            ("lint --fix", .Lint { targets: [], fix: .Some(.DryRun) })
+            ("profile --prove", .Profile { req: ProfileRequest { entry: app.clone(), mode: .Prove {} } })
+            ("profile --static", .Profile { req: ProfileRequest { entry: "geomapp.main", mode: .Static } })
+            ("bench", .Bench { req: BenchRequest {} })
+            ("show", .Show { names: ["geom.Point"] })
+            ("map", .Query { cmd: .Map { req: MapRequest {} } })
+            ("build", .Build { entry: "geomapp.main", out: "${p.c.on_disk.dir}/app", dev: true })
+        ]
+        for (name, command) in commands {
+            p.put("repo/Cargo.lock", merged)
+            let calls = p.calls()
+            let stale = p.c.command(command.clone(), true)?
+            if stale.code == 0 || !stale.text.contains("Cargo.lock has changed: run blood check first") || p.calls() != calls { wrong.push("$name, read only: ${stale.text}") }
+            let said = p.c.command(command)?
+            if said.code == 0 || !said.text.contains("this is as far as the test goes") || p.calls() != calls + 1 { wrong.push("$name, ${p.calls() - calls} calls: ${said.text}") }
+            p.put("repo/Cargo.lock", now)
+        }
+        p.put("repo/Cargo.lock", merged)
+        p.put("rules.blood", "Migration { schema_version: 1, to: \"0.0.9\", rules: [.Rename { from: \"geomapp.main\", to: \"geomapp.start\" }] }\n")
+        let (disk, calls) = (blood.drive_core.system_disk(), p.calls())
+        let moved = run_rewrite_with(mut disk, .Compact, RewriteOptions {
+            target: .File { path: "${p.c.on_disk.dir}/rules.blood" }, apply: .DryRun, dirty: .AllowDirty, in_dirs: [], root_override: .Some(p.c.on_disk.repo.clone())
+        })
+        if moved.code == 0 || !moved.text.contains("this is as far as the test goes") || p.calls() != calls + 1 { wrong.push("rewrite, ${p.calls() - calls} calls: ${moved.text}") }
+        std.r#test.assert_msg(wrong.is_empty(), std.text.join(wrong, "\n"))
+    }
+}
+
 /// The tests of a package are run by a command that can answer from what an earlier run has found.
 test "blood test brings the crates up to date" {
     if !std.os.linux() { return }
@@ -153,6 +199,17 @@ test "blood test brings the crates up to date" {
     }
 }
 
+/// Imports in a process of its own, whose stderr is the file `said`.
+priv fn RustProject.import_apart(p: RustProject, said: str) -> i32 needs { std.os.Libc, TestPosixSys } {
+    let child = TestPosixSys.fork()
+    if child != 0 { return child }
+    let _ = TestPosixSys.alarm(90)
+    if (bp_capture_stderr_begin(said) ?? -1) < 0 { TestPosixSys.exit_now(2) }
+    let disk = blood.drive_core.system_disk()
+    TestPosixSys.exit_now(if (try ensure_rust_import(mut disk, p.c.on_disk.repo, blood.drive_core.host_target(), false)) is .Ok(_) { 0 } else { 1 })
+    child
+}
+
 test "two commands at once" {
     if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess, TestPosixSys, std.sys.ProcSys } {
@@ -160,21 +217,16 @@ test "two commands at once" {
         defer { p.end() }
         p.ready()?
         p.put("waits", "")
-        let (dir, repo) = (p.c.on_disk.dir.clone(), p.c.on_disk.repo.clone())
-        let target = blood.drive_core.host_target()
-        let first = TestPosixSys.fork()
-        assert first >= 0
-        if first == 0 {
-            let _ = TestPosixSys.alarm(90)
-            let disk = blood.drive_core.system_disk()
-            TestPosixSys.exit_now(if (try ensure_rust_import(mut disk, repo, target, false)) is .Ok(_) { 0 } else { 1 })
-        }
+        let dir = p.c.on_disk.dir.clone()
+        let first = p.import_apart("$dir/first")
+        assert first > 0
         while p.calls() == 0 { let _ = TestPosixSys.usleep(1_000) }
-        // The tool of the first one works until this one has begun.
+        // The tool of the first one works until the second one has found the lock taken.
+        let second = p.import_apart("$dir/other")
+        assert second > 0
+        while !(std.sys.Fs.read_text("$dir/other") ?? "").contains("waiting for another command that imports Rust crates\n") { let _ = TestPosixSys.usleep(1_000) }
         p.put("second", "")
-        let disk = blood.drive_core.system_disk()
-        ensure_rust_import(mut disk, repo, target, false)?
-        assert wait_child_status(first) == 0
+        assert wait_child_status(first) == 0 && wait_child_status(second) == 0
         assert p.calls() == 1
     }
 }
@@ -298,6 +350,32 @@ test "why an item is not there" {
             std.r#test.assert_msg(first && said.split("hint: ").len() <= 2, said)
             for word in ["loop", "mark", "expose", "visible", "bridge", "comprehension", "did you mean"] { std.r#test.assert_msg(!said.contains(word), "$word: $said") }
         }
+    }
+}
+
+/// The advice under the line of each refusal in `said`.
+priv fn advice(said: str) -> Vec<str> {
+    [std.text.trim(line).clone() for line in std.text.lines(said) if std.text.trim(line).starts_with("hint: ")]
+}
+
+test "each refusal of a function has its own advice" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project(LEFT_OUT)?
+        defer { p.end() }
+        p.ready()?
+        let collect = "hint: `geom::Point::collect` is not imported: takes a closure that Rust keeps"
+        let map = "hint: `geom::Point::Iterator` is not imported: its methods `map`, `filter` give types that have no name"
+        p.put("repo/src/extra.blood", "namespace geomapp\nfn extra(p: geom.Point, q: geom.Point) needs { geom.Rust } {\n    p.collect()\n    q.map({ x => x })\n}\n")
+        let both = p.check()?.text
+        std.r#test.assert_msg(advice(both) == [collect.clone(), map], both)
+        // What another refusal advises is what it advises alone.
+        p.put("repo/src/extra.blood", "namespace geomapp\nfn extra(all: Vec<u64>) {\n    all.collect()\n}\n")
+        let alone = p.check()?.text
+        std.r#test.assert_msg(advice(alone).len() == 1, alone)
+        p.put("repo/src/extra.blood", "namespace geomapp\nfn extra(all: Vec<u64>, p: geom.Point) needs { geom.Rust } {\n    all.collect()\n    p.collect()\n}\n")
+        let mixed = p.check()?.text
+        std.r#test.assert_msg(advice(mixed) == [advice(alone)[0].clone(), collect], "$alone$mixed")
     }
 }
 

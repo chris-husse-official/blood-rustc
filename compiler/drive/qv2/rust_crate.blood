@@ -141,27 +141,30 @@ priv fn name_not_imported(move fault: ImportFault, not_imported: Vec<NotImported
     }
 }
 
-/// Adds to the context of each of `issues` whose code calls items the Rust crates' imports lack why they do. That is the cause
-/// of the refusal, and what it would advise otherwise is about something else.
+/// Adds to the context of each of `issues` why what its code calls at a site is missing, when the Rust crates' imports lack it.
+/// That is the cause of the refusal at that site, and what the refusal would advise otherwise is about something else.
 priv fn add_not_imported_hints(
     issues: [blood.query.QueryIssue], not_imported: Vec<NotImported>, mut contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>,
 ) {
     for issue in issues {
         let id = issue.member_id() ?? continue
         let fault = blood.query.decode_answer<blood.drive_core.Fault>(issue.fault.view_of()) ?? continue
-        let .Rejected { diags } = fault.why else { continue }
         let context = contexts.get_cloned(id) ?? continue
-        let added = ""
-        let message = blood.diag.render_fault_with_context(fault, .Some(context.clone()), .Compact)
-        for d in diags {
-            let r = blood.diag.resolve_site_ctx(context, d.site) ?? continue
-            let text = blood.diag.span_text(r.source, r.span.start, r.span.end)
-            for n in not_imported {
-                if n.meant(message, text) && !added.contains(n.note()) { added = blood.diag.combine_fix_hint(move added, n.note()) }
+        let found: Vec<(blood.Site, str)> = []
+        // As they are shown: each group has a headline and advice of its own.
+        for group in blood.diag.diagnostic_groups(move fault) {
+            let .Rejected { diags } = group.why else { continue }
+            let message = blood.diag.render_fault_with_context(group, .Some(context.clone()), .Compact)
+            let added = ""
+            for d in diags {
+                let r = blood.diag.resolve_site_ctx(context, d.site) ?? continue
+                let text = blood.diag.span_text(r.source, r.span.start, r.span.end)
+                for n in not_imported {
+                    if n.meant(message, text) && !added.contains(n.note()) { added = blood.diag.combine_fix_hint(move added, n.note()) }
+                }
             }
+            if added != "" { found.push((diags[0].site, move added)) }
         }
-        if added != "" && move context is .Store { ctx, hint, .. } {
-            contexts.insert(id, .Store { ctx, hint, cause: .Some((diags[0].site, move added)) })
-        }
+        if !found.is_empty() && move context is .Store { ctx, hint, .. } { contexts.insert(id, .Store { ctx, hint, causes: move found }) }
     }
 }

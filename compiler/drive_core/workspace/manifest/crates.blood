@@ -27,7 +27,8 @@ pub struct RustCrate {
     pub default_features: bool = true
     /// The items that the import may not leave out.
     pub require: Vec<str> = []
-    /// The functions whose whole numbers keep their width.
+    /// Whole-number types such as `u64`. The generic types of the library are compiled for each of them as it is, too, which is
+    /// faster. Nothing else can be here.
     pub exact: Vec<str> = []
 }
 
@@ -47,7 +48,7 @@ pub struct RustProfile {
 /// Decodes `crates`, whose list is at `at`, and what `Rust` may say beside it.
 priv fn pkg_rust_crates(tree: blood.Surface, at: blood.SurfaceExprId, rust: Vec<blood.SurfaceExprField>) -> RustSpec fails { ManifestError } {
     for (field, want) in [
-        ("dir", "no `crates` beside it: it names a library that `cargo blood build` has made, and each package has the one or the other"),
+        ("dir", "no `crates` beside it: it names a library that is there already, and each package has the one or the other"),
         ("targets", "no `crates` beside it: the build folder holds the library of each target"),
     ] {
         if pkg_field(rust, field) is .Some(other) { fail ManifestError.WrongShape { at: tree.exprs[other.index()].span, field: field.clone(), want: want.clone() } }

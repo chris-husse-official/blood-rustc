@@ -80,6 +80,23 @@ fn tgt_run_with_std(inv: CliInvocation, root: str, mut lib: QueryStd, id: blood.
     qv2_run(inv, root, mut lib, id, mut tgt_profile())?
 }
 
+/// The same for the verbs that [[dispatch_query_v2]] hands on to a driver of their own, too.
+fn tgt_dispatch_with_std(inv: CliInvocation, root: str, mut lib: QueryStd, id: blood.emit.BinaryIdentity) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
+    blood.dev_x64.enable_test_host_override()
+    try {
+        match inv.cmd {
+            .Lint { .. } => exec_lint_v2(inv, root, mut lib, id, mut tgt_profile())?
+            .Bench { .. } => exec_bench_v2(inv, root, mut lib, id, mut tgt_profile())?
+            .Profile { .. } => exec_profile_v2(inv, root, mut lib, id, mut tgt_profile())?
+            _ => qv2_run(inv, root, mut lib, id, mut tgt_profile())?
+        }
+    } catch {
+        blood.drive_core.Corrupt { what, at } => blood.diag.Rendered { text: "error: corrupt $what at $at\n", code: 2 }
+        std.os.Errno { code } => blood.diag.Rendered { text: "error: errno $code\n", code: 2 }
+        _ => ?
+    }
+}
+
 /// Run one checkout test target through `k2_test_checkout` and assert that all `expected` tests
 /// executed and passed on `engine` (unlike `tgt_run_with_std`, which refuses `Command.Test`).
 fn tgt_test_with_std(

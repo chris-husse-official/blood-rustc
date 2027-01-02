@@ -586,6 +586,11 @@ priv fn exec_lint_v2_hooked(
     let scoped_refused = false
     let cached_cfg: Option<blood.lint.LintConfig> = Option.None
     let scoped_ready: Option<(Qv2Read, Option<Set<str>>, blood.lint.LintConfig, Option<LintCacheKey>, bool)> = if can_scope {
+        // Before a seal is taken for this checkout: it does not know what the Rust crates were imported from. Without a
+        // scope, the check below does the same.
+        if rust_import_refused(mut disk, root, inv, blood.drive_core.host_target_triple()) is .Some(text) {
+            return qv2_host_refused(HostRefusal { text, reason: .Workspace }, fmt, 1)
+        }
         // Targeted lint keeps its config-before-admission (config-before-check) refusal order by
         // loading `blood-lint.json` before admission; bare lint defers it until admission proves an
         // exact verified seal.

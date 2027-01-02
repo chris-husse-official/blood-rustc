@@ -285,6 +285,10 @@ priv fn profile_prove_k2(inv: CliInvocation, root: str, mut lib: QueryStd, ident
     let limit_opt: Option<u64> = if req.limit_explicit { Option.Some(req.limit) } else { Option<u64>.None }
 
     let disk = blood.drive_core.system_disk()
+    // For the host, whose views the admission below reads.
+    if rust_import_refused(mut disk, root, inv, blood.drive_core.host_target_triple()) is .Some(text) {
+        return qv2_host_refused(HostRefusal { text, reason: .Workspace }, fmt, 1)
+    }
     let request = qv2_request(inv.db, inv.cmd, identity)
     request.copy_answers = false
     request.profile = blood.drive_core.RunProfile.record_file_sub_stages(prof)
