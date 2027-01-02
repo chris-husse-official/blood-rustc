@@ -241,10 +241,9 @@ priv fn one_requirement(asked: Vec<(u64, str)>) -> Option<str> {
 }
 
 priv fn both_lists(a: Vec<str>, b: Vec<str>) -> Vec<str> {
-    let all = Set.new<str>()
-    for text in a { let _ = all.insert_str_view(text) }
-    for text in b { let _ = all.insert_str_view(text) }
-    blood.sorted<str>(all.items_view())
+    let all = a.clone()
+    all.append_move(b.clone())
+    lock_names_sorted(all)
 }
 
 /// The folder `path` of the package at `dir`, as cargo finds it from anywhere.
