@@ -41,6 +41,7 @@ test "lists_that_rust_lends" {
     assert source.contains("pub struct Values<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv count: u64\n    /// How many bytes one is after the other.\n    priv step: u64\n    priv lender_0: view str\n}")
     let taken = render(demo_view("$TABLE, {\"name\": \"Values\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
     assert why_skipped(taken, "Table::page").contains("needs the name `Values`")
+    assert !taken.source.contains("pub struct Values<")
 }
 
 test "lists_that_rust_lends_to_change" {
@@ -52,6 +53,7 @@ test "lists_that_rust_lends_to_change" {
     for name in ["Place", "Places"] {
         let taken = render(demo_view("$TABLE, {\"name\": \"$name\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
         assert why_skipped(taken, "Table::page").contains("needs the name `$name`")
+        assert !taken.source.contains("pub struct $name<")
     }
     let cut = demo_fn("Rope", "lent", demo_param("self", demo_ref("Rope", true)), demo_slice_from_0(true, demo_named("Cut")))
     assert why_skipped(render(demo_view(OPAQUE, cut))?, "Rope::lent") == "returns a slice, whose elements Blood lays out differently"

@@ -49,6 +49,7 @@ test "a_value_that_can_be_changed" {
     assert source.contains("    std.Ends.end<T>(move std.rust.replace_at<T>(address, move value))")
     let taken = render(demo_view("$TABLE, {\"name\": \"Place\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, get)))?
     assert why_skipped(taken, "Table.get_mut").contains("needs the name `Place`") || why_skipped(taken, "Table::get_mut").contains("needs the name `Place`")
+    assert !taken.source.contains("pub struct Place<")
 }
 
 priv fn demo_exact(view: str, type: str) -> str { "${view[..view.len() - 1]}, \"exact\": [{\"type\": \"$type\", \"size\": 19}]}" }

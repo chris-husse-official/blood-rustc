@@ -178,9 +178,10 @@ pub fn render(view_text: str, others: [str] = []) -> Rendered fails { RustImport
     put_foreign(krate, mut source)?
     // The functions above call these by names that nothing else has.
     if source.contains("${krate.text_bytes}(") { source.push(text_bytes_source(krate.text_bytes)) }
-    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) { source.push(place_source(krate)) }
-    if handed_types(view.functions).any({ type => lent_parts(type).any(is_places) }) { source.push(places_source(krate)) }
-    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) { source.push(values_source(krate)) }
+    // Where the crate has a type of such a name, each function that needs it is left out.
+    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_place(part) || is_places(part) }) }) && !krate.index.contains(PLACE) { source.push(place_source(krate)) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any(is_places) }) && !krate.index.contains(PLACE) && !krate.index.contains(PLACES) { source.push(places_source(krate)) }
+    if handed_types(view.functions).any({ type => lent_parts(type).any({ part => is_value_slice(part) && !is_places(part) }) }) && !krate.index.contains(VALUES) { source.push(values_source(krate)) }
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
     if !view.exact.is_empty() && source.contains("${krate.size_of}<") { source.push(size_source(krate, view.exact)) }
