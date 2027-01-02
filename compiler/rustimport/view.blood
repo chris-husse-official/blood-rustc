@@ -22,6 +22,8 @@ priv struct View {
     priv neighbours: Vec<Function>
     /// Whether the library has other crates.
     priv is_shared: bool
+    /// Whether nobody has written the library by hand. The view of such an import names no sources.
+    priv is_import: bool
     /// The struct of each type's storage, by the name of the type.
     priv raws: Map<str, str>
     /// What moves values between Rust and closures: see [[add_closure]].
@@ -304,7 +306,8 @@ priv fn read_whole_view(text: str, own: str, hiding: Set<str>) -> View fails { R
         .None => .None
     }
     let raws = raw_names(types, functions)
-    let view = View { r#crate: krate.clone(), types, functions, neighbours: [], is_shared: false, raws, helpers, streams, operations, values, exact }
+    let is_import = view.opt_field("sources")? is .None
+    let view = View { r#crate: krate.clone(), types, functions, neighbours: [], is_shared: false, is_import, raws, helpers, streams, operations, values, exact }
     check_symbols(view)?
     view
 }

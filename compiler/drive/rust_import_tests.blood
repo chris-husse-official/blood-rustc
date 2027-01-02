@@ -3,13 +3,13 @@
 namespace blood.drive
 
 /// `cargo-blood import REQUEST --lock LOCK --out OUT`. It fails with the text in `fails`, and waits for `second` if there is a
-/// `waits`.
+/// `waits`. That has the process of the test: when it is gone, nobody makes `second`.
 priv const STAND_IN: str = r#"#!/bin/sh
 here=$(dirname "$0")/..
 echo "$*" >> "$here/calls"
 echo "   Compiling geom v1.0.0" >&2
 if [ -e "$here/fails" ]; then cat "$here/fails" >&2; exit 1; fi
-if [ -e "$here/waits" ]; then while [ ! -e "$here/second" ]; do sleep 0.01; done; fi
+if [ -e "$here/waits" ]; then while [ ! -e "$here/second" ]; do kill -0 "$(cat "$here/waits")" || exit 1; sleep 0.01; done; fi
 if [ ! -e "$4" ]; then cp "$here/Cargo.lock" "$4"; fi
 rm -rf "$6/next" "$6/current"
 cp -r "$here/made" "$6/next"
@@ -253,12 +253,17 @@ test "blood test brings the crates up to date" {
 priv fn RustProject.import_apart(p: RustProject, said: str) -> i32 needs { std.os.Libc, TestPosixSys } {
     let child = TestPosixSys.fork()
     if child != 0 { return child }
-    let _ = TestPosixSys.alarm(90)
     if (bp_capture_stderr_begin(said) ?? -1) < 0 { TestPosixSys.exit_now(2) }
     let disk = blood.drive_core.system_disk()
     TestPosixSys.exit_now(if (try ensure_rust_import(mut disk, p.c.on_disk.repo, blood.drive_core.host_target(), .All)) is .Ok(_) { 0 } else { 1 })
     child
 }
+
+/// Whether the process `pid` has ended. It can still be waited for.
+priv fn has_ended(pid: i32) -> bool needs { std.sys.ProcSys } { !((try std.sys.peek_child_exit(pid)) is .Ok(.None)) }
+
+/// Waits for the end of `pid`, for as long as it takes, and says whether it has succeeded.
+priv fn has_succeeded(pid: i32) -> bool needs { std.sys.ProcSys } { blood.dev.reap_pid(pid) is .Some(raw) && std.sys.wait_exit(raw) == .Code(0) }
 
 test "two commands at once" {
     if !std.os.linux() { return }
@@ -266,18 +271,23 @@ test "two commands at once" {
         let p = rust_project()?
         defer { p.end() }
         p.ready()?
-        p.put("waits", "")
+        p.put("waits", "${std.sys.Process.pid()}")
         let dir = p.c.on_disk.dir.clone()
         let first = p.import_apart("$dir/first")
         assert first > 0
-        while p.calls() == 0 { let _ = TestPosixSys.usleep(1_000) }
+        while p.calls() == 0 && !has_ended(first) { let _ = TestPosixSys.usleep(1_000) }
         // The tool of the first one works until the second one has found the lock taken.
         let second = p.import_apart("$dir/other")
-        assert second > 0
-        while !(std.sys.Fs.read_text("$dir/other") ?? "").contains("waiting for another command that imports Rust crates\n") { let _ = TestPosixSys.usleep(1_000) }
+        // If that goes wrong, it starts the tool as well, or one of them ends.
+        let waited = false
+        while second > 0 && !waited && p.calls() < 2 && !has_ended(first) && !has_ended(second) {
+            waited = (std.sys.Fs.read_text("$dir/other") ?? "").contains("waiting for another command that imports Rust crates\n")
+            let _ = TestPosixSys.usleep(1_000)
+        }
+        // Both can end now, and have, before anything here fails.
         p.put("second", "")
-        assert wait_child_status(first) == 0 && wait_child_status(second) == 0
-        assert p.calls() == 1
+        let (one, other) = (has_succeeded(first), has_succeeded(second))
+        std.r#test.assert_msg(waited && one && other && p.calls() == 1, "waited $waited, succeeded $one and $other, ${p.calls()} calls")
     }
 }
 

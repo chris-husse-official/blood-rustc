@@ -872,12 +872,38 @@ test "names_stay_apart" {
     assert r.source.contains("pub fn r#loop(arg0: u64) -> u64 needs { Rust } {")
     assert r.source.split("fn Rope.release(").len() == 2
     assert skipped_items(r) == "u64, Rust, Never, Rope::release, Rope::clone, RopeRaw, get, never"
-    assert why_skipped(r, "Rope::release") == "`release` is the name of Blood's own way to drop a `Rope`"
-    assert why_skipped(r, "Rope::clone") == "Blood keeps the name `clone` for itself"
-    assert why_skipped(r, "RopeRaw") == "has the name of a type"
-    assert why_skipped(r, "u64") == "Blood uses this name itself"
+    assert why_skipped(r, "Rope::release") == "`release` is the name of Blood's own way to drop a `Rope`: expose it through a free function"
+    assert why_skipped(r, "Rope::clone") == "Blood keeps the name `clone` for itself: expose it through a free function with another name"
+    assert why_skipped(r, "RopeRaw") == "has the name of an exposed type"
+    assert why_skipped(r, "u64") == "Blood uses this name itself: expose the type under another one"
     assert why_skipped(r, "get") == "uses `Rust`, which is left out"
     assert why_skipped(r, "Never") == "is an enum without variants, which Blood does not have"
+}
+
+/// Nobody has written an import, so its reasons have no advice for who writes a bridge.
+test "reasons_in_an_import" {
+    let types = "$OPAQUE, {\"name\": \"RopeRaw\", \"kind\": \"inline\", \"size\": 8}, {\"name\": \"u64\", \"kind\": \"inline\", \"size\": 8}"
+    let rope = demo_param("self", demo_ref("Rope", false))
+    let functions: Vec<str> = [
+        demo_fn("Rope", "release", rope, demo_returns(UNIT)),
+        demo_fn("Rope", "as_ref", rope, demo_lent(demo_ref("Rope", false), ["0"])),
+        demo_fn("Rope", "clone", rope, demo_returns(UNIT)),
+        demo_fn("", "RopeRaw", "", demo_returns(UNIT)),
+        demo_elements("{\"name\": \"Rope\", \"needs\": []}", demo_fn("", "f", "", demo_returns(UNIT))),
+    ]
+    let bridge = demo_view(types, std.text.join(functions, ", "))
+    let (by_hand, r) = (render(bridge)?, render(bridge.replace("\"sources\": [], ", ""))?)
+    assert skipped_items(r) == skipped_items(by_hand)
+    assert why_skipped(by_hand, "Rope::as_ref") == "`as_ref` is the name of Blood's own way to a `RopeRef`: expose it through a free function"
+    for (item, why) in [
+        ("Rope::release", "`release` is the name of Blood's own way to drop a `Rope`"),
+        ("Rope::as_ref", "`as_ref` is the name of Blood's own way to a `RopeRef`"),
+        ("Rope::clone", "Blood keeps the name `clone` for itself"),
+        ("RopeRaw", "has the name of a type"),
+        ("u64", "Blood uses this name itself"),
+        ("f", "has a type parameter `Rope`, and the crate has something else of that name"),
+    ] { std.r#test.assert_msg(why_skipped(r, item) == why, "$item: ${why_skipped(r, item)}") }
+    assert r.source.starts_with("/// What Blood has of the Rust crate `demo`, rendered from its view.\nnamespace demo\n")
 }
 
 // A type of the crate hides the item of the same name that Blood lets everyone write bare.
@@ -897,7 +923,7 @@ test "std_names_stay_std" {
     // These have no name of their own in `std`.
     for name in ["bool", "str", "f16", "i8"] {
         let r = render(demo_view("{\"name\": \"$name\", \"kind\": \"inline\", \"size\": 8}", ""))?
-        assert why_skipped(r, name) == "Blood uses this name itself"
+        assert why_skipped(r, name) == "Blood uses this name itself: expose the type under another one"
     }
 }
 
@@ -914,7 +940,7 @@ priv fn empty_view(name: str) -> str { demo_view("", "").replace("\"demo\"", "\"
 
 // Blood refuses a service without operations.
 test "no_service_without_functions" {
-    assert render(demo_view("", ""))?.source == "/// What Blood has of the Rust crate `demo`, rendered from its view.\nnamespace demo\n"
+    assert render(demo_view("", ""))?.source == "/// What the Rust crate `demo` exposes, rendered from its view.\nnamespace demo\n"
 }
 
 test "crate_names" {
@@ -967,7 +993,7 @@ test "a_function_named_like_a_module" {
     let r = render(demo_view(plain, demo_fn("", "flat", "", demo_returns(demo_named("flat.Size")))))?
     assert r.skipped.is_empty() && r.source.contains("\npub fn flat() -> flat.Size needs { Rust } {")
     let same = demo_fn("", "Size", "", demo_returns(UNIT)).replace("\"name\"", "\"module\": \"flat\", \"name\"")
-    assert why_skipped(render(demo_view(plain, same))?, "flat::Size") == "has the name of a type"
+    assert why_skipped(render(demo_view(plain, same))?, "flat::Size") == "has the name of an exposed type"
 }
 
 test "module_names" {

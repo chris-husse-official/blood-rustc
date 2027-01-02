@@ -205,7 +205,7 @@ test "what Blood cannot name is neither called nor started" {
     let nap = demo_async(demo_fn("", "copy", "", demo_returns(UNIT)), "StartedCopy", "[]")
     let taken = demo_async(demo_fn("", "nap", "", demo_returns(UNIT)), "StartedNap", "[]")
     let rendered = render(demo_operations(OPAQUE.replace("Cut", "start_nap"), "$nap, $taken"))?
-    assert why_skipped(rendered, "start_nap") == "has the name of a type"
+    assert why_skipped(rendered, "start_nap") == "has the name of an exposed type"
     assert rendered.source.contains("pub fn nap() needs { Rust } {\n")
 }
 

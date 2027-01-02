@@ -136,7 +136,7 @@ test "parameters_that_make_no_sense" {
     assert refusal(demo_view(plain, "")).contains("a type with type parameters that is no object")
     // The type parameter would hide the type.
     let clash = render(demo_view(OPAQUE, demo_elements("{\"name\": \"Rope\", \"needs\": []}", demo_fn("", "f", "", demo_returns(UNIT)))))?
-    assert why_skipped(clash, "f").contains("the crate has something else of that name")
+    assert why_skipped(clash, "f").contains("the crate exposes something else of that name")
 }
 
 /// A tuple in the first place of another starts at the same word, and an array can be of arrays: each local has a name of
