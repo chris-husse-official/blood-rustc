@@ -3,13 +3,13 @@ Blood @VERSION@ with what this fork adds: a Blood package can use a Rust library
 Linux:
 
 ```sh
-curl -fsSL https://github.com/chris-husse/blood-rustc/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/chris-husse-official/blood-rustc/releases/latest/download/install.sh | sh
 ```
 
 Windows, in PowerShell:
 
 ```powershell
-irm https://github.com/chris-husse/blood-rustc/releases/latest/download/install.ps1 | iex
+irm https://github.com/chris-husse-official/blood-rustc/releases/latest/download/install.ps1 | iex
 ```
 
 It stands beside an official Blood and does not replace it: `~/.blood-rust`, on Windows `%LOCALAPPDATA%\Programs\Blood-rust`.

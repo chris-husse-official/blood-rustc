@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $tag = '@TAG@'
 $version = $tag.TrimStart('v').Split('-')[0]
-$from = "https://github.com/chris-husse/blood-rustc/releases/download/$tag"
+$from = "https://github.com/chris-husse-official/blood-rustc/releases/download/$tag"
 $root = if ($env:BLOOD_RUST_HOME) { $env:BLOOD_RUST_HOME } else { Join-Path $env:LOCALAPPDATA 'Programs\Blood-rust' }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 New-Item -ItemType Directory $tmp | Out-Null

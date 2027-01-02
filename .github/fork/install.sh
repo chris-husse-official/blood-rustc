@@ -2,7 +2,7 @@
 # Installs this release of the fork beside an official Blood, never over it: each release in ~/.blood-rust/<tag>, the one
 # installed last in ~/.blood-rust/bin. BLOOD_RUST_HOME is another place than ~/.blood-rust. Linux.
 set -eu
-repo=chris-husse/blood-rustc
+repo=chris-husse-official/blood-rustc
 tag=@TAG@
 version=${tag#v}; version=${version%%-*}
 home=${BLOOD_RUST_HOME:-$HOME/.blood-rust}
