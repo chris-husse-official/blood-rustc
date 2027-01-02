@@ -28,7 +28,7 @@ priv struct ApiType {
     package: str
     /// A private type is here when a public signature names it.
     public: bool
-    /// `struct`, `enum`, or `refined` for a `type` with a rule.
+    /// `struct`, `union` for one of C, `enum`, or `refined` for a `type` with a rule.
     kind: str
     fields: Vec<ApiField> = []
     variants: Vec<ApiVariant> = []
@@ -252,7 +252,10 @@ priv fn api_shape(read: K2Read, item: ApiItem) -> Option<ApiType> fails { ApiRef
         generics: api_generics(read, item.row, side.type_params)?
     }
     match item.row.sig.node {
-        .Struct { fields, .. } => { out.fields = api_fields(read, item, fields, "")? }
+        .Struct { fields, repr, .. } => {
+            if repr is .Union { out.kind = "union" }
+            out.fields = api_fields(read, item, fields, "")?
+        }
         .Enum { variants, .. } => {
             out.kind = "enum"
             for v in variants {

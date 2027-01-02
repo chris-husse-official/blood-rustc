@@ -100,6 +100,12 @@ test "map --api describes an enum with data" {
     assert api_has(text, "\"type\":{\"kind\":\"vec\",\"of\":{\"kind\":\"u8\"}}")
 }
 
+test "map --api tells a union from a struct" {
+    let text = api_of("@repr(C, union) pub struct Word { pub lo: u8, pub raw: u32 }\n@repr(C) pub struct Pair { pub lo: u8, pub raw: u32 }\n")?
+    assert api_has(text, "\"path\":\"shop.Word\",\"package\":\"shop\",\"public\":true,\"kind\":\"union\",\"fields\":[{\"name\":\"lo\"")
+    assert api_has(text, "\"path\":\"shop.Pair\",\"package\":\"shop\",\"public\":true,\"kind\":\"struct\"")
+}
+
 test "map --api says how each parameter is given, what fails and what is needed" {
     let text = api_of("pub enum Error { Empty }\npub fn push(mut to: str, move xs: Vec<u64>, by: [u8]) -> Option<u64> fails { Error } { fail Error.Empty }\npub fn say(x: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(x) }\n")?
     assert api_has(text, "\"params\":[{\"name\":\"to\",\"type\":{\"kind\":\"str\"},\"mode\":\"mut\"},{\"name\":\"xs\",\"type\":{\"kind\":\"vec\",\"of\":{\"kind\":\"u64\"}},\"mode\":\"move\"},{\"name\":\"by\",\"type\":{\"kind\":\"slice\",\"of\":{\"kind\":\"u8\"}},\"mode\":\"borrow\"}]")
