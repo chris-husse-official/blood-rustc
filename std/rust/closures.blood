@@ -4,10 +4,11 @@
 /// that Rust says it right: one call at a time where the state changes, and none after it has been taken.
 namespace std.rust
 
-/// The function of a closure.
+/// The function of a closure. Inside of one a function that gives a borrow can be kept, too: the checker lets no `fn` with such a
+/// result stand for a type parameter.
 @derive(Copy)
 @repr(C)
-priv struct Called<F> { priv function: F }
+pub struct Called<F> { pub function: F }
 
 /// Moves the state of a closure and its function, a `fn(..)`, into `words`: [[MOST_WORDS]] for each, though the function
 /// needs only two. Rust owns the state from there.

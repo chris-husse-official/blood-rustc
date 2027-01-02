@@ -41,10 +41,14 @@ struct Call {
     priv writes: Vec<str>
     /// Whether one of them can be nested without an end.
     priv sends_deep: bool
-    /// Functions that belong to this one: see [[Call.put_apart]]. This one and the next three are for closures alone.
+    /// Functions that belong to this one: see [[Call.put_apart]] and [[Call.add_finders]].
     priv apart: Vec<str>
-    /// Whether the states of closures come with functions that end them.
+    /// For a lifetime of the result, by its number, a call that finds what is lent for it: what stands in front of the lender,
+    /// and what behind. Only [[Call.add_finders]] writes it.
+    priv finders: Vec<(u64, str, str)>
+    /// Whether the states of closures come with functions that end them. This one and the next three are for closures alone.
     priv ends: bool
+    priv without: Vec<u64>
     /// Whether Rust gets a closure of the caller for the time of the call, and whether one of these gets a `mut`.
     priv lends_closure: bool
     priv lends_mut: bool
@@ -55,7 +59,12 @@ pub fn Call.new(krate: Crate, f: Function) -> Call {
     let names = krate.heads.clone()
     for scope in krate.scopes.items_view() { names.insert(scope.clone()) }
     for g in f.generics { names.insert(g.name.clone()) }
-    Call { names, params: [], called: [], declared: [], passed: [], before: [], after: [], passed_on: [], generics: type_params(f), has_self, sent: "", writes: [], sends_deep: false, apart: [], ends: f.ends, lends_closure: false, lends_mut: false }
+    Call { names, params: [], called: [], declared: [], passed: [], before: [], after: [], passed_on: [], generics: type_params(f), has_self, sent: "", writes: [], sends_deep: false, apart: [], finders: [], ends: f.ends, without: f.without.clone(), lends_closure: false, lends_mut: false }
+}
+
+/// One that is of no function, and has these `names` already.
+pub fn Call.empty(move names: Set<str>) -> Call {
+    Call { names, params: [], called: [], declared: [], passed: [], before: [], after: [], passed_on: [], finders: [], generics: [], has_self: false, sent: "", writes: [], sends_deep: false, apart: [], ends: false, without: [], lends_closure: false, lends_mut: false }
 }
 
 /// A name for a local of the body, like `wanted`.
@@ -134,11 +143,12 @@ fn Call.add_plain(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64)
 pub fn Call.add_streamed(mut call: Call, krate: Crate, of: TypeUse, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
     need_streamed(krate, of)?
     let name = call.called[i].clone()
-    call.take("$name: ${sent_type(of)}")
+    let moves = has_moved(krate, of)
+    call.take(if moves { "move $name: ${type_text(of)}" } else { "$name: ${sent_type(of)}" })
     if call.sent == "" { call.sent = call.local("sent") }
     let to = call.sent.clone()
     if is_deep(krate, of) { call.sends_deep = true }
-    writing(mut streaming, of, name, to, mut call.writes)
+    if moves { moving(mut streaming, krate, of, name, to, mut call.writes) } else { writing(mut streaming, of, name, to, mut call.writes) }
 }
 
 /// Passes the stream that the arguments share, after all others.
@@ -151,14 +161,32 @@ pub fn Call.end_params(mut call: Call, krate: Crate) fails { RustImportFault } {
         "${call.sent}.words, ${call.sent}.words.len(), ${krate.text_bytes}(${call.sent}.texts), ${call.sent}.texts.len()")
 }
 
-/// A text or a list that Rust may change: it has a copy, and the caller's is what Rust makes of that. The two own their
-/// memory in different ways.
-fn Call.add_changed(mut call: Call, krate: Crate, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+/// Data that Rust may change: it has a copy, and the caller's is what Rust makes of that. The two own their memory in different
+/// ways.
+fn Call.add_changed(mut call: Call, krate: Crate, type: TypeUse, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
     let name = call.called[i].clone()
-    let words = call.local("${plain_name(name)}_words")
+    let words = call.local("${plain_name(name)}_${if type is .OwnedText | .OwnedList { .. } { "words" } else { "back" }}")
+    if type is .Stream(of) {
+        call.prepare("let $words: [u64; 6] = [0; 6]")
+        call.add_streamed(krate, of.view(), i, mut streaming)?
+        call.take_instead("mut $name: ${type_text(type)}")
+        call.pass("@ptr mut a${i}_out: [u64]", "mut $words")
+        // If Rust has panicked, there is no stream.
+        call.settle("if $words[1] > 0 { $name = ${taking(mut streaming, krate, of.view(), words)?} }")
+        return
+    }
+    if !(type is .OwnedText | .OwnedList { .. }) {
+        let count = words_of(krate, type)
+        if count == 0 { fail LeftOut { why: "changes `$name`, which has no parts" } }
+        call.prepare("let $words: [u64; $count] = [0; $count]")
+        call.add_plain(krate, Field { name: name.clone(), type: type.clone(), like: false }, type, i)?
+        call.take_instead("mut $name: ${type_text(type)}")
+        call.pass("@ptr mut a${i}_out: [u64]", "mut $words")
+        call.settle("$name = ${decoded(krate, type, words, "", 0, [])?}")
+        return
+    }
     call.prepare("let $words: [u64; 3] = [0; 3]")
-    let streaming = Streaming {}
-    Call.add_param(mut call, krate, Field { name: name.clone(), type: type.clone() }, i, .Own, false, mut streaming)?
+    Call.add_param(mut call, krate, Field { name: name.clone(), type: type.clone(), like: false }, i, .Own, false, mut streaming)?
     call.take_instead("mut $name: ${type_text(type)}")
     call.pass("@ptr mut a${i}_out: [u64]", "mut $words")
     call.settle("$name = ${decoded(krate, type, words, "", 0, [])?}")

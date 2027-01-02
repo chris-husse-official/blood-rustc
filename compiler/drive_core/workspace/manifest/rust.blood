@@ -89,7 +89,7 @@ priv struct RustViewHead {
 }
 
 /// The `schema_version` of a view that this compiler reads.
-pub const RUST_VIEW_SCHEMA: u64 = 10
+pub const RUST_VIEW_SCHEMA: u64 = 33
 
 @derive(Copy, std.Json)
 priv struct RustViewVersion { priv schema_version: u64 }

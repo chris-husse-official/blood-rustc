@@ -1,0 +1,39 @@
+/// Objects of a Rust library that come and go inside of other data: in Rust a value moves when its bytes do, so whoever reads
+/// them out of the words has the value, and whoever writes them there has it no more. The renderer sees to both.
+namespace std.rust
+
+priv fn object_words(words: [u64]) -> u64 = @intrinsic("rt_slice_ptr")
+priv fn object_bytes(to: u64, to_offset: u64, from: u64, from_offset: u64, count: u64) = @intrinsic("rt_memcpy")
+
+/// Moves the object whose `count` words are in `words` from `at` on into `slot`, its storage. Gives the place behind them.
+pub fn take_object<R>(mut slot: [R], words: [u64], at: u64, count: u64) -> u64 {
+    assert count <= words.len() && at <= words.len() - count
+    object_bytes(object_address<R>(slot), 0, object_words(words), 8 * at, 8 * count)
+    at + count
+}
+
+/// Moves the object in `slot` to the end of `words`. The storage is the caller's, with nothing in it any more.
+pub fn give_object<R>(mut words: std.Vec<u64>, slot: [R], count: u64) {
+    let at = words.len()
+    for _ in 0..count { words.push(0) }
+    object_bytes(object_words(words), 8 * at, object_address<R>(slot), 0, 8 * count)
+}
+
+/// Puts a value under a key that is not there yet. A library that gives a key twice breaks the rules of its own map.
+pub fn put_new<K: std.Ord, V: ?Discard>(mut map: std.BTreeMap<K, V>, move key: K, move value: V) {
+    match map.replace(move key, move value) {
+        .None => ()
+        .Some(old) => {
+            // It stays in Rust's words, where nobody ends it.
+            let words: [u64; 8] = [0; 8]
+            put<V>(move old, mut words, 0)
+            assert false
+        }
+    }
+}
+
+/// Where the object in `slot` is, for Rust to look at while the slot is there: see [[hold]].
+pub fn object_address<R>(slot: [R]) -> u64 = @intrinsic("rt_slice_ptr")
+
+/// The same for Rust to change.
+pub fn object_to_change<R>(mut slot: [R]) -> u64 = @intrinsic("rt_slice_ptr")

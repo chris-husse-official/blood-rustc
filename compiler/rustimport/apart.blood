@@ -1,0 +1,36 @@
+/// Types that Rust tells apart. The library has a type of its own for each of the first few types of Blood that it gets, where it
+/// can ask for that type: `#![blood::tells_types(16)]`, and the driver's `kinds/apart`. Where a call says how many words a value
+/// has, it says the number of the type instead, which the library gives it the first time. Blood has nothing else to do with it.
+namespace blood.rustimport
+
+/// The symbol of the wrapper that gives a type its number, and what the source calls the function around it.
+priv struct ApartNames { priv symbol: str, priv number_of: str }
+
+priv fn name_apart(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Option<ApartNames> {
+    match view.apart { .Some(symbol) => .Some(ApartNames { symbol: symbol.clone(), number_of: head(mut taken, mut heads, "number_of") }), .None => .None }
+}
+
+/// What a call says of the type parameter `e`: how many words Rust keeps its values in, or which type it has for them.
+priv fn size_asked(krate: Crate, e: Element) -> str {
+    if e.is_apart { match krate.numbers { .Some(names) => names.number_of.clone(), .None => "std.rust.size_of" } }
+    else if e.is_exact { krate.size_of.clone() } else { "std.rust.size_of" }
+}
+
+priv fn put_apart(krate: Crate, mut source: str, mut ops: Vec<str>) fails { RustImportFault } {
+    let .Some(names) = krate.numbers else { return }
+    if !source.contains("${names.number_of}<") { return }
+    let op = op_name(krate, names.symbol)?
+    source.push("""
+
+/// The number that the library has for the type `T`. It traps if it has none left.
+@inline
+priv fn ${names.number_of}<T: ?std.Discard>() -> u64 needs { $SERVICE } {
+    let id = std.serde.id<T>()
+    let known = $SERVICE.$op(id.low, id.high)
+    assert known.status == 0
+    known.word
+}
+
+""")
+    ops.push(wrapper_op(krate, op, ["low: u64", "high: u64"], names.symbol))
+}

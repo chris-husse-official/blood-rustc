@@ -1,0 +1,40 @@
+namespace std;
+
+test "a U128 is ordered, shown and read as the number" {
+    let big = std.U128 { hi: 1, lo: 0 }
+    assert std.U128.from_u64(0xffff_ffff_ffff_ffff) < big
+    assert "$big" == "18446744073709551616"
+    assert "${std.U128.from_u64(7)}" == "7"
+    assert "${std.U128.MAX}" == "340282366920938463463374607431768211455"
+    for n in [std.U128.MIN, std.U128.from_u64(9), big, std.U128.MAX] {
+        assert (try { std.U128.parse("$n")? } catch { _ => std.U128 { hi: 5, lo: 5 } }) == n
+    }
+    let past = try { std.U128.parse("340282366920938463463374607431768211456")?; "read" } catch { std.Overflow => "too large", _ => "no number" }
+    assert past == "too large"
+    let below = try { std.U128.parse("-1")?; "read" } catch { std.Overflow => "too large", _ => "no number" }
+    assert below == "too large"
+}
+
+test "an I128 has a sign" {
+    let least = std.I128.from_i64(-1)
+    assert least < std.I128.from_i64(0)
+    assert std.I128.MIN < least
+    assert "$least" == "-1"
+    assert "${std.I128.MIN}" == "-170141183460469231731687303715884105728"
+    assert "${std.I128.MAX}" == "170141183460469231731687303715884105727"
+    for n in [std.I128.MIN, std.I128.from_i64(-9), least, std.I128.from_i64(0), std.I128.from_u64(0xffff_ffff_ffff_ffff), std.I128.MAX] {
+        assert (try { std.I128.parse("$n")? } catch { _ => std.I128 { hi: 5, lo: 5 } }) == n
+    }
+    for text in ["170141183460469231731687303715884105728", "-170141183460469231731687303715884105729"] {
+        let said = try { std.I128.parse(text)?; "read" } catch { std.Overflow => "too large", _ => "no number" }
+        assert said == "too large"
+    }
+}
+
+test "128 bits as 64, where there is room" {
+    assert (std.U128.from_u64(5).to_u64_checked() ?? 1) == 5
+    assert (std.U128.MAX.to_u64_checked() ?? 1) == 1
+    assert (std.I128.from_i64(-5).to_i64_checked() ?? 1) == -5
+    assert (std.I128.from_i64(-5).to_u64_checked() ?? 1) == 1
+    assert (std.I128.from_u64(0xffff_ffff_ffff_ffff).to_i64_checked() ?? 1) == 1
+}

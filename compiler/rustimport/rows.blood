@@ -11,9 +11,10 @@ priv fn rows_text(row: TypeUse) -> str { "std.Vec<${type_text(row)}>" }
 priv fn taken_rows(krate: Crate, row: TypeUse, words: str, base: str, offset: u64) -> str fails { RustImportFault } {
     let (at, count, room) = ("$words[${word_at(base, offset)}]", "$words[${word_at(base, offset + 1)}]", "$words[${word_at(base, offset + 2)}]")
     let (width, type) = (words_of(krate, row), type_text(row))
-    // No row has a name of the function's in it, so these may hide one.
+    // No row has a name of the function's in it, so these may hide one. They hide those of a list around this one, too, so what
+    // is read from that comes first.
     let value = decoded(krate, row, "rows", "first", 0, [])?
-    "{ let rows = std.rust.vec<u64>($at, 1 + $count * $width, $room); let list = std.Vec.with_capacity<$type>($count); for row in 0..$count { let first = 1 + row * $width; list.push_linear(move $value) }; list }"
+    "{ let count = $count; let rows = std.rust.vec<u64>($at, 1 + count * $width, $room); let list = std.Vec.with_capacity<$type>(count); for row in 0..count { let first = 1 + row * $width; list.push_linear(move $value) }; list }"
 }
 
 /// Statements that move the list `value` into the three words from `offset` on: see [[moved_in]].

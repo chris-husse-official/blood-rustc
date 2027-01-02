@@ -1315,3 +1315,40 @@ test "BTreeMap moves heap-owning linear values and heap keys without dropping or
     }
     assert out_idx == 49
 }
+
+priv fn set_of(items: [f64]) -> std.BTreeSet<f64> {
+    let set: std.BTreeSet<f64> = std.BTreeSet.new()
+    for item in items { let _ = set.insert(item) }
+    set
+}
+
+test "maps and sets order and hash by what is in them, not by the shape of their trees" {
+    let (up, down): (std.BTreeMap<u64, str>, std.BTreeMap<u64, str>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    for i: u64 in 0..500 {
+        let _ = up.insert(i, "v${i}")
+        let _ = down.insert(499 - i, "v${499 - i}")
+    }
+    assert std.Ord.cmp(up, down) is .Equal
+    assert std.Hash.hash(up) == std.Hash.hash(down)
+    let _ = down.insert(499, "w")
+    assert std.Ord.cmp(up, down) is .Less
+    assert std.Hash.hash(up) != std.Hash.hash(down)
+    let _ = down.remove(499)
+    assert std.Ord.cmp(up, down) is .Greater
+    let _ = down.insert(3, "a")
+    assert std.Ord.cmp(down, up) is .Less
+
+    assert std.Ord.cmp(set_of([]), set_of([1.0])) is .Less
+    assert std.Ord.cmp(set_of([2.0]), set_of([1.0, 3.0])) is .Greater
+    assert std.Ord.cmp(set_of([1.0, 2.0]), set_of([2.0, 1.0])) is .Equal
+    assert std.Hash.hash(set_of([1.0, 2.0])) == std.Hash.hash(set_of([2.0, 1.0]))
+    assert !std.Ord.unordered(set_of([1.0]))
+    assert std.Ord.unordered(set_of([1.0, std.f64.NAN]))
+
+    let by_set: std.Map<std.BTreeSet<f64>, str> = std.Map.new()
+    let _ = by_set.insert(set_of([1.0, 2.0]), "both")
+    assert by_set.get(set_of([2.0, 1.0]))? == "both"
+    let by_map: std.BTreeMap<std.BTreeMap<u64, str>, u64> = std.BTreeMap.new()
+    let _ = by_map.insert(up.clone(), 7)
+    assert by_map.get_cloned(up) == .Some(7)
+}

@@ -481,7 +481,8 @@ priv fn impl_is_blanket(imp: blood.Sig) -> bool {
 /// trait for good, and impl selection never answers it; refusing it here, used or not, keeps it from
 /// checking clean and failing only at its first use. `impl<T> Trait for Vec<T>` has a head and stays.
 ///
-/// `std.Ends` has one, which `std` writes for the types that are `Clone`; selection never asks it about another.
+/// `std.Ends` and `std.Duplicate` have one, which `std` writes for the types that are `Clone`; selection never asks it about
+/// another.
 pub fn check_impl_blanket(own: blood.Sig, is_ends: bool, at: blood.Site) fails { blood.Rejected } {
     let blood.SigNode.Impl { target, self_ty, .. } = own.node else { return }
     if !impl_is_blanket(own) || is_ends { return }

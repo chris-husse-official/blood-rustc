@@ -1,0 +1,86 @@
+/// What cannot be in an `Option` of Blood's: a closure, which may capture, and what Rust gets to change, as Blood has no
+/// `Option<mut T>`. A function that takes an `Option` of one has a form for each case: `f` takes it for sure, and
+/// `f_without_x` does without.
+namespace blood.rustimport
+
+/// How many such parameters a function may have: it has a form for each choice of them.
+const MOST_OPTIONAL: u64 = 3
+
+/// Whether the parameter is one.
+priv fn may_be_left_out(type: TypeUse) -> bool { type is .Closure(c) && c.view().optional || type is .Option(some) && is_changed(some.view()) }
+
+/// Whether Rust gets to change what such a borrow is of.
+priv fn is_changed(type: TypeUse) -> bool { lent_mut(type) || type is .Slice { mutable: true, .. } }
+
+/// The forms of `f` next to the one with its own name: `f_without_g` for each such parameter, `f_without_g_h` for two
+/// of them, and each with [[ending]].
+priv fn other_forms(f: Function) -> Vec<Function> fails { LeftOut } {
+    let optional: Vec<u64> = [i for i in 0..f.params.len() if may_be_left_out(f.params[i].type)]
+    if optional.len() > MOST_OPTIONAL { fail LeftOut { why: "takes more than $MOST_OPTIONAL closures or `&mut` as an `Option`" } }
+    let all: Vec<Function> = []
+    if ending(f) is .Some(own) { all.push(own) }
+    for choice in 1..(1 << optional.len()) {
+        let without: Vec<u64> = [optional[k] for k in 0..optional.len() if (choice >> k) & 1 == 1]
+        let names: Vec<str> = [f.params[i].name.clone() for i in without]
+        let form = Function { name: "${f.name}_without_${std.text.join(names, "_")}", without, ..f.clone() }
+        if ending(form) is .Some(own) { all.push(own) }
+        all.push(form)
+    }
+    all
+}
+
+/// Adds the `i`-th parameter `p`, an `Option` of `some`, which Rust gets to change, or nothing for it. `shared` is as in
+/// [[Call.add_param]].
+pub fn Call.add_changed_option(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, shared: Shared, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
+    let given = !call.without.contains(i)
+    call.pass("a${i}_some: bool", if given { "true" } else { "false" })
+    let own = Field { type: some.clone(), ..p.clone() }
+    let (object, stays) = (lent_object(some), false)
+    // An object that stays where it is: Rust gets its address.
+    if object != "" { stays = krate.known(object)?.def.kind is .Object { .. } }
+    match some {
+        .Slice { element, .. } => if given { call.add_slice(krate, own, true, element.view(), i)? } else { call.pass_no_slice(some, element.view(), i) }
+        .Ref { to, .. } if !stays => if given { call.add_ref(krate, own, true, to.view(), i, shared, mut streaming)? } else { call.pass_no_value(krate, p, to.view(), i)? }
+        _ => if given { call.add_changed_object(krate.known(object)?, some, i, shared) } else { call.pass("a$i: u64", "0") }
+    }
+}
+
+/// What the wrapper takes for a value that Rust changes and gives back, where there is none. It looks at nothing of it.
+priv fn Call.pass_no_value(mut call: Call, krate: Crate, p: Field, type: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    let none = call.local("none")
+    if type is .Named { name, .. } && krate.known(name)?.def.kind is .Inline { .. } {
+        let known = krate.known(name)?
+        call.prepare("let $none = ${empty_storage(known)}")
+        return call.pass("mut a$i: ${known.raw}", "mut $none")
+    }
+    call.prepare("let $none: [u64; 1] = [0]")
+    let length = "a${i}_len: u64"
+    match type {
+        .Element(_) | .ElementList(_) => return call.pass("@ptr mut a$i: [u64]", "mut $none")
+        .OwnedText => call.pass("@ptr a$i: [u8], $length", "[], 0")
+        .OwnedList { element } => call.pass("@ptr a$i: [${blood_scalar(element)}], $length", "[], 0")
+        // The stream is there, with nothing in it.
+        .Stream(_) => if call.sent == "" { call.sent = call.local("sent") }
+        _ => {
+            let count = words_of(krate, type)
+            if count == 0 { fail LeftOut { why: "changes `${p.name}`, which has no parts" } }
+            if count > REGISTER_WORDS { call.pass("@ptr a$i: [u64]", "[]") }
+            else { for k in 0..count { call.pass("a${i}_$k: u64", "0") } }
+        }
+    }
+    call.pass("@ptr mut a${i}_out: [u64]", "mut $none")
+}
+
+/// An empty slice in place of the one that Rust would change.
+priv fn Call.pass_no_slice(mut call: Call, type: TypeUse, element: TypeUse, i: u64) {
+    let length = "a${i}_len: u64"
+    match lent_slice(true, element) {
+        .Objects => call.pass("@ptr a$i: [u64], $length", "[], 0")
+        .Places | .Values | .Block => {
+            if is_value_slice(type) { return call.pass("a$i: u64, $length", "0, 0") }
+            let none = call.local("none")
+            call.prepare("let $none: std.Vec<${type_text(element)}> = []")
+            call.pass("@ptr mut a$i: ${block_text(element)}, $length", "mut $none, 0")
+        }
+    }
+}

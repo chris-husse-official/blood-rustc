@@ -162,12 +162,10 @@ test "tuples_that_are_left_out" {
     let rope = demo_param("self", demo_ref("Rope", true))
     let from_self = "\"error\": null, \"borrows\": [[{\"param\": 0}]]"
     let r = render(demo_view(OPAQUE, std.text.join([
-        demo_fn("Rope", "change", rope, "\"result\": ${tuple_of([demo_ref("Rope", true), U64])}, $from_self")
         demo_fn("", "sent", demo_param("x", tuple_of([TEXT, U64])), demo_returns(UNIT))
         demo_fn("", "given", demo_param("x", tuple_of([STRING, U64])), demo_returns(UNIT))
         demo_fn("Rope", "some", rope, "\"result\": ${tuple_of([TEXT, TEXT])}, $from_self")
     ], ", ")))?
-    assert why_skipped(r, "Rope::change") == "lends a `&mut Rope` in a tuple: it has to cross alone"
     assert why_skipped(r, "sent") == "takes `x`, which holds a borrow"
     assert why_skipped(r, "given").contains("owns a text or a list")
     assert why_skipped(r, "Rope::some") == "returns a borrow without saying what it borrows from"

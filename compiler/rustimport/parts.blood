@@ -52,12 +52,7 @@ priv fn parts_decoded(krate: Crate, variants: Vec<Variant>, words: str, base: st
 /// The opaque types in it: see [[need_result]].
 priv fn need_parts(krate: Crate, variants: Vec<Variant>) -> Vec<Known> fails { RustImportFault, LeftOut } {
     let all: Vec<Known> = []
-    for f in held_fields(variants) {
-        all.append_move(move need_result(krate, f.type)?)
-        for lent in lent_parts(f.type) {
-            if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a variant: it has to cross alone" } }
-        }
-    }
+    for f in held_fields(variants) { all.append_move(move need_result(krate, f.type)?) }
     all
 }
 

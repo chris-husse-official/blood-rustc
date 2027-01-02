@@ -559,12 +559,20 @@ priv fn rust_operation_hint(tr: str) -> str {
 }
 
 /// What gives `target` the trait `std.Ends`, which a container of a Rust library asks of a value that has no copies.
-/// It is the one trait that a `linear` type derives.
+/// It is a trait that a `linear` type derives, as `std.Duplicate` is, which a function asks for that is `T: Clone` in Rust.
 priv fn ends_hint(owner: Option<blood.TraitImplOwner>, target: str) -> str {
     match owner {
         .Some(.Foreign) => "a container of Rust's holds values that are `std.Clone`, and others whose type says how they end. An object of a Rust crate does if threads can share it: put this one into a `std::sync::Mutex` in the crate"
         .Some(.TypeParam) => "add a `$target: std.Ends` bound on the type parameter"
         _ => "add `@derive(std.Ends)` on `$target`, which ends each field, or write `impl std.Ends for $target { ... }`"
+    }
+}
+
+priv fn duplicate_hint(owner: Option<blood.TraitImplOwner>, target: str) -> str {
+    match owner {
+        .Some(.Foreign) => "Rust makes copies of this value: it can do that with values that are `std.Clone`, and with others whose type says how. An object of a Rust crate does if it has the function `duplicate`, no type parameters, and threads can share it"
+        .Some(.TypeParam) => "add a `$target: std.Duplicate` bound on the type parameter"
+        _ => "Rust makes copies of this value: add `@derive(std.Ends, std.Duplicate)` on `$target`, which copies each field, or write `impl std.Duplicate for $target { ... }` and `std.Ends.copied`"
     }
 }
 
@@ -603,6 +611,7 @@ priv fn trait_impl_hint(d: blood.Diag, names: blood.drive_core.SlotNames) -> str
         if instead != "" { return instead }
     }
     if tr == "std.Ends" { return ends_hint(owner, target) }
+    if tr == "std.Duplicate" { return duplicate_hint(owner, target) }
     let generic = blood.trait_impl_is_generic(d)
     match owner {
         .Some(.Foreign) => {

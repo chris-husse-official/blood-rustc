@@ -8,13 +8,14 @@
 ///   so Rust gets a list of its own, for one call. For a `&[T]` that is a copy of the bits, and nothing that Rust gives back
 ///   can borrow from it: the driver sees to that. With `&mut` the values are Rust's during the call, and back when it ends,
 ///   also if it panics.
+/// - A slice of **objects**, either way: see `object_list.blood`.
 namespace blood.rustimport
 
 /// What a slice is that Rust lends.
 @derive(Copy)
-priv enum LentSlice { Block, Values, Places }
+priv enum LentSlice { Block, Values, Places, Objects }
 
-priv fn lent_slice(mutable: bool, element: TypeUse) -> LentSlice { if mutable { .Places } else if element is .Element(_) { .Values } else { .Block } }
+priv fn lent_slice(mutable: bool, element: TypeUse) -> LentSlice { if element is .Ref { .. } { .Objects } else if mutable { .Places } else if element is .Element(_) { .Values } else { .Block } }
 
 /// Whether `type` is a slice of values of a type parameter.
 priv fn is_value_slice(type: TypeUse) -> bool { type is .Slice { element, .. } && element.view() is .Element(_) }
@@ -28,20 +29,23 @@ priv fn slice_result_text(mutable: bool, element: TypeUse) -> str {
         .Places => places_text(element)
         .Values => "$VALUES<${type_text(element)}>"
         .Block => block_text(element)
+        .Objects => refs_text(mutable, element)
     }
 }
 
 priv fn block_text(element: TypeUse) -> str { "[${type_text(element)}]" }
 
 /// Where it is and how long, and for all but a block the bytes from one value to the next.
-priv fn slice_words(mutable: bool, element: TypeUse) -> u64 { match lent_slice(mutable, element) { .Places | .Values => 3, .Block => 2 } }
+priv fn slice_words(mutable: bool, element: TypeUse) -> u64 { match lent_slice(mutable, element) { .Places | .Values | .Objects => 3, .Block => 2 } }
 
-/// An expression for the slice in what `lender` lends, whose words start at `offset`.
+/// An expression for the slice in what `lender` lends, whose words start at `offset`. For [[VALUES]] that is a call without its
+/// last arguments: see [[finder]].
 priv fn slice_decoded(krate: Crate, mutable: bool, element: TypeUse, words: str, base: str, offset: u64, lender: str) -> str {
     match lent_slice(mutable, element) {
         .Places => places_decoded(words, base, offset, lender)
-        .Values => "$VALUES { address: $words[${word_at(base, offset)}], count: $words[${word_at(base, offset + 1)}], step: $words[${word_at(base, offset + 2)}], lender_0: $lender }"
+        .Values => "$lender, $words[${word_at(base, offset)}], $words[${word_at(base, offset + 1)}], $words[${word_at(base, offset + 2)}])"
         .Block => lent_block(krate, block_text(element), words, base, offset, lender)
+        .Objects => refs_decoded(krate, mutable, element, words, base, offset, lender)
     }
 }
 
@@ -51,6 +55,9 @@ priv fn need_slice(krate: Crate, mutable: bool, element: TypeUse) fails { RustIm
         .Places => if !(element is .Element(_)) { need_element(krate, "returns a slice", element)? }
         .Values => ()
         .Block => need_element(krate, "returns a slice", element)?
+        .Objects => {
+            if element is .Ref { to, .. } { need_lent(krate, mutable, to.view())? }
+        }
     }
 }
 
@@ -59,9 +66,9 @@ priv fn need_element(krate: Crate, what: str, element: TypeUse) fails { RustImpo
     let fits = match element {
         .Scalar(_) => true
         .Named { name, .. } => is_c_struct(krate, krate.known(name)?.def)
-        .Unit | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
-        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Unit | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
+        .Filled { .. } | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     }
     if !fits { fail LeftOut { why: "$what, whose elements Blood lays out differently" } }
 }
@@ -70,7 +77,8 @@ priv fn need_element(krate: Crate, what: str, element: TypeUse) fails { RustImpo
 
 /// The parameter `p`, a slice.
 pub fn Call.add_slice(mut call: Call, krate: Crate, p: Field, mutable: bool, element: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
-    if !(element is .Element(_)) { call.add_block(krate, p, mutable, element, i)? }
+    if element is .Ref { .. } { call.add_object_slice(krate, mutable, element, i)? }
+    else if !(element is .Element(_)) { call.add_block(krate, p, mutable, element, i)? }
     else if mutable { call.add_changed_slice(element, i) }
     else { call.add_value_slice(element, i) }
 }
@@ -149,7 +157,21 @@ pub struct $VALUES<T: $HELD> {
     priv count: u64
     /// How many bytes one is after the other.
     priv step: u64
+    /// Whether they are in a list of Blood's: what Rust got as an argument, it gives back so.
+    priv is_own: bool
     priv lender_0: view str
+}
+
+/// What Rust lends, from the words that say where it is.
+@inline
+priv fn $VALUES.lent<T: $TAKEN>(lender: view str, address: u64, count: u64, step: u64) -> $VALUES<T> {
+    $VALUES { address, count, step, is_own: false, lender_0: lender }
+}
+
+/// `count` values of a list of Blood's own, from number `at` on.
+@inline
+priv fn $VALUES.own<T: $TAKEN>(lender: view str, list: [T], at: u64, count: u64) -> $VALUES<T> {
+    $VALUES { address: std.rust.address_in<T>(list, at), count, step: std.rust.step_in<T>(list), is_own: true, lender_0: lender }
 }
 
 /// How many there are, or are left.
@@ -163,7 +185,8 @@ pub fn $VALUES.is_empty<T: $TAKEN>(this: $VALUES<T>) -> bool { this.count == 0 }
 /// The value number `at`, which has to be there.
 @inline
 pub fn $VALUES.get<T: $TAKEN>(this: $VALUES<T>, at: u64) -> view T from { this } {
-    std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, this.step)
+    if this.is_own { std.rust.own_of<T, str>($lender(this, 0, 0), this.address, this.count, at) }
+    else { std.rust.lent_of<T, str>($lender(this, 0, 0), this.address, this.count, at, this.step) }
 }
 
 /// The first value, which is none of the others from then on.
@@ -173,7 +196,8 @@ pub fn $VALUES.next<T: $TAKEN>(mut this: $VALUES<T>) -> std.Option<view T> from 
     let address = this.address
     this.address += this.step
     this.count -= 1
-    .Some(std.rust.lent_of<T, str>($lender(this, 0, 0), address, 1, 0, this.step))
+    if this.is_own { .Some(std.rust.own_of<T, str>($lender(this, 0, 0), address, 1, 0)) }
+    else { .Some(std.rust.lent_of<T, str>($lender(this, 0, 0), address, 1, 0, this.step)) }
 }
 
 /// Copies of all.

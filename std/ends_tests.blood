@@ -56,7 +56,7 @@ priv type EndsPort = u16 where self > 0
 priv enum EndsEither { Nothing, One(EndsTicket), Two { a: EndsTicket, b: EndsPinned, note: Option<str> } }
 
 priv struct EndsAny<T: std.Ends> { priv one: T, priv all: Vec<T> }
-@derive impl<T: std.Ends + ?Discard> std.Ends for EndsAny<T>;
+@derive impl<T: std.Ends + std.Storable + ?Discard> std.Ends for EndsAny<T>;
 
 test "a derived end ends each field once" {
     let sum = std.sync.Shared.new_atomic<u64>(0)
@@ -66,5 +66,68 @@ test "a derived end ends each field once" {
     std.Ends.end(EndsAny<EndsTicket> { one: ends_ticket(sum, 64), all: [ends_ticket(sum, 128)] })
     std.Ends.end(EndsAny<str> { one: "a", all: [] })
     assert std.sync.Shared.with(sum, { a => std.sync.Atomic.load(a, .Relaxed) }) == 255
+    std.sync.Shared.release_atomic(move sum)
+}
+
+/// One that has copies. Each adds to the sum for itself when it ends.
+impl std.Ends for EndsCopied {
+    fn end(move x: Self) { let EndsCopied { ticket } = move x; std.Ends.end(move ticket) }
+    fn copied(x: Self) -> Option<EndsCopied> { .Some(std.Duplicate.duplicate(x)) }
+}
+impl std.Duplicate for EndsCopied {
+    fn duplicate(x: Self) -> EndsCopied { EndsCopied { ticket: ends_ticket(x.ticket.sum, x.ticket.number) } }
+}
+priv struct EndsCopied { priv ticket: EndsTicket }
+
+@derive(std.Ends, std.Duplicate)
+priv struct EndsPair { priv one: EndsCopied, priv port: EndsPort, priv name: str, priv all: Vec<EndsCopied> }
+
+@derive(std.Ends, std.Duplicate)
+priv enum EndsSome { Nothing, One(EndsCopied), Two { a: EndsCopied, b: Option<EndsCopied>, both: (EndsCopied, u64) } }
+
+/// The second field has no copy.
+@derive(std.Ends)
+priv struct EndsHalf { priv one: EndsCopied, priv two: EndsTicket }
+
+priv fn ends_copied(sum: std.sync.Shared<std.sync.Atomic<u64>>, number: u64) -> EndsCopied { EndsCopied { ticket: ends_ticket(sum, number) } }
+
+priv fn ends_sum(sum: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { std.sync.Shared.with(sum, { a => std.sync.Atomic.load(a, .Relaxed) }) }
+
+/// Ends the value and the copies that both traits give of it. How often a number was added then.
+priv fn ends_thrice<T: std.Ends + std.Duplicate + std.Storable + ?Discard>(move x: T) {
+    let .Some(copy) = std.Ends.copied(x) else { assert false; return std.Ends.end(move x) }
+    std.Ends.end(std.Duplicate.duplicate(copy))
+    std.Ends.end(move copy)
+    std.Ends.end(move x)
+}
+
+test "a copy ends by itself" {
+    let sum = std.sync.Shared.new_atomic<u64>(0)
+    ends_thrice(ends_copied(sum, 1))
+    assert ends_sum(sum) == 3
+    ends_thrice(EndsPair { one: ends_copied(sum, 10), port: 80, name: "a", all: [ends_copied(sum, 20), ends_copied(sum, 30)] })
+    assert ends_sum(sum) == 183
+    ends_thrice<EndsSome>(.Nothing)
+    ends_thrice<EndsSome>(.One(ends_copied(sum, 100)))
+    ends_thrice<EndsSome>(.Two { a: ends_copied(sum, 200), b: .Some(ends_copied(sum, 300)), both: (ends_copied(sum, 400), 7) })
+    assert ends_sum(sum) == 3183
+    ends_thrice<Option<Box<EndsCopied>>>(.Some(std.Box.new(ends_copied(sum, 1000))))
+    ends_thrice<(u8, EndsCopied, str)>((1, ends_copied(sum, 2000), "a"))
+    ends_thrice<Vec<str>>(["a"])
+    assert ends_sum(sum) == 12183 && std.sync.Shared.strong_count(sum) == 1
+    std.sync.Shared.release_atomic(move sum)
+}
+
+test "without a copy of each part there is none, and the others end" {
+    let sum = std.sync.Shared.new_atomic<u64>(0)
+    let half = EndsHalf { one: ends_copied(sum, 1), two: ends_ticket(sum, 10) }
+    match std.Ends.copied(half) { .Some(copy) => { std.Ends.end(move copy); assert false }, .None => () }
+    assert ends_sum(sum) == 1 && std.sync.Shared.strong_count(sum) == 3
+    std.Ends.end(move half)
+    assert ends_sum(sum) == 12
+    let list: Vec<(EndsCopied, EndsTicket)> = [(ends_copied(sum, 100), ends_ticket(sum, 1000))]
+    match std.Ends.copied(list) { .Some(copy) => { std.Ends.end(move copy); assert false }, .None => () }
+    std.Ends.end(move list)
+    assert ends_sum(sum) == 1212 && std.sync.Shared.strong_count(sum) == 1
     std.sync.Shared.release_atomic(move sum)
 }

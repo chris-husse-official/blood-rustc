@@ -3110,6 +3110,10 @@ test "cap sandbox: an external package's declared needs stay inside its granted 
     assert ind_none.starts_with("rej:service_wiring:") && ind_none.contains("`.Unsafe`")
     let raw = cs_status_pkg(w, "namespace ext; fn f() -> u64 needs { std.Unsafe } { 0u64 }", path, "ext.f", ffi, rows)
     assert raw.starts_with("rej:service_wiring:") && raw.contains("may never hold")
+    // What is rendered for a Rust library asks for it in the name of an `unsafe` function, if its package may link one.
+    let asks = "namespace ext; fn f() -> u64 needs { std.Unsafe } { 0u64 }"
+    assert cs_status_pkg(w, asks, path, "ext.f", blood.PkgMeta { trust: .RustImport, ..ffi.clone() }, rows) == "ok"
+    assert cs_status_pkg(w, asks, path, "ext.f", blood.PkgMeta { trust: .RustImport, ..none.clone() }, rows).starts_with("rej:service_wiring:")
 
     // No `Dep` edge admits a callback's need for another package's service, so none is suggested; its own `extern service` still asks for `allow_ffi`.
     let cb_far = cs_status_pkg(w, "namespace ext; @c_fn(\"ext_cb\") fn cb() -> u64 needs { app.Far } { 0u64 }", path, "ext.cb", none, rows)

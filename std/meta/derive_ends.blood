@@ -1,27 +1,105 @@
-/// `@derive(std.Ends)`: a value ends field by field, in the order of the declaration.
+/// `@derive(std.Ends)`: a value ends field by field, in the order of the declaration, and has a copy if each field has one.
+/// `@derive(std.Duplicate)`: a copy is one of each field.
 namespace std
 
 @budget(max_steps: 500000)
 pub fn std.meta.derive_ends(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let b = std.meta.builder(s)
-    let arms: Vec<std.meta.MatchArm> = []
-    match std.meta.def_info(s, s.target).shape {
-        .Struct { fields, .. } => {
-            let pat = struct_bind_pat(mut b, s.target, "l_", fields)
-            arms.push(std.meta.arm(mut b, pat, end_fields(mut b, s, fields)))
-        }
-        .Enum { variants, .. } => {
-            for v in variants {
-                let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "l_", v.fields)
-                arms.push(std.meta.arm(mut b, pat, end_fields(mut b, s, v.fields)))
-            }
-        }
-        _ => fail std.meta.Refused { field: "", reason: "only structs and enums derive" }
+    let (ends, copies): (Vec<std.meta.MatchArm>, Vec<std.meta.MatchArm>) = ([], [])
+    for shape in ends_shapes(s)? {
+        let pat = ends_pat(mut b, s, shape)
+        ends.push(std.meta.arm(mut b, pat, end_fields(mut b, s, shape.fields)))
+        let seen = ends_pat(mut b, s, shape)
+        copies.push(std.meta.arm(mut b, seen, copy_if_all(mut b, s, shape)?))
     }
     let value = std.meta.param(mut b, 0)
     let taken = std.meta.push_expr(mut b, .Move { value })
-    let body = quote { match $taken { ..$arms } }
-    std.meta.emit(b, [std.meta.ImplFn { name: "end", overflow: .Default, body }])
+    let body = quote { match $taken { ..$ends } }
+    let copied = quote { match $value { ..$copies } }
+    std.meta.emit(b, [std.meta.ImplFn { name: "end", overflow: .Default, body }, std.meta.ImplFn { name: "copied", overflow: .Default, body: copied }])
+}
+
+@budget(max_steps: 500000)
+pub fn std.meta.derive_duplicate(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let arms: Vec<std.meta.MatchArm> = []
+    for shape in ends_shapes(s)? {
+        let pat = ends_pat(mut b, s, shape)
+        let inits: Vec<std.meta.FieldInit> = []
+        for f in shape.fields {
+            let seen = std.meta.local(mut b, "l_".concat(f.name))
+            let value = if f.refined is .Some { std.meta.copy_expr(mut b, seen) } else { std.meta.trait_call(mut b, s.trait_def, "duplicate", [std.meta.read_arg(seen)]) }
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value })
+        }
+        arms.push(std.meta.arm(mut b, pat, ends_made(mut b, s, shape, move inits)))
+    }
+    let value = std.meta.param(mut b, 0)
+    let body = quote { match $value { ..$arms } }
+    std.meta.emit(b, [std.meta.ImplFn { name: "duplicate", overflow: .Default, body }])
+}
+
+/// The fields of a struct, or those of a variant.
+priv struct EndsShape { priv variant: Option<str>, priv fields: Vec<std.meta.Field> }
+
+priv fn ends_shapes(s: std.meta.Schema) -> Vec<EndsShape> fails { std.meta.Refused } {
+    match std.meta.def_info(s, s.target).shape {
+        .Struct { fields, .. } => [EndsShape { variant: .None, fields }]
+        .Enum { variants, .. } => [EndsShape { variant: .Some(v.name.clone()), fields: v.fields.clone() } for v in variants]
+        _ => fail std.meta.Refused { field: "", reason: "only structs and enums derive" }
+    }
+}
+
+priv fn ends_pat(mut b: std.meta.Builder, s: std.meta.Schema, shape: EndsShape) -> std.meta.Pat {
+    match shape.variant {
+        .Some(name) => std.meta.variant_bind_pat(mut b, s.target, name, "l_", shape.fields)
+        .None => struct_bind_pat(mut b, s.target, "l_", shape.fields)
+    }
+}
+
+priv fn ends_made(mut b: std.meta.Builder, s: std.meta.Schema, shape: EndsShape, move inits: Vec<std.meta.FieldInit>) -> std.meta.Expr {
+    let target = s.target
+    let .Some(name) = shape.variant else { return quote { $target { ..$inits } } }
+    if shape.fields.is_empty() { std.meta.enum_unit(mut b, target, name) }
+    else if std.meta.is_positional(shape.fields.view_of()) { std.meta.positional_variant(mut b, target, name, inits) }
+    else { quote { $target.$name { ..$inits } } }
+}
+
+/// Copies one field after the other. Where one has no copy, those that are made end, and there is none of the whole.
+priv fn copy_if_all(mut b: std.meta.Builder, s: std.meta.Schema, shape: EndsShape) -> std.meta.Expr fails { std.meta.Refused } {
+    let option = std.meta.declared_use(s, "std.Option")?
+    let parts: Vec<std.meta.Field> = [f.clone() for f in shape.fields if f.refined is .None]
+    let inits: Vec<std.meta.FieldInit> = []
+    for f in shape.fields {
+        let value = if f.refined is .Some {
+            let seen = std.meta.local(mut b, "l_".concat(f.name))
+            std.meta.copy_expr(mut b, seen)
+        } else { ends_moved(mut b, "c_".concat(f.name)) }
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value })
+    }
+    let made = ends_made(mut b, s, shape, move inits)
+    let all = quote { std.Option.Some { value: $made } }
+    for k in 0..parts.len() {
+        let at = parts.len() - 1 - k
+        let f = parts[at]
+        let undo: Vec<std.meta.Expr> = []
+        for before in parts[..at] {
+            let value = ends_moved(mut b, "c_".concat(before.name))
+            undo.push(std.meta.trait_call(mut b, s.trait_def, "end", [std.meta.CallArg { convention: .Move, value: value }]))
+        }
+        let seen = std.meta.local(mut b, "l_".concat(f.name))
+        let copied = std.meta.trait_call(mut b, s.trait_def, "copied", [std.meta.read_arg(seen)])
+        let bound = std.meta.bind_pat(mut b, "c_".concat(f.name))
+        let some = std.meta.push_pat(mut b, .Variant { ty: option, variant: "Some", fields: [std.meta.PatField { name: "value", pat: bound }] })
+        let none = std.meta.push_pat(mut b, .Variant { ty: option, variant: "None", fields: [] })
+        let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, some, all), std.meta.arm(mut b, none, quote { ..$undo; std.Option.None })]
+        all = quote { match move $copied { ..$arms } }
+    }
+    all
+}
+
+priv fn ends_moved(mut b: std.meta.Builder, name: str) -> std.meta.Expr {
+    let value = std.meta.local(mut b, name)
+    std.meta.push_expr(mut b, .Move { value })
 }
 
 /// One whose type has no `std.Ends` makes the check of the derived impl name that type. The

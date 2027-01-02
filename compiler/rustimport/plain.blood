@@ -29,9 +29,9 @@ priv fn is_c_struct(krate: Crate, def: TypeDef) -> bool {
     fields.len() > 0 && fields.all({ f => match f.type {
         .Scalar(_) => true
         .Named { name, .. } => krate.index.lookup(name) is .Some(i) && is_c_struct(krate, krate.types[i].def)
-        .Unit | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
-        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Unit | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
+        .Filled { .. } | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     } })
 }
 
@@ -62,16 +62,18 @@ priv fn plain_owns_list(krate: Crate, name: str) -> bool {
 priv fn plain_words(view: View, index: Map<str, u64>, def: TypeDef, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
     if depth > view.types.len() { fail bad_view("the plain type `${def.name}` holds itself") }
     if def.name.contains(HIDDEN) { fail LeftOut { why: "has the path of one of the crate's own types" } }
-    need_module(module_of(def.name))?
-    if leaf_of(def.name) == SERVICE { fail LeftOut { why: with_advice(view.is_import, "Blood keeps the name `$SERVICE` for the library itself", "give it another one with a `pub type`") } }
-    if is_builtin(leaf_of(def.name)) { fail LeftOut { why: with_advice(view.is_import, "Blood uses this name itself", "expose the type under another one") } }
+    if !def.is_unnamed {
+        need_module(module_of(def.name))?
+        if leaf_of(def.name) == SERVICE { fail LeftOut { why: with_advice(view.is_import, "Blood keeps the name `$SERVICE` for the library itself", "give it another one with a `pub type`") } }
+        if is_builtin(leaf_of(def.name)) { fail LeftOut { why: with_advice(view.is_import, "Blood uses this name itself", "expose the type under another one") } }
+    }
+    if def.elements.is_empty() && plain_fields(def).any({ f => holds_element(f.type) }) { fail bad_view("`${def.name}` holds a value of a type parameter that it does not have") }
     // The longest name made from it.
     need_name("decode_${word_of(def.name)}")?
     match def.kind {
         .Object { .. } | .Inline { .. } => 0
         .Struct { fields } => fields_words(view, index, fields, depth, def.is_streamed)?
         .Enum { variants } => {
-            if variants.is_empty() { fail LeftOut { why: "is an enum without variants, which Blood does not have" } }
             let most: u64 = 0
             for v in variants {
                 need_name(v.name)?
@@ -131,22 +133,43 @@ priv fn plain_flat_words(krate: Crate, name: str, value: str) -> Option<Vec<str>
 priv fn put_struct(krate: Crate, known: Known, fields: Vec<Field>, mut source: str) fails { RustImportFault } {
     let derives = plain_derives(krate, known)
     let attrs = if is_c_struct(krate, known.def) { "@repr(C) $derives" } else { derives }
-    source.push("${type_doc(krate, known)}\n$attrs\npub struct ${declared(krate, known.def.name)} {")
+    source.push("${type_doc(krate, known)}\n$attrs\npub struct ${declared_name(krate, known.def)} {")
     for f in fields { source.push("\n    pub ${field_name(f)}: ${type_text(f.type)}") }
     source.push(if fields.is_empty() { "}\n" } else { "\n}\n" })
-    if !known.def.is_streamed { put_struct_words(krate, known, fields, mut source)? }
+    put_filled_end(krate, known.def, mut source)
+    if has_functions(known.def) { put_struct_words(krate, known, fields, mut source)? }
 }
 
+/// An enum without variants has no value, and Blood has no such enum. A struct with a field that only this source can see is one
+/// that nobody else can make, and nothing here makes one either: see [[no_value]].
+priv fn put_empty_enum(krate: Crate, known: Known, mut source: str) {
+    let name = declared_name(krate, known.def)
+    source.push("${type_doc(krate, known)}\n${plain_derives(krate, known)}\npub struct $name {\n    priv nothing: ()\n}\n")
+    if has_functions(known.def) { put_words_functions(krate, known, no_value(known.def.name), ["words[at] = 0"], mut source) }
+}
+
+/// What reads a value of the enum `name` that has no variants. Rust has none to give.
+priv fn no_value(name: str) -> Vec<str> { ["assert false", "${blood.print.escape_path(name)} { nothing: () }"] }
+
 priv fn put_enum(krate: Crate, known: Known, variants: Vec<Variant>, mut source: str) fails { RustImportFault } {
-    source.push("${type_doc(krate, known)}\n${plain_derives(krate, known)}\npub enum ${declared(krate, known.def.name)} {\n")
+    if variants.is_empty() { put_empty_enum(krate, known, mut source); return }
+    source.push("${type_doc(krate, known)}\n${plain_derives(krate, known)}\npub enum ${declared_name(krate, known.def)} {\n")
     for v in variants { source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { f, _ => type_text(f.type) })}\n") }
     source.push("}\n")
-    if !known.def.is_streamed { put_enum_words(krate, known, variants, mut source)? }
+    put_filled_end(krate, known.def, mut source)
+    if has_functions(known.def) { put_enum_words(krate, known, variants, mut source)? }
 }
+
+/// Its name with its type parameters, where the source declares it: see [[declared]].
+priv fn declared_name(krate: Crate, def: TypeDef) -> str { "${declared(krate, def.name)}${angled([blood.print.escape_ident(e.name) for e in def.elements])}" }
+
+/// Whether the source has a function for each way of its words. A stream has others, and a generic type crosses as its parts do
+/// where it is used: see `filled.blood`.
+priv fn has_functions(def: TypeDef) -> bool { !def.is_streamed && def.elements.is_empty() }
 
 priv fn plain_derives(krate: Crate, known: Known) -> str {
     let itself: TypeUse = .Named { name: known.def.name.clone(), of: [] }
-    let is_copy = if known.def.is_streamed { is_copied(krate, itself) } else { !owns_list(krate, itself) }
+    let is_copy = if !known.def.elements.is_empty() { is_copied_with(krate, known.def) } else if known.def.is_streamed { is_copied(krate, itself) } else { !owns_list(krate, itself) }
     "@derive(${if is_copy { "std.Copy, " } else { "" }}std.Eq${if known.def.is_key { ", std.Ord, std.Hash" } else { "" }})"
 }
 

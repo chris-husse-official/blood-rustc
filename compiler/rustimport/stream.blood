@@ -58,12 +58,37 @@ priv enum Role {
     Write
 }
 
-/// The name of the method for `type`, which the source gets.
+/// How the method for `type` is called, which the source gets: its name, and what it has to know of the type parameters of the
+/// function that calls it.
 fn Streaming.want(mut s: Streaming, type: TypeUse, role: Role) -> str {
-    let name = "${match role { .Take => "take", .Read => "read", .Write => "write" }}_${stream_name(type)}"
+    let name = stream_method(type, role)
     if s.known.insert(name.clone()) { s.wanted.push(Wanted { name: name.clone(), type: type.clone(), role }) }
-    name
+    let used: Vec<(str, Vec<str>)> = []
+    put_generic(type, mut used)
+    let parameters: Vec<str> = []
+    for (_, of) in used { for p in of { if !parameters.any({ other => other == p }) { parameters.push(p.clone()) } } }
+    "$name${angled([blood.print.escape_ident(p) for p in parameters])}"
 }
+
+/// The type parameters of the method for `type`, in the order in which [[Streaming.want]] names them. Each has what the objects
+/// with it ask for.
+priv fn method_parameters(krate: Crate, type: TypeUse) -> Vec<Element> {
+    let used: Vec<(str, Vec<str>)> = []
+    put_generic(type, mut used)
+    let all: Vec<Element> = []
+    for (name, of) in used {
+        let .Some(i) = krate.index.lookup(name) else { continue }
+        for k in 0..of.len() {
+            let own = krate.types[i].def.elements[k]
+            let at = for n in 0..all.len() { if all[n].name == of[k] { break n } } else { all.len() }
+            if at == all.len() { all.push(Element { name: of[k].clone(), needs: [], is_exact: own.is_exact, is_apart: own.is_apart }) }
+            for need in own.needs { if !all[at].has(need) { all[at].needs.push(need.clone()) } }
+        }
+    }
+    all
+}
+
+priv fn stream_method(type: TypeUse, role: Role) -> str { "${match role { .Take => "take", .Read => "read", .Write => "write" }}_${stream_name(type)}" }
 
 /// The type of the value itself, for one that crosses in a stream.
 priv fn unstreamed(type: TypeUse) -> TypeUse { if type is .Stream(of) { of.view().to_owned() } else { type.clone() } }
@@ -83,6 +108,28 @@ priv fn taking(mut s: Streaming, krate: Crate, type: TypeUse, out: str) -> str f
     "${names.received}.${s.want(type, .Take)}($out)"
 }
 
+/// The same for one next to other values, whose six words start at `offset`. [[want_beside]] gets the source its method.
+priv fn taken_beside(krate: Crate, type: TypeUse, words: str, base: str, offset: u64) -> str fails { RustImportFault } {
+    let .Some(names) = krate.streams else { fail bad_view("a value crosses in a stream, and it has no `stream`") }
+    "${names.received}.${stream_method(type, .Take)}($words[${word_at(base, offset)}..${word_at(base, offset + 6)}])"
+}
+
+/// Wants the method for each stream in the result `type`, which can have others next to it.
+priv fn want_beside(mut s: Streaming, type: TypeUse) {
+    match type {
+        .Stream(of) => {
+            let _ = s.want(of.view(), .Take)
+        }
+        .Option(some) => want_beside(mut s, some.view())
+        .Tuple(parts) => { for part in parts { want_beside(mut s, part) } }
+        .Parts { variants, .. } => { for f in held_fields(variants) { want_beside(mut s, f.type) } }
+        // Nothing else has a stream as a part.
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Bound(_) | .Array { .. } | .Named { .. } | .Filled { .. } => ()
+        .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => ()
+        .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ()
+    }
+}
+
 /// The function that lends a list of `element`.
 priv fn lend_block(names: StreamNames, element: str) -> str { "${names.lend_words}_${plain_name(element).replace(".", "__0")}" }
 
@@ -98,6 +145,7 @@ priv fn put_streams(krate: Crate, mut s: Streaming, mut source: str, mut ops: Ve
         let want = Wanted { name: s.wanted[next].name.clone(), type: s.wanted[next].type.clone(), role: s.wanted[next].role }
         next += 1
         let type = type_text(want.type)
+        let of = angled(element_parameters(method_parameters(krate, want.type)))
         let checks = stack_check(krate, want.type, if want.role == .Write { "to" } else { "from" })
         let (head, lines): (str, Vec<str>) = match want.role {
             .Take => {
@@ -107,10 +155,10 @@ priv fn put_streams(krate: Crate, mut s: Streaming, mut source: str, mut ops: Ve
                 lines.push("assert from.at == from.words.len()")
                 lines.push("${names.received}.close(out)")
                 lines.push("value")
-                ("${names.received}.${want.name}(out: [u64]) -> $type needs { $SERVICE }", lines)
+                ("${names.received}.${want.name}$of(out: [u64]) -> $type needs { $SERVICE }", lines)
             }
-            .Read => ("${names.received}.${want.name}(mut from: ${names.received}) -> $type", s.reader(krate, names, want.type))
-            .Write => ("${names.sent}.${want.name}(mut to: ${names.sent}, value: ${sent_type(want.type)})", s.writer(krate, want.type))
+            .Read => ("${names.received}.${want.name}$of(mut from: ${names.received}) -> $type", s.reader(krate, names, want.type))
+            .Write => ("${names.sent}.${want.name}$of(mut to: ${names.sent}, ${sent_param(krate, want.type)})", s.writer(krate, want.type))
         }
         source.push("\npriv fn $head {\n")
         if want.role != .Take { for line in checks { source.push("    $line\n") } }

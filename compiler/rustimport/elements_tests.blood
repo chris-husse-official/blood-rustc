@@ -65,16 +65,38 @@ test "a_type_that_rust_has_too" {
     assert try { render(demo_exact(view, "str"))?.source } catch { RustImportFault.BadView { at } => at, RustImportFault.Unsupported { item, why } => "unsupported `$item`: $why" } == "the exact type `str` of size 19"
 }
 
+/// The library says which of its types it has for one of Blood's, and the calls say it where they would say a size.
+test "types_that_rust_tells_apart" {
+    let view = demo_view(TABLE, demo_elements(BOTH, demo_fn("Table", "new", "", demo_returns("{\"kind\": \"named\", \"name\": \"Table\", \"of\": [\"K\", \"V\"]}"))))
+    let view = view.replace("\"name\": \"K\", \"needs\"", "\"name\": \"K\", \"apart\": true, \"needs\"")
+    let source = render("${view[..view.len() - 1]}, \"apart\": \"__blood_demo__0number\"}")?.source
+    assert source.contains("Table__new(number_of<K>() | std.rust.size_of<V>() << 8, ") && source.contains("Table__drop(number_of<K>() | ")
+    assert source.contains("priv fn number_of<T: ?std.Discard>() -> u64 needs { Rust } {\n    let id = std.serde.id<T>()")
+    assert source.contains("__blood_demo__0number")
+}
+
 priv fn demo_conn(sync: bool) -> str { "{\"name\": \"Conn\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Conn__drop\", \"send\": true, \"sync\": $sync}" }
 
 /// Only what copies values needs one that can be copied, and only an object that any thread may have can be a value.
 test "values_without_copies" {
     let one = "{\"name\": \"T\", \"needs\": [\"clone\"]}"
     let source = render(demo_view(TABLE, demo_elements(one, demo_fn("", "twice", demo_param("a", OF_T), demo_returns(UNIT)))))?.source
-    assert source.contains("twice<T: std.Clone + std.Portable + std.Shareable + std.Storable>(move a: T) needs { Rust } {")
-    assert source.contains("priv fn clone_glue<T: std.Clone + std.Portable + std.Shareable + std.Storable>(")
+    let copied = "?std.Discard + std.Ends + std.Portable + std.Shareable + std.Storable + std.Duplicate"
+    assert source.contains("twice<T: $copied>(move a: T) needs { Rust } {")
+    assert source.contains("priv fn clone_glue<T: $copied>(")
     assert render(demo_view(demo_conn(true), ""))?.source.contains("impl std.Ends for Conn {\n    fn end(move x: Conn) { provide { Rust } { Conn.release(move x) } }\n}")
     assert !render(demo_view(demo_conn(false), ""))?.source.contains("std.Ends")
+}
+
+/// An object that is `Clone` in Rust, for a container that Rust copies.
+test "objects_with_copies" {
+    let conn = "{\"kind\": \"named\", \"name\": \"Conn\"}"
+    let by_ref = "{\"kind\": \"ref\", \"mut\": false, \"to\": $conn}"
+    let source = render(demo_view(demo_conn(true), demo_fn("Conn", "duplicate", demo_param("self", by_ref), demo_returns(conn))))?.source
+    assert source.contains("    fn copied(x: Conn) -> std.Option<Conn> { provide { Rust } { .Some(Conn.duplicate(x)) } }\n}\nimpl std.Duplicate for Conn {\n    fn duplicate(x: Conn) -> Conn { provide { Rust } { Conn.duplicate(x) } }\n}")
+    // One that takes more than itself is a function of the crate like any other.
+    let more = demo_fn("Conn", "duplicate", "${demo_param("self", by_ref)}, ${demo_param("n", "{\"kind\": \"u64\"}")}", demo_returns(conn))
+    assert !render(demo_view(demo_conn(true), more))?.source.contains("std.Duplicate")
 }
 
 test "a_function_with_a_parameter" {
@@ -97,10 +119,12 @@ test "a_value_that_comes_back" {
 }
 
 priv fn demo_needs(needs: str) -> str { "{\"name\": \"T\", \"needs\": [$needs]}" }
+/// The same where Rust makes a value by itself: the call says of which type.
+priv fn demo_made(needs: str) -> str { "{\"name\": \"T\", \"needs\": [$needs], \"made\": true}" }
 
 /// `serde` is one trait in Blood. Rust makes values itself where it can read them, so it gets the glue for that, too.
 test "parameters_for_serde" {
-    let source = render(demo_view("", demo_elements(demo_needs("\"read\", \"write\""), demo_fn("", "load", demo_param("text", "{\"kind\": \"str\"}"), demo_returns(OF_T)))))?.source
+    let source = render(demo_view("", demo_elements(demo_made("\"read\", \"write\""), demo_fn("", "load", demo_param("text", "{\"kind\": \"str\"}"), demo_returns(OF_T)))))?.source
     assert source.contains("std.Storable + std.Serde>(text: str) -> T needs { Rust } {")
     assert source.contains("std.rust.code_of(read_write_glue<T>)")
     for line in ["16 => std.rust.write_value<T>(a, b)", "17 => std.rust.describe_value<T>(b)", "18 => std.rust.end_sent(b)", "19 => std.rust.read_value<T>(a, b)", "20 => std.rust.identify_value<T>(b)"] {
@@ -116,7 +140,7 @@ priv fn refused_elements(elements: str) -> str { refusal(demo_view("", demo_elem
 /// Rust asks for the text of a value that is there. A default has none, so its glue comes in any case.
 test "texts_and_defaults" {
     let fill = demo_fn("", "fill", demo_param("n", "{\"kind\": \"u64\"}"), demo_returns(OF_T))
-    let source = render(demo_view("", demo_elements("{\"name\": \"T\", \"needs\": [\"default\", \"show\"]}", fill)))?.source
+    let source = render(demo_view("", demo_elements(demo_made("\"default\", \"show\""), fill)))?.source
     assert source.contains("+ std.Default + std.Show>") && source.contains("std.rust.code_of(default_show_glue<T>)")
     assert source.contains("10 => std.rust.show_value<T>(a, b)") && source.contains("11 => std.rust.end_shown(a)") && source.contains("12 => std.rust.put_default<T>(a)")
 }
@@ -133,8 +157,11 @@ test "parameters_that_make_no_sense" {
     assert refused_elements("{\"name\": \"T\", \"needs\": [\"fly\"]}").contains("needs `fly`, which this Blood does not know")
     assert refused_elements("{\"name\": \"T; x\", \"needs\": []}").contains("is not a Rust name")
     assert refused_elements("{\"name\": \"T\", \"needs\": []}, {\"name\": \"T\", \"needs\": []}").contains("two type parameters are called `T`")
-    let plain = "{\"name\": \"P\", \"kind\": \"struct\", \"fields\": [], \"elements\": [{\"name\": \"T\", \"needs\": []}]}"
-    assert refusal(demo_view(plain, "")).contains("a type with type parameters that is no object")
+    let one = "\"elements\": [{\"name\": \"T\", \"needs\": []}]"
+    assert refusal(demo_view("{\"name\": \"P\", \"kind\": \"message\", $one}", "")).contains("an error with type parameters that is only its text")
+    let fields = "\"fields\": [{\"name\": \"a\", \"type\": $OF_T}]"
+    assert refusal(demo_view("{\"name\": \"P\", \"kind\": \"struct\", $fields, $one}", "")) == "rendered"
+    assert refusal(demo_view("{\"name\": \"P\", \"kind\": \"struct\", $fields}", "")).contains("a value of a type parameter that it does not have")
     // The type parameter would hide the type.
     let clash = render(demo_view(OPAQUE, demo_elements("{\"name\": \"Rope\", \"needs\": []}", demo_fn("", "f", "", demo_returns(UNIT)))))?
     assert why_skipped(clash, "f").contains("the crate exposes something else of that name")

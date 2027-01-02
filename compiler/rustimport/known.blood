@@ -1,0 +1,49 @@
+/// Types of Rust's standard library that Blood's has, too: a `Duration`, a number of 128 bits, an address on the net. Each
+/// crosses in a fixed number of words, by the name that the view has for it. The driver's `kinds/known` is the other side.
+namespace blood.rustimport
+
+/// The type in Blood, and `""` if `name` is none of these.
+priv fn known_type(name: str) -> str {
+    match name {
+        "duration" => "std.time.Duration"
+        "instant" => "std.time.Instant"
+        "system_time" => "std.time.Timestamp"
+        "u128" => "std.U128"
+        "i128" => "std.I128"
+        "ipv4" => "std.sys.Ipv4Addr"
+        "ipv6" => "std.sys.Ipv6Addr"
+        "ip" => "std.sys.IpAddr"
+        "socket_address" => "std.sys.SocketAddr"
+        _ => ""
+    }
+}
+
+priv fn known_words(name: str) -> u64 {
+    match name {
+        "u128" | "i128" | "ipv6" => 2
+        "ip" | "socket_address" => 3
+        _ => 1
+    }
+}
+
+/// An expression for the value of these words. Each is used once, in this order, so they may be read from a stream.
+priv fn known_value(name: str, words: Vec<str>) -> str {
+    match name {
+        "duration" | "system_time" => "${known_type(name)} { ns: ${words[0]}.to_i64() }"
+        "instant" => "std.time.Instant { ns: ${words[0]} }"
+        "ipv4" => "std.sys.Ipv4Addr { addr: ${words[0]}.to_u32() }"
+        _ => "std.rust.$name(${std.text.join(words, ", ")})"
+    }
+}
+
+/// An expression for each word of `value`, which is a place.
+priv fn known_as_words(name: str, value: str) -> Vec<str> {
+    match name {
+        "duration" | "system_time" => ["$value.ns.to_u64()"]
+        "instant" => ["$value.ns"]
+        "ipv4" => ["$value.addr.to_u64()"]
+        "u128" | "ipv6" => ["$value.lo", "$value.hi"]
+        "i128" => ["$value.lo", "std.rust.i128_high($value)"]
+        _ => ["std.rust.${name}_words($value).$k" for k in 0..known_words(name)]
+    }
+}

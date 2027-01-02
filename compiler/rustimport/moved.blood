@@ -1,0 +1,107 @@
+/// Data of any size with objects in it, as a `Vec<Obj>`: each object is its bytes in the stream, and moves with them. So a value
+/// of such a type moves as a whole. Reading it is as in `data.blood`, and writing it takes it apart, which is here. What it
+/// holds besides objects is written as it is anywhere.
+///
+/// Each kind has a method of its own, as no local of an inner value may hide one that is still to move.
+namespace blood.rustimport
+
+/// Whether an object with one owner is in it. No struct and no enum of data has one.
+priv fn has_moved(krate: Crate, type: TypeUse) -> bool {
+    let names: Set<str> = Set.new()
+    put_named(type, mut names)
+    for name in names.items_view() { if is_object(krate, name) { return true } }
+    false
+}
+
+/// What a method that writes a `type` takes.
+priv fn sent_param(krate: Crate, type: TypeUse) -> str {
+    if has_moved(krate, type) { "move value: ${type_text(type)}" } else { "value: ${sent_type(type)}" }
+}
+
+/// Adds the lines that move the local `value` into the stream `to`, or write it, if it has no objects.
+priv fn moving(mut s: Streaming, krate: Crate, type: TypeUse, value: str, to: str, mut lines: Vec<str>) {
+    if has_moved(krate, type) { lines.push("$to.${s.want(type, .Write)}(move $value)") } else { writing(mut s, type, value, to, mut lines) }
+}
+
+/// The lines of the method that moves `value`, a `type`, into the stream.
+fn Streaming.giver(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<str> {
+    let lines: Vec<str> = []
+    match type {
+        .Named { name, .. } => if krate.index.lookup(name) is .Some(i) { object_to_stream(krate.types[i], mut lines) }
+        .Option(some) => {
+            lines.push("match move value {")
+            s.giving_arm(krate, ".Some(some)", "1", some.view(), "some", mut lines)
+            lines.push("    .None => to.words.push(0)")
+            lines.push("}")
+        }
+        .Outcome { ok, error } => {
+            lines.push("match move value {")
+            s.giving_arm(krate, ".Ok(part)", "0", ok.view(), "part", mut lines)
+            s.giving_arm(krate, ".Err(part)", "1", error.view(), "part", mut lines)
+            lines.push("}")
+        }
+        .Boxed(of) => {
+            lines.push("let inside = std.Box.into_inner(move value)")
+            moving(mut s, krate, of.view(), "inside", "to", mut lines)
+        }
+        .Tuple(parts) => {
+            lines.push("let (${std.text.join([ "part$i" for i in 0..parts.len()], ", ")}) = move value")
+            for i in 0..parts.len() { moving(mut s, krate, parts[i], "part$i", "to", mut lines) }
+        }
+        .List { of, .. } => {
+            lines.push("to.words.push(value.len())")
+            lines.push("for one in move value {")
+            s.giving_in(krate, of.view(), "one", mut lines, "    ")
+            lines.push("}")
+        }
+        .Map { key, value: held, .. } => {
+            lines.push("to.words.push(value.len())")
+            lines.push("while value.pop_first() is .Some(entry) {")
+            lines.push("    let (key, one) = move entry")
+            s.giving_in(krate, key.view(), "key", mut lines, "    ")
+            s.giving_in(krate, held.view(), "one", mut lines, "    ")
+            lines.push("}")
+            lines.push("let none = std.BTreeMap.into_values(move value)")
+            lines.push("for one in move none { to.${s.want(held.view(), .Write)}(move one) }")
+        }
+        // No object is in any of these: the driver has refused a set and an array of them.
+        .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ref { .. } | .Ordering
+            | .Bound(_) | .Filled { .. } | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Stream(_) | .OsPath | .Char | .Known(_)
+            | .Array { .. } | .Set { .. } | .Closure(_) | .Value { .. } => ()
+    }
+    lines
+}
+
+/// One arm of a `match`, with the number of the variant in front of what it holds.
+fn Streaming.giving_arm(mut s: Streaming, krate: Crate, arm: str, number: str, of: TypeUse, part: str, mut lines: Vec<str>) {
+    lines.push("    $arm => {")
+    lines.push("        to.words.push($number)")
+    s.giving_in(krate, of, part, mut lines, "        ")
+    lines.push("    }")
+}
+
+/// [[moving]] to `to`, with each line indented.
+fn Streaming.giving_in(mut s: Streaming, krate: Crate, type: TypeUse, value: str, mut lines: Vec<str>, indent: str) {
+    let inner: Vec<str> = []
+    moving(mut s, krate, type, value, "to", mut inner)
+    for line in inner { lines.push("$indent$line") }
+}
+
+// ---- the object itself
+
+/// The lines that read one out of the stream `from`, into storage of its own.
+priv fn object_from_stream(known: Known) -> Vec<str> {
+    [
+        "let slot = ${empty_storage(known)}"
+        "from.at = std.rust.take_object<${known.raw}>(mut slot.view_of_mut(), from.words, from.at, ${storage_words(object_size(known))})"
+        object_in(known, "slot", [])
+    ]
+}
+
+/// The lines that move `value`, one of these, into the stream `to`. Only its storage is left.
+priv fn object_to_stream(known: Known, mut lines: Vec<str>) {
+    let pin = if is_shared(known) { "pin" } else { "_" }
+    lines.push("let ${blood.print.escape_path(known.def.name)} { cell, pin: $pin } = move value")
+    if is_shared(known) { lines.push("std.Linear.consume(move pin)") }
+    lines.push("std.rust.give_object<${known.raw}>(mut to.words, cell.view_of(), ${storage_words(object_size(known))})")
+}

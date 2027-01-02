@@ -19,6 +19,8 @@ priv struct Kept {
     /// Rust may call it on another thread, and on several at once.
     priv send: bool
     priv sync: bool
+    /// Rust has a function pointer, so there is no state: `()` is there in its place, and the function does not get it.
+    priv pointer: bool
 }
 
 /// How often a closure is called, and so what it gets of its state: all of it, the state to change, or a view.
@@ -28,7 +30,7 @@ priv enum Calls { Once, Alone, Shared }
 /// What the view says of it, if the closure `c` is one.
 priv fn read_kept(c: std.json.Cursor) -> Option<Kept> fails { RustImportFault, std.json.Bad } {
     match c.opt_field("kept")? {
-        .Some(k) => .Some(Kept { call: read_calls(c.field("call")?.as_str()?)?, send: k.field("send")?.as_bool()?, sync: k.field("sync")?.as_bool()? })
+        .Some(k) => .Some(Kept { call: read_calls(c.field("call")?.as_str()?)?, send: k.field("send")?.as_bool()?, sync: k.field("sync")?.as_bool()?, pointer: match k.opt_field("pointer")? { .Some(is) => is.as_bool()?, .None => false } })
         .None => .None
     }
 }
@@ -48,20 +50,21 @@ fn Call.add_kept_closure(mut call: Call, krate: Crate, c: Closure, k: Kept, i: u
     let made = Call.open_literal(mut call, krate, c, mut streaming)?
     // What Rust still has after the call, the state or what a `&mut` refers to, could be what the answer borrows: see
     // [[Call.put_apart]].
-    let has_more = !(k.call is .Once) || made.gets_mut()
+    let has_more = !k.pointer && !(k.call is .Once) || made.gets_mut()
     let is_number = c.error is .None && (c.result.type is .Unit || c.result.type is .Scalar(_))
     let is_apart = answers_in_room(c) || has_more && !is_number
-    let names = Call.add_state(mut call, k, name, made.types, made.gives)
+    let names = Call.add_state(mut call, k, name, made.types, made.gives, c.result.lends is .Arguments)
     made.words.push(names.place.clone())
     if !is_apart { made.lines.push("let ${names.run} = std.rust.function_of<${names.function}>(${names.place})") }
-    let all: Vec<str> = [lent_state(k, names, call.ends, mut made)]
+    let ends = call.ends && !k.pointer
+    let all: Vec<str> = if k.pointer { [] } else { [lent_state(k, names, ends, mut made)] }
     all.append_cloned(made.passed)
     Call.close_literal(mut call, krate, c, "${names.run}(${std.text.join(all, ", ")})", mut made)?
     let context = "std.ffi.Ctx"
     call.declared.push(declared_callback(krate, made, i))
     call.declared.push("a${i}_end: (u64, $context) -> (), a${i}_end_context: $context, @ptr a${i}_state: [u64]")
     let lines: Vec<str> = if is_apart { [Call.put_apart(mut call, krate, names, made, mut streaming)] } else { made.body() }
-    let end = "{ (${names.place}: u64, _: $context) -> () => std.rust.${if call.ends { "end_state" } else { "drop_state" }}<${names.type}>(${names.place}) }, $context.null()"
+    let end = "{ (${names.place}: u64, _: $context) -> () => std.rust.${if ends { "end_state" } else { "drop_state" }}<${names.type}>(${names.place}) }, $context.null()"
     call.passed.push("${callback(krate, made, lines)}, $end, ${names.words}")
 }
 
@@ -100,13 +103,15 @@ priv fn Call.put_apart(mut call: Call, krate: Crate, names: KeptNames, made: Lit
     body.push("}\n")
     call.apart.push(body)
     let types: Vec<str> = [g[..g.find(":") ?? g.len()].clone() for g in call.generics]
-    "std.rust.with_function<${names.function}, ${krate.reply}>(${names.place}) { ${names.run} => $name<${std.text.join(types, ", ")}>(${names.run}, ${std.text.join(made.words, ", ")}) }"
+    "std.rust.with_function<${names.function}, ${krate.reply}>(${names.place}) { ${names.run} => $name${angled(types)}(${names.run}, ${std.text.join(made.words, ", ")}) }"
 }
 
 /// `f` once more, if Rust keeps a closure of its, for states that cannot just be dropped, like one with an object of
 /// Rust's. There, a function that ends the state comes with each.
 priv fn ending(f: Function) -> Option<Function> {
-    if !f.params.any({ p => p.type is .Closure(c) && c.view().kept is .Some(_) }) { return .None }
+    let keeps = false
+    for i in 0..f.params.len() { if !f.without.contains(i) && f.params[i].type is .Closure(c) && c.view().kept is .Some(k) && !k.pointer { keeps = true } }
+    if !keeps { return .None }
     .Some(Function { name: "${f.name}_with_end", ends: true, ..f.clone() })
 }
 
@@ -118,8 +123,9 @@ priv struct KeptNames { priv type: str, priv function: str, priv words: str, pri
 /// The bounds of the Rust parameter are those of the state. One that no thread but its own may have is `Pinned` or
 /// `Unshared` in Blood, and a borrow is not `Storable`. That Rust drops the state is why it cannot be `linear`, unless
 /// the caller says how it ends: see [[ending]].
-priv fn Call.add_state(mut call: Call, k: Kept, name: str, types: Vec<str>, gives: str) -> KeptNames {
+priv fn Call.add_state(mut call: Call, k: Kept, name: str, types: Vec<str>, gives: str, lends: bool) -> KeptNames {
     let plain = plain_name(name)
+    if k.pointer { return Call.add_pointer(mut call, name, plain, types, gives) }
     let type = fresh(mut call.names, "State")
     let (value, words) = (fresh(mut call.names, "${plain}_state"), fresh(mut call.names, "${plain}_words"))
     let state = match k.call { .Once => "move $type", .Alone => "mut $type", .Shared => type.clone() }
@@ -135,6 +141,16 @@ priv fn Call.add_state(mut call: Call, k: Kept, name: str, types: Vec<str>, give
     }
     call.params.push("$name: $function")
     call.before.push("let $words: [u64; 16] = [0; 16]")
-    call.before.push("std.rust.put_closure<${if call.ends { "std.rust.Ending<$type>" } else { type.clone() }}, $function>(move $value, $name, mut $words)")
+    call.before.push("std.rust.put_closure<${if call.ends { "std.rust.Ending<$type>" } else { type.clone() }}, ${if lends { "std.rust.Called<$function>" } else { function }}>(move $value, ${if lends { "std.rust.Called<$function> { function: $name }" } else { name.clone() }}, mut $words)")
     KeptNames { type, function, words, place: fresh(mut call.names, "place"), state: fresh(mut call.names, "state"), run: fresh(mut call.names, "run") }
+}
+
+/// The same for one that is a function pointer in Rust: the function alone.
+priv fn Call.add_pointer(mut call: Call, name: str, plain: str, types: Vec<str>, gives: str) -> KeptNames {
+    let words = fresh(mut call.names, "${plain}_words")
+    let function = "fn(${std.text.join(types, ", ")}) -> $gives"
+    call.params.push("$name: $function")
+    call.before.push("let $words: [u64; 16] = [0; 16]")
+    call.before.push("std.rust.put_closure<(), $function>((), $name, mut $words)")
+    KeptNames { type: "()", function, words, place: fresh(mut call.names, "place"), state: "", run: fresh(mut call.names, "run") }
 }

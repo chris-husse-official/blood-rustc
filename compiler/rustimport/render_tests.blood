@@ -3,12 +3,12 @@ namespace blood.rustimport
 
 /// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
 priv fn demo_view(types: str, functions: str) -> str {
-    "{\"schema_version\": 10, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+    "{\"schema_version\": ${blood.drive_core.RUST_VIEW_SCHEMA}, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
 }
 
 /// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
 priv fn demo_fn(owner: str, name: str, params: str, returns: str) -> str {
-    let (quoted, scope) = if owner == "" { ("null", "") } else { ("\"$owner\"", "${owner}__") }
+    let (quoted, scope) = if owner == "" { ("null", "") } else { ("\"$owner\"", "${owner.replace(".", "__0")}__") }
     "{\"owner\": $quoted, \"name\": \"$name\", \"symbol\": \"__blood_demo__$scope$name\", \"params\": [$params], $returns}"
 }
 
@@ -319,7 +319,7 @@ test "renders_several_lenders" {
     assert r.source.contains("    lend_str(this_lender_1, out[0], out[1])\n")
     assert r.source.contains("lender_0: lent_by_both(lend_str(this, 0, 0), lend_str(text, 0, 0)) }\n")
     assert r.source.contains("    lend_str(lent_by_both(this.lender_0, lend_str(text, 0, 0)), out[0], out[1])\n")
-    assert r.source.contains("priv fn lent_by_both(a: str, b: str) -> view str from { a, b } {")
+    assert r.source.contains("priv fn lent_by_both(a: view str, b: view str) -> view str from { a, b } {")
     assert r.source.contains("    lend_str(lent_by_both(\"\", \"\"), out[0], out[1])\n")
 }
 
@@ -395,6 +395,21 @@ pub struct Rope.Ref {
     assert r.skipped.is_empty() && r.source.contains("pub struct Rope.Ref {") && r.source.contains("pub struct RopeRef {")
     let r = render(demo_view("$OPAQUE, ${same.replace("RopeRef", "Rust")}", demo_fn("Rope", "part", rope, demo_lent(part, ["0"]))))?
     assert why_skipped(r, "Rust").contains("Blood keeps the name `Rust`") && !r.source.contains("pub struct Rust {")
+}
+
+// The driver names what has no name in the crate, inside of a type or of the service.
+test "renders_types_inside_of_others" {
+    let given = OPAQUE.replace("\"Rope\"", "\"Cut.GivenIter\", \"unnamed\": true").replace("Rope", "Cut__0GivenIter")
+    let functions: Vec<str> = [
+        demo_fn("Cut", "iter", demo_param("self", demo_ref("Cut", false)), "\"result\": ${demo_named("Cut.GivenIter")}, \"error\": null, \"borrows\": null")
+        demo_fn("Cut.GivenIter", "next", demo_param("self", demo_ref("Cut.GivenIter", true)), demo_returns(U64))
+    ]
+    let r = render(demo_view(given, std.text.join(functions, ", ")))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("pub linear struct Cut.GivenIter {\n    priv cell: std.Box<Cut.GivenIterRaw>\n")
+    assert r.source.contains(" -> Cut.GivenIter needs { Rust } {")
+    assert r.source.contains("pub fn Cut.GivenIter.next(mut this: Cut.GivenIter) -> u64 needs { Rust } {")
+    assert r.source.contains("pub fn Cut.GivenIter.release(move this: Cut.GivenIter) needs { Rust } {")
 }
 
 /// Rust keeps a `T` in a `Vec` at any address that suits a `T`, and all that have no bytes at the same one.
@@ -583,7 +598,6 @@ test "borrows_blood_cannot_follow_are_left_out" {
         // The bytes may be in the value itself, and Rust gets a copy of that.
         (demo_param("cut", demo_ref("Cut", false)), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),
         (demo_param("cut", demo_named("Cut")), text_from_0.clone(), "borrows from `cut`, of which Blood passes a copy"),
-        (demo_param("rope", "{\"kind\": \"option\", \"of\": ${demo_ref("Rope", true)}}"), demo_returns(U64), "takes `rope`, a `&mut` inside an `Option`"),
     ]
     for (param, returns, why) in cases {
         let r = render(demo_view(OPAQUE, demo_fn("Rope", "lent", param, returns)))?
@@ -791,7 +805,8 @@ pub fn check() -> std.Result<(), u64> needs { Rust } {
 test "rejects_bad_schema" {
     let view = demo_view("", "")
     assert refusal(view) == "rendered"
-    assert refusal(view.replace("\"schema_version\": 10", "\"schema_version\": 11")) == "bad view: schema_version 11, and this Blood reads 10"
+    let now = blood.drive_core.RUST_VIEW_SCHEMA
+    assert refusal(view.replace("\"schema_version\": $now", "\"schema_version\": ${now + 1}")) == "bad view: schema_version ${now + 1}, and this Blood reads $now"
     assert refusal("{").starts_with("bad view: ")
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
@@ -808,6 +823,26 @@ test "rejects_bad_schema" {
     let takes = "{\"kind\": \"option\", \"of\": ${demo_named("A")}}"
     let r = render(demo_view(left_out, demo_fn("", "take", demo_param("a", takes), demo_returns(UNIT))))?
     assert skipped_items(r) == "A, take" && why_skipped(r, "take") == "uses `A`, which is left out"
+}
+
+/// A function that takes the generic `Pair`, whose use in the view has `of` and `held`.
+priv fn takes_pair(of: str, held: str) -> str {
+    let number = "\"type\": $U64}"
+    let pair = "{\"name\": \"Pair\", \"kind\": \"struct\", \"fields\": [{\"name\": \"a\", $number, {\"name\": \"b\", $number], \"elements\": [{\"name\": \"T\", \"needs\": []}]}"
+    let type = "{\"kind\": \"filled\", \"name\": \"Pair\", \"of\": [$of], $held}"
+    demo_view(pair, demo_fn("", "take", demo_param("pair", type), demo_returns(UNIT)))
+}
+
+/// Each use of generic data says what it holds: one that is not like its definition is another type.
+test "generic_data_is_what_its_definition_says" {
+    let (a, b) = ("{\"name\": \"a\", \"type\": $U64}", "{\"name\": \"b\", \"type\": $U64}")
+    let both = "\"fields\": [$a, $b]"
+    assert refusal(takes_pair("\"X\"", both)) == "rendered"
+    assert refusal(takes_pair("", both)) == "bad view: `Pair` is filled with nothing"
+    let other = "bad view: `Pair` is another type where it is used"
+    assert refusal(takes_pair("\"X\", \"X\"", both)) == other
+    assert refusal(takes_pair("\"X\"", "\"fields\": [$a]")) == other
+    assert refusal(takes_pair("\"X\"", "\"variants\": [{\"name\": \"A\", \"fields\": []}]")) == other
 }
 
 test "only_names_get_into_the_source" {
@@ -872,13 +907,14 @@ test "names_stay_apart" {
     assert r.source.contains("pub fn Rope.r#move(this_: Rope, this: u64, out: u64, std_: u64, r#match: u64, arg5: u64) needs { Rust } {\n    let reply = Rust.Rope__move(this_.cell.view_of(), this, out, std_, r#match, arg5)")
     assert r.source.contains("pub fn r#loop(arg0: u64) -> u64 needs { Rust } {")
     assert r.source.split("fn Rope.release(").len() == 2
-    assert skipped_items(r) == "u64, Rust, Never, Rope::release, Rope::clone, RopeRaw, get, never"
+    assert skipped_items(r) == "u64, Rust, Rope::release, Rope::clone, RopeRaw, get"
     assert why_skipped(r, "Rope::release") == "`release` is the name of Blood's own way to drop a `Rope`: expose it through a free function"
     assert why_skipped(r, "Rope::clone") == "Blood keeps the name `clone` for itself: expose it through a free function with another name"
     assert why_skipped(r, "RopeRaw") == "has the name of an exposed type"
     assert why_skipped(r, "u64") == "Blood uses this name itself: expose the type under another one"
     assert why_skipped(r, "get") == "uses `Rust`, which is left out"
-    assert why_skipped(r, "Never") == "is an enum without variants, which Blood does not have"
+    // No value of an enum without variants is ever there, and Blood cannot make one.
+    assert r.source.contains("pub struct Never {\n    priv nothing: ()\n}") && r.source.contains("    assert false\n    Never { nothing: () }")
 }
 
 /// Nobody has written an import, so its reasons have no advice for who writes a bridge.
@@ -966,6 +1002,14 @@ test "a call can change a text or a list of numbers" {
         "Rust.fill(text_bytes(line), line.len(), mut line_words, sizes, sizes.len(), mut sizes_words)\n    line = std.rust.text(line_words[0], line_words[1], line_words[2])\n    sizes = std.rust.vec<u16>(sizes_words[0], sizes_words[1], sizes_words[2])\n    assert reply.status == 0\n"
         "fill(@ptr a0: [u8], a0_len: u64, @ptr mut a0_out: [u64], @ptr a1: [u16], a1_len: u64, @ptr mut a1_out: [u64]) -> Reply"
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+/// Whoever calls it promises what Rust's `unsafe` asks for.
+test "an unsafe function needs std.Unsafe as well" {
+    let f = demo_fn("", "peek", "", demo_returns(U64))
+    assert render(demo_view("", f))?.source.contains("\npub fn peek() -> u64 needs { Rust } {\n")
+    let asks = f.replace("\"borrows\": null", "\"borrows\": null, \"unsafe\": true")
+    assert render(demo_view("", asks))?.source.contains("\npub fn peek() -> u64 needs { Rust, std.Unsafe } {\n")
 }
 
 /// A view of `demo` with the object `flat.Rope`, and `flat.deep.line`, which takes one and gives one.

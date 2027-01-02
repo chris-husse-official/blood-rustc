@@ -1,0 +1,182 @@
+/// Slices of objects. In the view such a slice has a reference for each element, as `&[&T]` would: in no place do the two
+/// languages have objects in the same way next to each other.
+///
+/// - As a parameter it is a slice of Blood's objects. Rust gets the address of each, and for the time of the call the bytes of
+///   all in one piece. With `&mut` the bytes go back at the end, also if Rust panics.
+/// - What Rust lends is a `T.Refs`: where the first one is, how many there are, and how far one is from the next. Each is a
+///   `T.Ref`, for as long as what has lent the slice stays as it is.
+/// - What Rust lends as `&mut` is a `T.Muts`, which is used up or released as a `T.Mut` is. One `T.Mut` at a time comes out of it.
+namespace blood.rustimport
+
+/// Whether the slice `type` is one.
+priv fn is_object_slice(type: TypeUse) -> bool { type is .Slice { element, .. } && element.view() is .Ref { .. } }
+
+/// The object of which Rust lends a slice in `part`, and `""` if it does not.
+priv fn listed_object(part: TypeUse) -> str { if part is .Slice { element, .. } { lent_object(element.view()) } else { "" } }
+
+/// The type of a slice of the object `name` that Rust lends, not yet escaped.
+priv fn refs_name(name: str) -> str { inside(name, "Refs") }
+
+/// The same for a `&mut` slice.
+priv fn muts_name(name: str) -> str { inside(name, "Muts") }
+
+/// The function that makes one. `stem` is the [[Known.stem]] of the object.
+priv fn refs_maker(mutable: bool, stem: str) -> str { "${if mutable { "muts" } else { "refs" }}_$stem" }
+
+priv fn refs_text(mutable: bool, element: TypeUse) -> str {
+    let (name, of) = lent_named(element)
+    "${blood.print.escape_path(if mutable { muts_name(name) } else { refs_name(name) })}${angled(of)}"
+}
+
+/// An expression for what `lender` lends, whose words start at `offset`.
+priv fn refs_decoded(krate: Crate, mutable: bool, element: TypeUse, words: str, base: str, offset: u64, lender: str) -> str {
+    let (name, of) = lent_named(element)
+    "${refs_maker(mutable, stem_of(krate, name))}${angled(of)}($lender, ${three_words(words, base, offset)})"
+}
+
+/// The objects of which a function of the library lends a slice, a `&mut` one if it is to be `mutable`.
+priv fn listed_objects(view: View, mutable: bool) -> Set<str> {
+    let all: Set<str> = Set.new()
+    for part in library_lends(view) { if (part is .Slice { mutable: true, .. }) == mutable { all.insert(listed_object(part)) } }
+    all
+}
+
+/// Whether Rust can lend a slice of the object `def`: see [[can_lend]].
+priv fn can_list(index: Map<str, u64>, def: TypeDef, mutable: bool) -> bool {
+    can_lend(index, def, false) && (!mutable || can_lend(index, def, true)) && !index.contains(if mutable { muts_name(def.name) } else { refs_name(def.name) })
+}
+
+/// The function that makes what Rust lends of a slice from its words.
+priv fn refs_source(known: Known, mutable: bool) -> str {
+    let (_, all, of) = lent_parameters(known)
+    let type = blood.print.escape_path(if mutable { muts_name(known.def.name) } else { refs_name(known.def.name) })
+    let pin = if mutable { ", pin: ${pin_value(known)}" } else if is_read_anywhere(known) { "" } else { ", pin: std.Pinned {}" }
+    "\npriv fn ${refs_maker(mutable, known.stem)}$all(lender_0: view str, address: u64, count: u64, step: u64) -> $type$of {\n    $type$of { address, count, step$pin, lender_0 }\n}\n"
+}
+
+/// What Rust lends of a slice of objects.
+priv fn put_refs(krate: Crate, known: Known, mut source: str) {
+    let (held, all, of) = lent_parameters(known)
+    let (refs, one) = (blood.print.escape_path(refs_name(known.def.name)), blood.print.escape_path(ref_name(known.def.name)))
+    let place = declared(krate, refs_name(known.def.name))
+    let pin = if is_read_anywhere(known) { "" } else { "    priv pin: std.Pinned\n" }
+    let lend = "${maker_name(false, known.stem)}$of(this.lender_0"
+    source.push("""
+
+/// `${krate.name}::${rust_path(known.def.name)}`s that stay in Rust, one behind the other. A `for` over them takes them one by one.
+pub struct $place$held {
+    priv address: u64
+    priv count: u64
+    /// How many bytes one is after the other.
+    priv step: u64
+$pin    priv lender_0: view str
+}
+
+/// How many there are, or are left.
+pub fn $place.len$all(this: $refs$of) -> u64 { this.count }
+
+/// Whether there is none.
+pub fn $place.is_empty$all(this: $refs$of) -> bool { this.count == 0 }
+
+/// The one number `at`, which has to be there.
+pub fn $place.get$all(this: $refs$of, at: u64) -> $one$of {
+    assert at < this.count
+    $lend, this.address + at * this.step)
+}
+
+/// The first one, which is none of the others from then on.
+pub fn $place.next$all(mut this: $refs$of) -> std.Option<$one$of> {
+    if this.count == 0 { return .None }
+    let address = this.address
+    this.address += this.step
+    this.count -= 1
+    .Some($lend, address))
+}
+""")
+    source.push(refs_source(known, false))
+}
+
+/// What Rust lends of a `&mut` slice of objects. Nobody can use it while a `T.Mut` of it lives.
+priv fn put_muts(krate: Crate, known: Known, mut source: str) {
+    let (held, all, of) = lent_parameters(known)
+    let (muts, name) = (blood.print.escape_path(muts_name(known.def.name)), known.def.name.clone())
+    let place = declared(krate, muts_name(name))
+    let (one, one_mut) = ("${blood.print.escape_path(ref_name(name))}$of", "${blood.print.escape_path(mut_name(name))}$of")
+    let lender = "${text_lender(krate)}(this, 0, 0)"
+    let (linear, pin, end) = if is_shared(known) { ("", "pin", "    std.Linear.consume(move pin)\n") } else { ("linear ", "_", "") }
+    source.push("""
+
+/// `${krate.name}::${rust_path(name)}`s that stay in Rust, one behind the other, to look at and to change there. `release` ends the borrow, and
+/// drops nothing.
+pub ${linear}struct $place$held {
+    priv address: u64
+    priv count: u64
+    /// How many bytes one is after the other.
+    priv step: u64
+    priv pin: ${pin_type(known)}
+    priv lender_0: view str
+}
+
+/// How many there are, or are left.
+pub fn $place.len$all(this: $muts$of) -> u64 { this.count }
+
+/// Whether there is none.
+pub fn $place.is_empty$all(this: $muts$of) -> bool { this.count == 0 }
+
+/// The one number `at` as it is. It has to be there.
+pub fn $place.get$all(this: $muts$of, at: u64) -> $one from { this } {
+    assert at < this.count
+    ${maker_name(false, known.stem)}$of($lender, this.address + at * this.step)
+}
+
+/// The one number `at` to change, which has to be there.
+pub fn $place.get_mut$all(mut this: $muts$of, at: u64) -> $one_mut from { this } {
+    assert at < this.count
+    // The checker looks at what this does, and the object that changes is in Rust. Without a write, what was read before could stay.
+    this.address = this.address
+    ${maker_name(true, known.stem)}$of($lender, this.address + at * this.step)
+}
+
+/// The first one to change, which is none of the others from then on.
+pub fn $place.next$all(mut this: $muts$of) -> std.Option<$one_mut> from { this } {
+    if this.count == 0 { return .None }
+    let address = this.address
+    this.address += this.step
+    this.count -= 1
+    .Some(${maker_name(true, known.stem)}$of($lender, address))
+}
+
+/// Leaves those that are left as they are.
+pub fn $place.release$all(move this: $muts$of) {
+    let $muts { address: _, count: _, step: _, pin: $pin, lender_0: _ } = move this
+$end}
+""")
+    source.push(refs_source(known, true))
+}
+
+// ---- as an argument
+
+/// Blood's objects in a slice, of which Rust gets the addresses.
+pub fn Call.add_object_slice(mut call: Call, krate: Crate, mutable: bool, element: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    let known = krate.known(lent_object(element))?
+    let (name, type) = (call.called[i].clone(), type_text(element))
+    let places = call.local("${plain_name(name)}_places")
+    call.take("${if mutable { "mut " } else { "" }}$name: [$type]")
+    if mutable {
+        call.prepare("let $places: std.Vec<u64> = []")
+        call.prepare("for i in 0..$name.len() { $places.push(std.rust.object_to_change<${known.raw}>(mut $name[i].cell.view_of_mut())) }")
+    } else { call.prepare("let $places: std.Vec<u64> = [std.rust.object_address<${known.raw}>(one.cell.view_of()) for one in $name]") }
+    call.pass("@ptr a$i: [u64], a${i}_len: u64", "$places, $places.len()")
+    call.settle("std.rust.hold<[$type]>($name)")
+}
+
+/// The same that may be absent: see [[Call.add_optional]].
+pub fn Call.add_optional_object_slice(mut call: Call, krate: Crate, element: TypeUse, i: u64) fails { RustImportFault, LeftOut } {
+    let known = krate.known(lent_object(element))?
+    let (name, type) = (call.called[i].clone(), type_text(element))
+    let places = call.local("${plain_name(name)}_places")
+    call.take("$name: std.Option<[$type]>")
+    call.prepare("let $places: std.Vec<u64> = if $name is .Some(some) { [std.rust.object_address<${known.raw}>(one.cell.view_of()) for one in some] } else { [] }")
+    call.pass("@ptr a$i: [u64], a${i}_len: u64", "$places, $places.len()")
+    call.settle("std.rust.hold<std.Option<[$type]>>($name)")
+}

@@ -3,10 +3,30 @@
 /// its address for a `T` that Rust gets values of.
 namespace blood.rustimport
 
-priv struct Glue { priv needs: Vec<str>, priv name: str, priv has_lists: bool }
+/// `of` are the type parameters that traits of the crate have in `needs`, besides the value's own type, which is `T`.
+priv struct Glue { priv needs: Vec<str>, priv of: Vec<str>, priv name: str, priv has_lists: bool }
 
 /// The function that does for a value with `needs` what Rust asks. Each set of needs has one.
-priv fn glue_name(needs: Vec<str>) -> str { std.text.join(["${need}_" for need in needs], "") }
+priv fn glue_name(needs: Vec<str>) -> str { std.text.join(["${if own_trait_of(need) == "" { need.clone() } else { own_trait_of(need) }}_" for need in needs], "") }
+
+/// What the values of `e` need as their glue has it, where they are a `T`, and the type parameters of the function that the glue gets
+/// besides.
+priv fn needs_in_glue(e: Element) -> (Vec<str>, Vec<str>) {
+    let of: Vec<str> = []
+    for need in e.needs { for name in own_trait_with(need) { if name != e.name && !of.any({ other => other == name }) { of.push(name.clone()) } } }
+    let needs: Vec<str> = [own_need(need, { name => if name == e.name { "T" } else { "T_${place_of(of, name) + 1}" } }) for need in e.needs]
+    (needs, of)
+}
+
+priv fn place_of(list: Vec<str>, name: str) -> u64 { for i in 0..list.len() { if list[i] == name { break i } } else { 0 } }
+
+/// The glue of the values, for a call.
+priv fn glue_of(krate: Crate, e: Element) -> str {
+    let (needs, of) = needs_in_glue(e)
+    of.push(e.name.clone())
+    let name = for g in krate.glues { if g.needs == needs { break g.name.clone() } } else { "" }
+    "$name${angled([blood.print.escape_ident(name) for name in of])}"
+}
 
 /// All that the crate can need.
 priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue> {
@@ -14,21 +34,25 @@ priv fn glues(view: View, mut taken: Set<str>, mut heads: Set<str>) -> Vec<Glue>
     let has_lists = asks_for_lists(view)
     for f in view.functions {
         for e in f.elements {
-            if all.any({ g => g.needs == e.needs }) { continue }
-            all.push(Glue { needs: e.needs.clone(), name: head(mut taken, mut heads, "${glue_name(e.needs)}glue"), has_lists })
+            let (needs, of) = needs_in_glue(e)
+            if all.any({ g => g.needs == needs }) { continue }
+            let name = head(mut taken, mut heads, "${glue_name(needs)}glue")
+            all.push(Glue { needs, of: ["T_${i + 1}" for i in 0..of.len()], name, has_lists })
         }
     }
     all
 }
 
-/// The numbers are those in the driver's `erased.rs`. Each has the copy, because a value takes its glue along when it goes
+/// The numbers are those in the driver's `erased.rs`. At 21 a value says that it is no [[std.Equivalent]] of a key. Each has the copy, because a value takes its glue along when it goes
 /// into a container, and what copies the container comes later: that asks for `Clone`, so no other value gets there.
-priv fn glue_source(g: Glue) -> str {
-    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${element_parameter(Element { name: "T", needs: g.needs.clone(), is_exact: false }, TAKEN)}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
+priv fn glue_source(krate: Crate, g: Glue) -> str {
+    let all: Vec<str> = [element_parameter(Element { name: name.clone(), needs: [], is_exact: false }, TAKEN) for name in g.of]
+    all.push(element_parameter(Element { name: "T", needs: g.needs.clone(), is_exact: false }, TAKEN))
+    let source = "\n/// What Rust asks of a value that it keeps.\npriv fn ${g.name}<${std.text.join(all, ", ")}>(asked: u64, a: u64, b: u64) -> u64 {\n    match asked {\n        0 => std.rust.drop_value<T>(a)\n        1 => std.rust.clone_value<T>(a, b)\n"
     for need in g.needs {
         source.push(match need {
             "clone" | "copy" => ""
-            "eq" => "        2 => std.rust.eq_values<T>(a, b)\n"
+            "eq" => "        2 => std.rust.eq_values<T>(a, b)\n        21 => 0\n"
             // Who relies on a total order gets one from both of Rust's traits.
             "ord" => "        3 | 13 => std.rust.cmp_values<T>(a, b)\n"
             "partial_ord" => "        13 => std.rust.partial_cmp_values<T>(a, b)\n"
@@ -36,13 +60,15 @@ priv fn glue_source(g: Glue) -> str {
             "show" => "        10 => std.rust.show_value<T>(a, b)\n        11 => std.rust.end_shown(a)\n"
             "default" => "        12 => std.rust.put_default<T>(a)\n"
             "write" => "        16 => std.rust.write_value<T>(a, b)\n"
-            _ => "        19 => std.rust.read_value<T>(a, b)\n"
+            "read" => "        19 => std.rust.read_value<T>(a, b)\n"
+            own => own_arms(krate, own)
         })
     }
     if g.has_lists { source.push(LIST_GLUE) }
     if g.needs.any({ need => blood_trait(need) == "std.Serde" }) {
         source.push("        17 => std.rust.describe_value<T>(b)\n        18 => std.rust.end_sent(b)\n        20 => std.rust.identify_value<T>(b)\n")
     }
+    if g.needs.any({ need => own_trait_of(need) != "" }) { source.push("        22 => std.rust.end_text(a)\n") }
     "$source        _ => std.rust.not_asked()\n    }\n}\n"
 }
 
@@ -54,4 +80,4 @@ priv fn asks_for_lists(view: View) -> bool { view.functions.any({ f => has_list(
 
 /// Whether Rust gets the glue of the type parameter: a value of it stands in a parameter, a closure gives one, or Rust
 /// can make one itself.
-priv fn takes_element(f: Function, e: Element) -> bool { e.has("read") || e.has("default") || f.params.any({ p => mentions(p.type, e.name) }) }
+priv fn takes_element(f: Function, e: Element) -> bool { e.is_made || f.params.any({ p => !p.like && mentions(p.type, e.name) }) }

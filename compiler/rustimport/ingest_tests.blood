@@ -226,7 +226,7 @@ test "stale_view_refused_by_check" {
         assert c.check()?.contains("describes a library built for aarch64-apple-darwin")
         blood.drive.b2b_put(repo, view, text.replace("__blood_geom__midpoint", "system"))
         assert c.check()?.contains("the symbol `system` is not one of `geom`")
-        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": 10", "\"schema_version\": 1"))
+        blood.drive.b2b_put(repo, view, text.replace("\"schema_version\": ${blood.drive_core.RUST_VIEW_SCHEMA}", "\"schema_version\": 1"))
         assert c.check()?.contains("schema_version 1")
         std.sys.Fs.remove("$repo/$view")?
         assert c.check()?.contains("$view: is missing: rerun `cargo blood build`")

@@ -501,7 +501,7 @@ pub fn bound_args(
     }
 }
 
-/// What a lookup does with an `impl<T> Trait for T`. `std.Ends` alone may have one, and it is for the types that are
+/// What a lookup does with an `impl<T> Trait for T`. Only `std.Ends` and `std.Duplicate` have one, for the types that are
 /// `Clone`: these have no other, and it is for no other type.
 @derive(Copy)
 priv enum BlanketUse { Never, Only, Skip }

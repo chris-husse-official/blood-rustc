@@ -84,9 +84,10 @@ priv fn provide_is_local_export(env: Env) -> bool {
 }
 
 /// Whether `env` is an operation of an impl in the source that the compiler renders for a Rust library, and `p` is the
-/// service of that library. It writes one impl, that of `std.Ends`: how an object ends that something else holds. Nobody
-/// hands that one a service, but whoever has the object got it from a caller of the library, and all that the impl does
-/// is what `release` does.
+/// service of that library. It writes the impls of `std.Ends` and `std.Duplicate`: how an object ends and is copied that something
+/// else holds. Nobody hands these a service, but whoever has the object got it from a caller of the library, and all that
+/// they do is what `release` and `duplicate` do. It writes impls of a trait of its own as well, for what Rust asks a value of
+/// Blood's in the middle of a call of the library: these move the arguments and the answer between the two, and no more.
 priv fn provide_ends_rust(env: Env, p: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
     if !(env.subject_kind is .ImplOp) || p.slots.len() == 0 { return false }
     let row = row_of(env, p, at)?
@@ -384,13 +385,15 @@ priv fn provide_pkg_ceiling(env: Env) -> Option<u32> {
 /// `MutPtr.write` and `CFn.from_raw` sit behind. The trusted homes (std and the compiler) always
 /// may. A user package may only as a local workspace member that declares `ffi: .Some { .. }`
 /// (`allow_ffi`, never `is_external`): it already links C that reads raw memory. A pure package
-/// and every external `.blood/pkgs/*` dependency, `allow_ffi` edge or not, never may. A definition
+/// and every external `.blood/pkgs/*` dependency, `allow_ffi` edge or not, never may. The source that the
+/// compiler renders for a Rust library may ask for it, as an `unsafe` function of Rust does: only the local
+/// package that links the library uses it, and that opens it or not. A definition
 /// with no manifest keeps the older rule: it may ask a caller for `std.Unsafe`, and no root of
 /// it holds one (`provide_unsafe_grant`).
 pub fn provide_unsafe_pkg_ok(env: Env) -> bool {
     if provide_platform_home(env) { return true }
     match env.pkg {
-        Option.Some(pkg) => pkg.allow_ffi && !pkg.is_external
+        Option.Some(pkg) => pkg.allow_ffi && (!pkg.is_external || pkg.trust is .RustImport)
         Option.None => true
     }
 }
@@ -579,8 +582,9 @@ priv fn provide_external_need_text(env: Env, service: blood.SlotPath, missing: u
 /// `test_deps`), stripping `Ffi`, its derived bits, and `Unsafe` at the checker boundary.
 /// `provide_pkg_ceiling` stays on `pkg.caps` so `provide` and entry ceilings never widen past
 /// handwritten code in the same file.
+/// The rendered source of a Rust library may ask for `Unsafe`: see [[provide_unsafe_pkg_ok]].
 priv fn provide_external_needs_ceiling(env: Env) -> u32 {
-    let base = provide_pkg_ceiling(env) ?? 0
+    let base = (provide_pkg_ceiling(env) ?? 0) | (if env.pkg is .Some(pkg) && pkg.allow_ffi && pkg.trust is .RustImport { blood.Cap.Unsafe.bit() } else { 0 })
     if env.writer_test_caps == 0 { return base }
     let barred = blood.widen_derived_caps(blood.Cap.Ffi.bit()) | blood.Cap.Unsafe.bit()
     let extra = env.writer_test_caps & ~barred

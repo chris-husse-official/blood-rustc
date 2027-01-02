@@ -29,7 +29,7 @@ priv fn data_types() -> str {
 
 priv fn data_view(functions: str) -> str {
     let stream = "\"stream\": {\"release\": \"__blood_demo__0release\", \"stack\": \"__blood_demo__0stack\", \"margin\": 70000}"
-    "{\"schema_version\": 10, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
+    "{\"schema_version\": ${blood.drive_core.RUST_VIEW_SCHEMA}, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [${data_types()}], \"functions\": [$functions], $stream, \"skipped\": []}"
 }
 
 priv fn data_fn(name: str, params: str, result: str, error: str) -> str {
@@ -162,17 +162,35 @@ priv fn Sent.write_Block_u8(mut to: Sent, value: [u8]) {
     assert r.source.contains("    std.rust.push_block<Point>(mut to.words, value)\n")
 }
 
+/// An array has no order in Blood, so as a key it is a list, of which the stream does not say how long it is.
+test "a_key_that_is_an_array_is_a_list" {
+    let key = "{\"kind\": \"vec\", \"of\": {\"kind\": \"u8\"}, \"flat\": false, \"len\": 2}"
+    let set = of("stream", "{\"kind\": \"set\", \"of\": $key, \"sorted\": true}")
+    let r = render(data_view(data_fn("turn", one_field("all", set), set, "null")))?
+    assert r.source.contains("std.BTreeSet<std.Vec<u8>>")
+    assert r.source.contains("""
+    let elements_in_rust: u64 = 2
+    assert value.len() == elements_in_rust
+    for one in value {
+""")
+    assert r.source.contains("    let len: u64 = 2\n")
+}
+
 /// A type of the crate can be called like what a list or a pair of others is called here.
 test "types_do_not_share_a_reader" {
     let rust_types: Vec<TypeUse> = [
-        .Named { name: "Vec_Point", of: [] }, .List { of: Box.new(.Named { name: "Point", of: [] }), flat: false }
-        .Named { name: "Block_u8", of: [] }, .List { of: Box.new(.Scalar("u8")), flat: true }
+        .Named { name: "Vec_Point", of: [] }, .List { of: Box.new(.Named { name: "Point", of: [] }), flat: false, len: .None }
+        .Named { name: "Block_u8", of: [] }, .List { of: Box.new(.Scalar("u8")), flat: true, len: .None }
         .Named { name: "unit", of: [] }, .Unit
+        .Named { name: "A_X.B", of: [] }, .Named { name: "A.X_B", of: [] }, .Named { name: "A_X_B", of: [] }, .Named { name: "A1B", of: [] }, .Named { name: "A.B", of: [] }
         .Tuple([.Named { name: "A_and_B", of: [] }, .Named { name: "C", of: [] }]), .Tuple([.Named { name: "A", of: [] }, .Named { name: "B_and_C", of: [] }])
-        .Option(Box.new(.Named { name: "Vec_Point", of: [] })), .Option(Box.new(.List { of: Box.new(.Named { name: "Point", of: [] }), flat: false }))
+        .Option(Box.new(.Named { name: "Vec_Point", of: [] })), .Option(Box.new(.List { of: Box.new(.Named { name: "Point", of: [] }), flat: false, len: .None }))
     ]
     let names: Set<str> = Set.new()
-    for type in rust_types { assert names.insert(stream_name(type)) }
+    for type in rust_types {
+        assert !stream_name(type).contains(".")
+        assert names.insert(stream_name(type))
+    }
 }
 
 test "streams_are_the_view's" {
@@ -182,9 +200,10 @@ test "streams_are_the_view's" {
     assert refusal(data_view(tree).replace("__blood_demo__0release", "__blood_demo__parse")).contains("two functions have the symbol")
     assert refusal(data_view(data_fn("parse", "", list_of(CHAR, false), "null"))).contains("a `std.Vec<std.text.Char>` crosses outside of a stream")
     assert refusal(data_view(data_fn("parse", "", of("stream", named_type("Gone")), "null"))).contains("Gone")
-    // An object is the business of the driver. This one says so, too, instead of rendering what cannot work.
-    let r = render(data_view(data_fn("all", "", of("stream", list_of(named_type("Rope"), false)), "null")))?
-    assert why_skipped(r, "all") == "sends the object `Rope` by value"
+    // Objects move with the list that they are in.
+    let r = render(data_view(data_fn("every", "", of("stream", list_of(named_type("Rope"), false)), "null")))?
+    assert r.skipped.is_empty()
+    assert r.source.contains("pub fn every() -> std.Vec<Rope> needs { Rust } {")
 }
 
 /// What a box holds gets a name in the body of the function, where a later parameter may have it, too.

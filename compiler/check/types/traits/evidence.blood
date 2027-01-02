@@ -141,7 +141,7 @@ priv fn evidence_depth_tr(env: Env, mut s: State, trait_: blood.SlotPath, tr: bl
                 }
             } else {
                 // A parameter meets std.Discard unless it is a bare `<linear T>`, and std.Clone under its own std.Copy bound.
-                // One that is `Clone` meets std.Ends by the impl for all that are.
+                // One that is `Clone` meets std.Ends and std.Duplicate by the impl for all that are.
                 if want.len() == 0 && blood.ends_trait_sig(tr) && call_param_cloneable(env, index, at)? {
                     let step = evidence_impl_step(env, mut s, trait_, tr, want, lookup_ty, w, at, depth, .Immediate)?
                     if step is .Rerun { s.index.need_rerun = true }

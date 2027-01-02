@@ -37,8 +37,8 @@ test "lists_that_rust_lends" {
     let page = demo_fn("Table", "page", demo_param("self", demo_table(false)), "\"result\": {\"kind\": \"option\", \"of\": {\"kind\": \"slice\", \"mut\": false, \"of\": ${demo_element("V")}}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let source = render(demo_view(TABLE, demo_elements(BOTH, page)))?.source
     assert source.contains("(this: Table<K, V>) -> std.Option<Rust.Values<V>> from { this } needs { Rust } {")
-    assert source.contains(".Some(Rust.Values { address: out[1], count: out[2], step: out[3], lender_0: lend_str(this, 0, 0) })")
-    assert source.contains("pub struct Rust.Values<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv count: u64\n    /// How many bytes one is after the other.\n    priv step: u64\n    priv lender_0: view str\n}")
+    assert source.contains(".Some(Rust.Values.lent<V>(lend_str(this, 0, 0), out[1], out[2], out[3]))")
+    assert source.contains("pub struct Rust.Values<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv count: u64\n    /// How many bytes one is after the other.\n    priv step: u64\n    /// Whether they are in a list of Blood's: what Rust got as an argument, it gives back so.\n    priv is_own: bool\n    priv lender_0: view str\n}")
     let both = render(demo_view("$TABLE, {\"name\": \"Values\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, page)))?
     assert both.skipped.is_empty() && both.source.contains("pub struct Rust.Values<T") && both.source.contains("pub struct Values {")
 }

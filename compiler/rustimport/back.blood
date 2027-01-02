@@ -1,0 +1,72 @@
+/// A function may give back a value that Blood has lent it: `fn larger<T: Ord>(a: &T, b: &T) -> &T`.
+///
+/// Rust has copies of the bits, which are gone after the call. So the word for such a borrow is either an address, as for any
+/// other, or says which argument it is, and which value of a list: see [[std.rust.is_of_argument]]. Then the caller gets the
+/// value that it has lent itself, as a view that is tied to the argument.
+///
+/// A function of its own finds it, for each such borrow in the result. What decodes the words has all of a call of it in
+/// `rest` but the last arguments, which are these words. Where Rust lends only what it has itself, that is the function in `std`.
+namespace blood.rustimport
+
+/// A call without its last arguments that finds what `part` lends, tied to `lender`. For anything but values of a type
+/// parameter it is the lender.
+priv fn finder(part: TypeUse, lender: str) -> str {
+    match part {
+        .Ref { mutable: false, to } if to.view() is .Element(_) => "std.rust.lent<${type_text(to.view())}, str>($lender"
+        .Slice { element, .. } if is_lent_values(part) => "$VALUES.lent<${type_text(element.view())}>($lender"
+        _ => lender.clone()
+    }
+}
+
+/// The name of the type parameter of which the parameter of type `type` lends values, and whether they are a list.
+priv fn lent_values_of(type: TypeUse) -> Option<(str, bool)> {
+    match type {
+        .Ref { mutable: false, to } => if to.view() is .Element(name) { .Some((name.clone(), false)) } else { .None }
+        .Slice { mutable: false, element } => if element.view() is .Element(name) { .Some((name.clone(), true)) } else { .None }
+        _ => .None
+    }
+}
+
+/// Whether the result may be the value that the `i`-th parameter lends.
+priv fn gives_back(f: Function, i: u64) -> bool { lent_values_of(f.params[i].type) is .Some((_, _)) && lends_to_result(f, i) }
+
+/// Says for each borrow in the result that may be one of the arguments what finds it. The parameters have their names already.
+pub fn Call.add_finders(mut call: Call, krate: Crate, f: Function, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
+    let parts = given_parts(krate, f.result)
+    if f.error is .Some(e) { parts.append_move(move given_parts(krate, e)) }
+    let n: u64 = 0
+    for part in parts {
+        let own = lifetimes_of(krate, part)?
+        if n < f.borrows.len() && lent_values_of(part) is .Some((name, are_many)) {
+            let name = Call.put_finder(mut call, krate, f, f.borrows[n], name, are_many, mut streaming)
+            if name.0 != "" { call.finders.push((n, name.0, name.1)) }
+        }
+        n += own
+    }
+}
+
+/// Writes the function that finds one value of the type parameter `name`, or `are_many`, among the arguments in `sources`.
+/// Gives a call of it, what stands in front of the lender and what behind, or nothing if it can be none of them.
+priv fn Call.put_finder(mut call: Call, krate: Crate, f: Function, sources: Vec<Source>, name: str, are_many: bool, mut streaming: Streaming) -> (str, str) {
+    let (params, from, arms, passed): (str, str, str, str) = ("", "", "", "")
+    let type = blood.print.escape_ident(name)
+    for s in sources {
+        let .Some((of, is_list)) = lent_values_of(f.params[s.param].type) else { continue }
+        // A value of another type parameter is none of these, and one value is no list: the driver refuses that.
+        if of != name || s.lifetime is .Some(_) || are_many && !is_list { continue }
+        let own = "a${s.param}"
+        params.push(if is_list { ", $own: [$type]" } else { ", $own: view $type" })
+        from.push(", $own")
+        passed.push(", ${call.called[s.param]}")
+        let found = if are_many { "$VALUES.own<$type>(lender, $own, std.rust.place_in_argument(at), count)" } else if is_list { "$own[std.rust.place_in_argument(at)]" } else { own.clone() }
+        arms.push("if std.rust.is_of_argument(at, ${s.param}) { $found }\n    else ")
+    }
+    if passed == "" { return ("", "") }
+    let finder = "${krate.apart}${streaming.apart}"
+    streaming.apart += 1
+    let parameter = for e in f.elements { if e.name == name { break element_parameter(e, TAKEN) } } else { type.clone() }
+    let (words, gives, other) = if are_many { (", count: u64, step: u64", "$VALUES<$type>", "$VALUES.lent<$type>(lender, at, count, step)") }
+        else { ("", "view $type from { lender$from }", "std.rust.lent<$type, str>(lender, at)") }
+    call.apart.push("\n/// What `${krate.name}::${rust_name(f)}` gives back of what it was lent.\npriv fn $finder<$parameter>(lender: view str$params, at: u64$words) -> $gives {\n    $arms{ $other }\n}\n")
+    ("$finder<$type>(", passed)
+}
