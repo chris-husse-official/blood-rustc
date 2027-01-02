@@ -470,7 +470,7 @@ priv fn api_self_type(read: K2Read, f: ApiItem) -> Option<str> {
     .None
 }
 
-fn exec_api(mut read: K2Read, want: str, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs, std.sys.Process } {
+priv fn exec_api(mut read: K2Read, want: str, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs, std.sys.Process } {
     let .Some(package) = api_package(read, want) else {
         return blood.diag.Rendered { text: "error: no package '$want' in this workspace; give its name or its folder\n", code: 1 }
     }
