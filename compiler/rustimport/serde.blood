@@ -1,4 +1,9 @@
-/// Functions of Rust for any type with `Serialize` or `Deserialize`, as functions for any type of Blood's own.
+/// Functions of Rust for any type with `Serialize` or `Deserialize`, as functions for any type of Blood's own: the direct
+/// way, for `T: Serialize` and `T: DeserializeOwned` that a function takes or gives, alone or in a list.
+///
+/// There is another way, for a type parameter with more in its bounds, or inside a generic of Rust's, such as an
+/// `IndexMap<K, V>`. Rust holds such a value as one that it cannot look into, and asks Blood for the words when it writes
+/// one: see `glue_source` in `glue.blood`, and `std/rust/any_serde.blood`.
 ///
 /// - The caller's type has `std.Serde`, which describes it. Rust keeps one description for each type and process, and
 ///   a call passes its number: Rust checks that, and all that it reads, and never sees how Blood lays out a value.
@@ -46,7 +51,10 @@ priv fn with_types(f: Function, type: TypeUse) -> TypeUse fails { RustImportFaul
         .Ref { mutable, to } => .Ref { mutable, to: Box.new(with_types(f, to.view())?) }
         .Option(some) => .Option { some: Box.new(with_types(f, some.view())?) }
         .Tuple(parts) => .Tuple([with_types(f, part)? for part in parts])
-        _ => type.clone()
+        .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ordering | .Bound(_)
+            | .Parts { .. } | .Named { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Stream(_) | .Char
+            | .Duration | .List { .. } | .Boxed(_) | .Outcome { .. } | .Array { .. } | .Map { .. }
+            | .Set { .. } | .Closure(_) => type.clone()
     }
 }
 
@@ -81,7 +89,10 @@ priv fn put_value_names(type: TypeUse, mut names: Vec<str>) {
         }
         .Option(some) => put_value_names(some.view(), mut names)
         .Tuple(parts) => for part in parts { put_value_names(part, mut names) }
-        _ => ()
+        .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ref { .. } | .Ordering
+            | .Bound(_) | .Parts { .. } | .Named { .. } | .Element(_) | .ElementList(_) | .Rows(_)
+            | .Stream(_) | .Char | .Duration | .List { .. } | .Boxed(_) | .Outcome { .. } | .Array { .. }
+            | .Map { .. } | .Set { .. } | .Closure(_) => ()
     }
 }
 

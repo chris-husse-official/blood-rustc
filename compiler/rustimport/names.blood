@@ -1,0 +1,156 @@
+/// The names in the source: what Rust calls a thing where Blood can, and otherwise one that nothing else has.
+namespace blood.rustimport
+
+/// The service in the rendered namespace: `needs { geom.Rust }`. Named alike for every crate, so that it
+/// doesn't change with the types a crate exposes. All modules of a crate share it.
+priv const SERVICE: str = "Rust"
+
+/// What Blood adds to the types of the crate never has a name that the crate could have as well, because it is always inside of
+/// something: what belongs to a type is inside of that, `Entry.Variant`, and everything else inside of the service, `Rust.Place`.
+/// No type of Rust's has types inside of it, and no module of Rust's has the name of a type beside it. So the crate may call its
+/// own types and modules whatever it likes, but `Rust`.
+priv fn inside(owner: str, name: str) -> str { "$owner.$name" }
+
+/// `wanted`, or the first of `wanted_`, `wanted__`, .. that isn't taken. It is taken afterwards.
+priv fn fresh(mut taken: Set<str>, wanted: str) -> str {
+    let name = wanted.clone()
+    while taken.contains(name) { name.push("_") }
+    taken.insert(name.clone())
+    name
+}
+
+/// The same for a name that bodies use.
+priv fn head(mut taken: Set<str>, mut heads: Set<str>, wanted: str) -> str {
+    let name = fresh(mut taken, wanted)
+    heads.insert(name.clone())
+    name
+}
+
+priv fn need_name(name: str) fails { LeftOut } {
+    if !blood.codec.nominal_ident_ok(name) { fail LeftOut { why: "`$name` cannot be a name in Blood" } }
+}
+
+/// The same for a name inside of another one.
+priv fn need_path(path: str) fails { LeftOut } {
+    for name in path.split(".") { need_name(name)? }
+}
+
+/// `name` without the `r#` that lets it be a name.
+priv fn plain_name(name: str) -> str { blood.codec.normalize_raw_ident_path(name) }
+
+/// `list` between `<` and `>`, and nothing if it is empty.
+priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${std.text.join(list, ", ")}>" } }
+
+priv fn type_at(index: Map<str, u64>, name: str) -> u64 fails { RustImportFault } {
+    match index.lookup(name) {
+        .Some(i) => i
+        .None => fail bad_view("the type `$name` is not among its types")
+    }
+}
+
+// ---- modules
+
+/// Adds what `path` begins with, if it has a dot.
+priv fn put_scope(path: str, mut scopes: Set<str>) {
+    let end = path.find(".") ?? return
+    let _ = scopes.insert(path[..end].clone())
+}
+
+/// `path` as a part of a name.
+priv fn word_of(path: str) -> str { plain_name(path).replace(".", "_") }
+
+/// `path` as Rust writes it.
+priv fn rust_path(path: str) -> str { path.replace(".", "::") }
+
+/// `path` where the source declares it. Blood takes a name without a dot for one of the crate's namespace, and so it does with a
+/// path that begins with a capital letter, as `Tree.Ref`. Any other path with a dot would be outside of it.
+priv fn declared(krate: Crate, path: str) -> str {
+    blood.print.escape_path(if path.contains(".") && !std.text.is_ascii_upper(path.byte(0)) { "${krate.name}.$path" } else { path.clone() })
+}
+
+/// Whether Blood uses `name` itself where a type or a module has its name.
+priv fn is_builtin(name: str) -> bool {
+    blood.codec.scalar_spelled(name) is .Some(_) || ["bool", "str", "std", SERVICE].any({ own => name == own })
+}
+
+/// Whether the source can have a namespace for `module`.
+priv fn need_module(module: str) fails { LeftOut } {
+    if module == "" { return }
+    for part in module.split(".") {
+        need_name("_$part")?
+        if is_builtin(part) { fail LeftOut { why: "is in a module called `$part`, a name that Blood uses itself" } }
+    }
+}
+
+// ---- functions and wrappers
+
+/// The function's name in Rust, without the crate.
+priv fn rust_name(f: Function) -> str {
+    rust_path(match f.owner { .Some(owner) => "$owner.${f.name}", .None => in_module(f.module, f.name) })
+}
+
+/// The symbol without what all symbols of the crate start with, and `""` if it isn't one of them.
+priv fn symbol_rest(krate: str, symbol: str) -> str {
+    let prefix = "__blood_${krate}__"
+    if symbol.starts_with(prefix) { symbol[prefix.len()..].clone() } else { "" }
+}
+
+/// The same for a wrapper that a library has once, for all its crates: what every such symbol ends in, `0release` for example.
+/// In an import it starts with the name of the library, which is none of the crates.
+priv fn shared_rest(krate: str, symbol: str) -> str {
+    let own = symbol_rest(krate, symbol)
+    if own != "" { return own }
+    let parts = (try std.text.split_once((try symbol.strip_prefix("__blood_")).ok() ?? "", "__")).ok() ?? return ""
+    if parts.after.starts_with("0") { parts.after.clone() } else { "" }
+}
+
+/// The wrapper's name in the service: its symbol without what all symbols of the crate start with.
+priv fn op_name(krate: Crate, symbol: str) -> str fails { RustImportFault } {
+    wrapper_name(krate, symbol, symbol_rest(krate.name, symbol))?
+}
+
+/// The same for a wrapper that the crates of a library share.
+priv fn shared_name(krate: Crate, symbol: str) -> str fails { RustImportFault } {
+    wrapper_name(krate, symbol, shared_rest(krate.name, symbol))?
+}
+
+priv fn wrapper_name(krate: Crate, symbol: str, rest: str) -> str fails { RustImportFault } {
+    // Of the functions that Rust's crate doesn't have itself.
+    let op = if rest.starts_with("0") { "op$rest" } else { rest }
+    if !blood.codec.nominal_ident_ok(op) { fail bad_view("the symbol `$symbol` is not one of `${krate.name}`") }
+    op
+}
+
+/// The name by which the source declares `f`: as a method of its type, or of what Rust lends of one.
+priv fn function_path(krate: Crate, f: Function, by: Shared) -> str {
+    let .Some(owner) = f.owner else { return declared(krate, in_module(f.module, f.name)) }
+    let of = match by { .Ref => ref_name(owner), .Mut => mut_name(owner), _ => owner.clone() }
+    "${declared(krate, of)}${blood.print.escape_path("T.${f.name}")[1..]}"
+}
+
+/// Whether the function can keep its name.
+priv fn need_function_name(krate: Crate, f: Function) fails { RustImportFault, LeftOut } {
+    need_name(f.name)?
+    if blood.resolve.item_copy_word(f.name) != "" {
+        fail LeftOut { why: with_advice(krate.is_import, "Blood keeps the name `${f.name}` for itself", "expose it through a free function with another name") }
+    }
+    let .Some(owner) = f.owner else {
+        need_module(f.module)?
+        if krate.heads.contains(in_module(f.module, f.name)) { fail LeftOut { why: if krate.is_import { "has the name of a type" } else { "has the name of an exposed type" } } }
+        return
+    }
+    if krate.heads.contains(inside(owner, f.name)) { fail LeftOut { why: "has the name of a type that Blood puts inside of `$owner`" } }
+    let known = krate.known(owner)?
+    match known.def.kind {
+        .Object { .. } if f.name == "release" => {
+            fail LeftOut { why: with_advice(krate.is_import, "`release` is the name of Blood's own way to drop a `$owner`", "expose it through a free function") }
+        }
+        .Object { .. } if f.name == "as_ref" && known.is_lent => {
+            fail LeftOut { why: with_advice(krate.is_import, "`as_ref` is the name of Blood's own way to a `${ref_name(owner)}`", "expose it through a free function") }
+        }
+        .Enum { variants } => for v in variants {
+            if v.name == f.name { fail LeftOut { why: "has the name of a variant of `$owner`" } }
+        }
+        _ => ()
+    }
+}

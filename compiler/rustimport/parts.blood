@@ -1,0 +1,86 @@
+/// Enums whose variants hold objects or borrows, as what a function of Rust's gives: `enum Entry { Occupied(Occ), Vacant(Vac) }`.
+///
+/// Such an enum is an object that its method `take` takes apart. The type that this gives is an enum of Blood's with a type
+/// parameter for each part. In words it is the number of the variant, and then the fields as in a tuple; an object among
+/// them is in a slot of its own.
+namespace blood.rustimport
+
+/// What is borrowed in the fields of all variants: see [[lent_parts]].
+priv fn parts_lent(variants: Vec<Variant>) -> Vec<TypeUse> {
+    let all: Vec<TypeUse> = []
+    for part in held_fields(variants) { all.append_move(move lent_parts(part.type)) }
+    all
+}
+
+/// The same with the objects: see [[given_parts]].
+priv fn parts_given(krate: Crate, variants: Vec<Variant>) -> Vec<TypeUse> {
+    let all: Vec<TypeUse> = []
+    for part in held_fields(variants) { all.append_move(move given_parts(krate, part.type)) }
+    all
+}
+
+/// The enum with the type of each part.
+priv fn parts_text(name: str, variants: Vec<Variant>) -> str { "${blood.print.escape_path(name)}${angled([result_text(f.type) for f in held_fields(variants)])}" }
+
+/// As many as the largest variant needs, and one for its number.
+priv fn parts_words(krate: Crate, variants: Vec<Variant>) -> u64 {
+    let most: u64 = 0
+    for v in variants {
+        let sum: u64 = 0
+        for f in v.fields { sum += words_of(krate, f.type) }
+        most = std.num.max(most, sum)
+    }
+    1 + most
+}
+
+priv fn parts_decoded(krate: Crate, variants: Vec<Variant>, words: str, base: str, offset: u64, rest: [str]) -> str fails { RustImportFault } {
+    let (arms, lent): (Vec<str>, u64) = ([], 0)
+    for number in 0..variants.len() {
+        let fields = variants[number].fields
+        let (values, at): (Vec<str>, u64) = ([], offset + 1)
+        for f in fields {
+            let own = given_parts(krate, f.type).len()
+            values.push(decoded(krate, f.type, words, base, at, rest[lent..lent + own])?)
+            at += words_of(krate, f.type)
+            lent += own
+        }
+        arms.push("${if number + 1 == variants.len() { "_" } else { "$number" }} => ${variant_name(variants[number])}${fields_text(fields, { _, i => values[i].clone() })}")
+    }
+    "match $words[${word_at(base, offset)}] { ${std.text.join(arms, ", ")} }"
+}
+
+/// The opaque types in it: see [[need_result]].
+priv fn need_parts(krate: Crate, variants: Vec<Variant>) -> Vec<Known> fails { RustImportFault, LeftOut } {
+    let all: Vec<Known> = []
+    for f in held_fields(variants) {
+        all.append_move(move need_result(krate, f.type)?)
+        for lent in lent_parts(f.type) {
+            if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a variant: it has to cross alone" } }
+        }
+    }
+    all
+}
+
+/// The type that only `f` gives: what the variants of an enum of Rust's hold. Each part is a type parameter, as in
+/// `std.Option`: then a `match` outside of this source may take it apart, and it has to be used if a part has to.
+priv fn put_parts(krate: Crate, f: Function, name: str, variants: Vec<Variant>, mut source: str) fails { LeftOut } {
+    if variants.is_empty() { fail LeftOut { why: "is an enum without variants, which Blood does not have" } }
+    need_path(name)?
+    let parameters = ["T$i" for i in 0..held_fields(variants).len()]
+    source.push("\n/// What a `${krate.name}::${rust_path(f.owner ?? "")}` is.\npub enum ${declared(krate, name)}${angled(parameters)} {\n")
+    let before: u64 = 0
+    for v in variants {
+        need_name(v.name)?
+        if blood.resolve.item_copy_word(v.name) != "" { fail LeftOut { why: "has the variant `${v.name}`, a name that Blood keeps for itself" } }
+        source.push("    ${blood.print.escape_ident(v.name)}${fields_text(v.fields, { _, i => "T${before + i}" })}\n")
+        before += v.fields.len()
+    }
+    source.push("}\n")
+}
+
+/// The fields of all variants.
+priv fn held_fields(variants: Vec<Variant>) -> Vec<Field> {
+    let all: Vec<Field> = []
+    for v in variants { all.append_cloned(v.fields) }
+    all
+}

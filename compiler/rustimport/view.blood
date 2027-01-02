@@ -37,10 +37,6 @@ priv struct View {
     priv exact: Vec<Exact>
 }
 
-/// A type of Blood that is one of Rust's, too. Its values are kept as that, and `size` stands for it where a call says how
-/// many words a value has.
-priv struct Exact { priv type: str, priv size: u64 }
-
 /// The symbols of the wrappers that say which number the description of a type has, and that take a new one.
 priv struct Values { priv shape: str, priv describe: str }
 
@@ -206,13 +202,17 @@ priv fn Reader.named(r: Reader, krate: str, path: str) -> str {
 /// What the name of a hidden type has behind its crate, and no path in Blood has.
 priv const HIDDEN: str = "::"
 
-/// The paths in modules at which the crate has a type: one of its own, or one that comes with a function.
+/// The paths with a dot at which the crate has a type: one in a module, and one that Blood puts inside of an object or that comes
+/// with a function. In the crate nothing else can be there, but the path of another crate's type can begin with the same names.
 priv fn own_paths(view: View) -> Set<str> {
     let paths: Set<str> = Set.new()
-    for t in view.types { if t.name.contains(".") { paths.insert(t.name.clone()) } }
+    for t in view.types {
+        if t.name.contains(".") { paths.insert(t.name.clone()) }
+        if t.kind is .Object { .. } { for name in [ref_name(t.name), mut_name(t.name), any_name(t.name)] { paths.insert(name.clone()) } }
+    }
     for f in view.functions {
-        if f.start is .Some(start) && start.type.contains(".") { paths.insert(start.type.clone()) }
-        if f.result is .Parts { name, .. } && name.contains(".") { paths.insert(name.clone()) }
+        if f.start is .Some(start) { paths.insert(start.type.clone()) }
+        if f.result is .Parts { name, .. } { paths.insert(name.clone()) }
     }
     paths
 }
@@ -277,12 +277,7 @@ priv fn read_whole_view(text: str, own: str, hiding: Set<str>) -> View fails { R
     let exact: Vec<Exact> = []
     if view.opt_field("exact")? is .Some(all) {
         let list = all
-        while list.next_elem()? is .Some(e) {
-            let one = Exact { type: e.field("type")?.as_str()?, size: e.field("size")?.as_u64()? }
-            // Each is a byte in what a call says.
-            if blood.codec.scalar_spelled(one.type) is .None || one.size > 255 { fail bad_view("the exact type `${one.type}` of size ${one.size}") }
-            exact.push(move one)
-        }
+        while list.next_elem()? is .Some(e) { exact.push(read_exact(e)?) }
     }
     let operations: Option<Operations> = match view.opt_field("operations")? {
         .Some(o) => .Some(Operations {
@@ -392,16 +387,20 @@ priv fn leaf_of(path: str) -> str { match try std.text.rsplit_once(path, ".") { 
 /// `name` in `module`.
 priv fn in_module(module: str, name: str) -> str { if module == "" { name.clone() } else { "$module.$name" } }
 
+/// The whole path of a type that Blood adds for a function in `module`, or for a method of a type there. One inside of a type
+/// is where that is, `flat.Tree.StartedFetch`, and a crate has one service for all modules: `Rust.flat.StartedNap`.
+priv fn inside_of_module(module: str, type: str) -> str {
+    let prefix = "$SERVICE."
+    if module != "" && type.starts_with(prefix) { inside(inside(SERVICE, module), type[prefix.len()..]) } else { in_module(module, type) }
+}
+
 /// A name for the storage of each type, next to it. Every crate of a library works out the same ones for another crate: they
 /// depend on nothing but that crate's view.
 priv fn raw_names(types: Vec<TypeDef>, functions: Vec<Function>) -> Map<str, str> {
     let taken: Set<str> = Set.new()
     // A hidden type has its name there.
     for t in types { taken.insert(t.name.replace(HIDDEN, ".")) }
-    for f in functions {
-        if f.owner is .None { taken.insert(in_module(f.module, f.name)) }
-        if f.start is .Some(start) { taken.insert(start.type.clone()) }
-    }
+    for f in functions { if f.owner is .None { taken.insert(in_module(f.module, f.name)) } }
     let raws: Map<str, str> = Map.new()
     for t in types { raws.insert(t.name.clone(), fresh(mut taken, "${t.name}Raw")) }
     raws
@@ -412,6 +411,15 @@ priv fn read_name(c: std.json.Cursor) -> str fails { RustImportFault, std.json.B
     let name = c.field("name")?.as_str()?
     if !is_rust_name(name) { fail bad_view("`$name` is not a Rust name") }
     name
+}
+
+/// The name of a type that Blood adds: two names, as it is always inside of something, see [[inside]]. The module that this is
+/// in comes with the function: [[inside_of_module]].
+priv fn read_inside(c: std.json.Cursor, field: str) -> str fails { RustImportFault, std.json.Bad } {
+    let path = c.field(field)?.as_str()?
+    let names = path.split(".")
+    if names.len() != 2 || names.any({ name => !is_rust_name(name) }) { fail bad_view("`$path` is not a name inside of a type") }
+    path
 }
 
 /// Whether Rust can have the name. Blood needs more: see `nominal_ident_ok`.
@@ -451,25 +459,6 @@ priv fn read_params(list: std.json.Cursor, r: Reader) -> Vec<Field> fails { Rust
     params
 }
 
-/// The scalar in Blood for one in Rust, and `""` if `name` is none.
-priv fn blood_scalar(name: str) -> str {
-    match name {
-        "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => name.clone()
-        // They cross with 64 bits on every target; the wrapper refuses a number that Rust's have no room for.
-        "usize" => "u64"
-        "isize" => "i64"
-        _ => ""
-    }
-}
-
-/// The element of a list that Rust gives away.
-priv fn read_element(c: std.json.Cursor) -> str fails { RustImportFault, std.json.Bad } {
-    let name = c.field("kind")?.as_str()?
-    let scalar = blood_scalar(name)
-    if scalar == "" { fail bad_view("a list of `$name`, and Rust only gives lists of scalars") }
-    scalar
-}
-
 priv fn read_variants(c: std.json.Cursor, r: Reader) -> Vec<Variant> fails { RustImportFault, std.json.Bad } {
     let variants: Vec<Variant> = []
     let list = c.field("variants")?
@@ -495,7 +484,7 @@ priv fn read_type_use(c: std.json.Cursor, r: Reader) -> TypeUse fails { RustImpo
         "ref" => .Ref { mutable: c.field("mut")?.as_bool()?, to: Box.new(read_type_use(c.field("to")?, r)?) }
         "option" => .Option { some: Box.new(read_type_use(c.field("of")?, r)?) }
         "bound" => .Bound { some: Box.new(read_type_use(c.field("of")?, r)?) }
-        "parts" => .Parts { name: c.field("name")?.as_str()?, variants: read_variants(c, r)? }
+        "parts" => .Parts { name: read_inside(c, "name")?, variants: read_variants(c, r)? }
         "closure" => .Closure { of: Box.new(read_closure(c, r)?) }
         "named" => .Named { name: r.named(c.opt_str("crate")? ?? r.of, c.field("name")?.as_str()?), of: read_names(c)? }
         "element" => .Element { name: read_name(c)? }
@@ -506,12 +495,7 @@ priv fn read_type_use(c: std.json.Cursor, r: Reader) -> TypeUse fails { RustImpo
         "duration" => .Duration
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?, r)?) }
         "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?, r)?), error: Box.new(read_type_use(c.field("error")?, r)?) }
-        "tuple" => {
-            let parts: Vec<TypeUse> = []
-            let list = c.field("parts")?
-            while list.next_elem()? is .Some(part) { parts.push(read_type_use(part, r)?) }
-            .Tuple { parts }
-        }
+        "tuple" => read_tuple(c, r)?
         "array" => .Array { of: Box.new(read_type_use(c.field("of")?, r)?), len: c.field("len")?.as_u64()? }
         "map" => .Map {
             key: Box.new(read_type_use(c.field("key")?, r)?), value: Box.new(read_type_use(c.field("value")?, r)?), sorted: c.field("sorted")?.as_bool()?
@@ -548,13 +532,12 @@ priv fn read_function(c: std.json.Cursor, r: Reader) -> Function fails { RustImp
         if module != "" { fail bad_view("`$name` is a method of `$type`, and in the module `$module`") }
         owner = .Some(r.named(r.of, type))
     } else if r.of != r.own { module = in_module(r.of, module) }
-    // What a function declares for itself is next to it, or to its type.
-    let place = match owner { .Some(type) => module_of(type), .None => module.clone() }
+    let home = match owner { .Some(type) => module_of(type), .None => module.clone() }
     let result = read_type_use(c.field("result")?, r)?
-    if result is .Parts { name: type, variants } { result = .Parts { name: in_module(place, type), variants: variants.clone() } }
+    if result is .Parts { name: type, variants } { result = .Parts { name: inside_of_module(home, type), variants: variants.clone() } }
     let called = c.opt_field("async")?
     let start: Option<Start> = match called {
-        .Some(a) => match a.opt_field("start")? { .Some(s) => .Some(read_start(s, place)?), .None => .None }
+        .Some(a) => match a.opt_field("start")? { .Some(s) => .Some(read_start(s, home)?), .None => .None }
         .None => .None
     }
     Function {
@@ -579,15 +562,14 @@ priv fn read_module(c: std.json.Cursor) -> str fails { RustImportFault, std.json
     match c.opt_str("module")? { .Some(path) => read_path(move path)?, .None => "" }
 }
 
-/// `place` is the module for the type of the operation.
-priv fn read_start(c: std.json.Cursor, place: str) -> Start fails { RustImportFault, std.json.Bad } {
-    let type = c.field("type")?.as_str()?
-    if !is_rust_name(type) { fail bad_view("`$type` is not a Rust name") }
+/// `module` is the one with the function, or with its type.
+priv fn read_start(c: std.json.Cursor, module: str) -> Start fails { RustImportFault, std.json.Bad } {
+    let type = inside_of_module(module, read_inside(c, "type")?)
     let lent: Vec<u64> = []
     let list = c.field("lent")?
     while list.next_elem()? is .Some(i) { lent.push(i.as_u64()?) }
     let taken: Vec<u64> = []
     let list = c.field("taken")?
     while list.next_elem()? is .Some(i) { taken.push(i.as_u64()?) }
-    Start { type: in_module(place, type), symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent, taken }
+    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent, taken }
 }

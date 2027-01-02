@@ -183,7 +183,7 @@ test "a module's function takes a type of another module" {
     if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         assert_modules_run(r#"
-priv fn twice(p: geom.flat.PointRef) -> u64 needs { geom.Rust } { 2 * p.get() }
+priv fn twice(p: geom.flat.Point.Ref) -> u64 needs { geom.Rust } { 2 * p.get() }
 
 test "line" {
     provide { geom.Rust } {
@@ -345,12 +345,53 @@ test "names of a module that the source uses too" {
         }
         let said = c.command(.Check { names: [] })?
         std.r#test.assert_msg(said.code == 0, said.text)
-        // A type is called as the storage of an object of the other crate.
-        let own = "$SOLID_TYPES, {\"name\": \"geom.PointRaw\", \"kind\": \"struct\", \"fields\": [{\"name\": \"n\", \"type\": {\"kind\": \"u64\"}}]}"
-        let d = modules_checkout_with("namespace geomapp\nfn n(c: solid.Cube, p: solid.geom.PointRaw) -> u64 needs { solid.Rust } { c.volume() + p.n }\n", own, SOLID_FUNCTIONS)?
-        defer { std.os.remove_all(d.on_disk.dir) ?? () }
-        let said = d.command(.Check { names: [] })?
-        std.r#test.assert_msg(said.code == 0, said.text)
+        // A type is called as the storage of an object of the other crate, or as what Rust lends of one.
+        for type in ["geom.PointRaw", "geom.Point.Ref"] {
+            let own = "$SOLID_TYPES, {\"name\": \"$type\", \"kind\": \"struct\", \"fields\": [{\"name\": \"n\", \"type\": {\"kind\": \"u64\"}}]}"
+            let d = modules_checkout_with("namespace geomapp\nfn n(c: solid.Cube, p: solid.$type) -> u64 needs { solid.Rust } { c.volume() + p.n }\n", own, SOLID_FUNCTIONS)?
+            defer { std.os.remove_all(d.on_disk.dir) ?? () }
+            let said = d.command(.Check { names: [] })?
+            std.r#test.assert_msg(said.code == 0, said.text)
+        }
+    }
+}
+
+/// What Blood adds for a module is where the checker finds it, whatever the modules and the types are called: with a capital
+/// letter, without one, and as what Blood adds itself.
+test "names_inside_of_the_types_of_a_module" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = blood.drive.lc_quiet()
+        defer { blood.drive.lc_restore(quiet) }
+        for (module, type) in [("flat", "Point"), ("Flat", "point"), ("point", "Point"), ("Ref", "Any")] {
+            let c = modules_checkout("""
+namespace geomapp
+fn all(a: geom.$type.Ref, b: geom.$module.$type.Ref) -> u64 needs { geom.Rust } { a.get() + b.get() }
+fn naps(move a: geom.Rust.StartedNap, move b: geom.Rust.$module.deep.StartedNap, move c: geom.$module.$type.StartedFetch) -> u64 needs { geom.Rust } {
+    let _ = try geom.Rust.Pending.wait_any([a.pending(), b.pending(), c.pending()], .None)
+    a.wait()
+    b.cancel()
+    c.wait()
+}
+fn start(p: geom.$module.$type) -> u64 needs { geom.Rust } { naps(move geom.start_nap(), move geom.$module.deep.start_nap(), move p.start_fetch()) }
+
+""")?
+            defer { std.os.remove_all(c.on_disk.dir) ?? () }
+            for name in ["view.bview.json", "solid/view.bview.json"] {
+                let view = std.sys.Fs.read_text("${c.on_disk.repo}/rust-out/$name")?
+                if name == "view.bview.json" {
+                    let nap = demo_async(demo_fn("", "nap", "", demo_returns(UNIT)), "Rust.StartedNap", "[]")
+                    let deep = nap.replace("nap\"", "deep\"").replace("\"name\": \"deep\"", "\"module\": \"flat.deep\", \"name\": \"nap\"")
+                    let fetch = demo_async(demo_fn("flat.Point", "fetch", demo_param("self", demo_ref("flat.Point", false)), demo_returns(U64)), "Point.StartedFetch", "[0]").replace("flat.Point__", "flat__0Point__")
+                    view = view.replace("\"functions\": [", "\"functions\": [$nap, $deep, $fetch, ".replace("__blood_demo__", "__blood_geom__")).replace("\"skipped\": []", "\"skipped\": [], ${OPERATIONS.replace("__blood_demo__", "__blood_geom__")}")
+                }
+                // `Point` alone, behind a module and in front of what is inside of it.
+                view = view.replace("\"Point\"", "\"$type\"").replace("\"flat.Point\"", "\"flat.$type\"").replace("\"Point.", "\"$type.")
+                blood.drive.b2b_put(c.on_disk.repo, "rust-out/$name", view.replace("\"flat.", "\"$module."))
+            }
+            let said = c.command(.Check { names: [] })?
+            std.r#test.assert_msg(said.code == 0, "$module, $type: ${said.text}")
+        }
     }
 }
 

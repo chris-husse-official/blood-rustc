@@ -1,0 +1,140 @@
+/// Closures that Rust can keep after the call, or call on other threads: `impl Fn(A) -> R + 'static`.
+///
+/// - Such a closure has no environment: it captures nothing. What it needs is a state of its own, which goes over by value.
+///   Rust has it from then on, and drops it, so the callback gets its place as one more word.
+/// - The bounds of the Rust parameter are those of the state: see [[Call.add_state]].
+/// - How often Rust calls the closure says what it gets of its state: see [[Calls]].
+/// - Function and state become words, which the wrapper copies: [[std.rust.put_closure]]. A second callback ends the state.
+/// - A state that cannot just be dropped comes with a function that ends it, in a second form of the crate's function:
+///   see [[ending]].
+///
+/// What crosses when Rust calls it is the same as for a closure that is only lent: see `closures.blood`.
+namespace blood.rustimport
+
+/// A closure that Rust can keep after the call, or call on other threads. It captures nothing: what it needs is a state
+/// of its own, which Rust has and drops.
+@derive(Copy)
+priv struct Kept {
+    priv call: Calls
+    /// Rust may call it on another thread, and on several at once.
+    priv send: bool
+    priv sync: bool
+}
+
+/// How often a closure is called, and so what it gets of its state: all of it, the state to change, or a view.
+@derive(Copy)
+priv enum Calls { Once, Alone, Shared }
+
+/// What the view says of it, if the closure `c` is one.
+priv fn read_kept(c: std.json.Cursor) -> Option<Kept> fails { RustImportFault, std.json.Bad } {
+    match c.opt_field("kept")? {
+        .Some(k) => .Some(Kept { call: read_calls(c.field("call")?.as_str()?)?, send: k.field("send")?.as_bool()?, sync: k.field("sync")?.as_bool()? })
+        .None => .None
+    }
+}
+
+priv fn read_calls(call: str) -> Calls fails { RustImportFault } {
+    match call {
+        "fn_once" => .Once
+        "fn_mut" => .Alone
+        "fn" => .Shared
+        _ => fail bad_view("a closure that is called as `$call`")
+    }
+}
+
+/// Adds the `i`-th parameter, which takes a closure that Rust keeps as `k` says.
+fn Call.add_kept_closure(mut call: Call, krate: Crate, c: Closure, k: Kept, i: u64, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
+    let name = call.called[i].clone()
+    let made = Call.open_literal(mut call, krate, c, mut streaming)?
+    // What Rust still has after the call, the state or what a `&mut` refers to, could be what the answer borrows: see
+    // [[Call.put_apart]].
+    let has_more = !(k.call is .Once) || made.gets_mut()
+    let is_number = c.error is .None && (c.result.type is .Unit || c.result.type is .Scalar(_))
+    let is_apart = answers_in_room(c) || has_more && !is_number
+    let names = Call.add_state(mut call, k, name, made.types, made.gives)
+    made.words.push(names.place.clone())
+    if !is_apart { made.lines.push("let ${names.run} = std.rust.function_of<${names.function}>(${names.place})") }
+    let all: Vec<str> = [lent_state(k, names, call.ends, mut made)]
+    all.append_cloned(made.passed)
+    Call.close_literal(mut call, krate, c, "${names.run}(${std.text.join(all, ", ")})", mut made)?
+    let context = "std.ffi.Ctx"
+    call.declared.push(declared_callback(krate, made, i))
+    call.declared.push("a${i}_end: (u64, $context) -> (), a${i}_end_context: $context, @ptr a${i}_state: [u64]")
+    let lines: Vec<str> = if is_apart { [Call.put_apart(mut call, krate, names, made, mut streaming)] } else { made.body() }
+    let end = "{ (${names.place}: u64, _: $context) -> () => std.rust.${if call.ends { "end_state" } else { "drop_state" }}<${names.type}>(${names.place}) }, $context.null()"
+    call.passed.push("${callback(krate, made, lines)}, $end, ${names.words}")
+}
+
+/// The argument for the state, and the lines around the call that it takes. `ends` if it comes with a function that ends it.
+priv fn lent_state(k: Kept, names: KeptNames, ends: bool, mut made: Literal) -> str {
+    let (state, place, of) = (names.state.clone(), names.place.clone(), names.type.clone())
+    let (stored, within) = if ends { ("std.rust.Ending<$of>", ".state") } else { (of.clone(), "") }
+    match k.call {
+        .Once => {
+            made.lines.push("let $state = std.rust.${if ends { "taken_ending" } else { "taken_state" }}<$of>($place)")
+            "move $state"
+        }
+        .Alone => {
+            made.lines.push("let $state = std.rust.borrow_value<$stored>($place)")
+            made.after.push("std.rust.return_value<$stored>($place, move $state)")
+            "mut $state$within"
+        }
+        // Rust keeps the state where it is until the call ends, and nothing that a closure gives can hold a borrow.
+        .Shared => "std.rust.lent<$stored, str>(\"\", $place)$within"
+    }
+}
+
+/// Puts the lines of the callback for a closure that Rust keeps into a function of their own, and gives the line that
+/// calls it.
+///
+/// What the closure gives holds nothing of the state that it was lent. The checker holds every closure to that where it is
+/// passed to a parameter of such a type, and believes it of a parameter only. It matters for what is moved to Rust as it
+/// is: a value of a type parameter, and an object of Rust's.
+priv fn Call.put_apart(mut call: Call, krate: Crate, names: KeptNames, made: Literal, mut streaming: Streaming) -> str {
+    let name = "${krate.apart}${streaming.apart}"
+    streaming.apart += 1
+    let body = "\n/// What Rust calls for a closure that it keeps.\npriv fn $name${angled(call.generics)}(${names.run}: ${names.function}"
+    for w in made.words { body.push(", $w: u64") }
+    body.push(") -> ${krate.reply} needs { $SERVICE } {\n")
+    for line in made.body() { body.push("    $line\n") }
+    body.push("}\n")
+    call.apart.push(body)
+    let types: Vec<str> = [g[..g.find(":") ?? g.len()].clone() for g in call.generics]
+    "std.rust.with_function<${names.function}, ${krate.reply}>(${names.place}) { ${names.run} => $name<${std.text.join(types, ", ")}>(${names.run}, ${std.text.join(made.words, ", ")}) }"
+}
+
+/// `f` once more, if Rust keeps a closure of its, for states that cannot just be dropped, like one with an object of
+/// Rust's. There, a function that ends the state comes with each.
+priv fn ending(f: Function) -> Option<Function> {
+    if !f.params.any({ p => p.type is .Closure(c) && c.view().kept is .Some(_) }) { return .None }
+    .Some(Function { name: "${f.name}_with_end", ends: true, ..f.clone() })
+}
+
+/// What the source calls the parts of a closure that Rust keeps.
+priv struct KeptNames { priv type: str, priv function: str, priv words: str, priv place: str, priv state: str, priv run: str }
+
+/// Adds the parameters for the closure `name` that Rust keeps, its state and its function, and moves both into words.
+///
+/// The bounds of the Rust parameter are those of the state. One that no thread but its own may have is `Pinned` or
+/// `Unshared` in Blood, and a borrow is not `Storable`. That Rust drops the state is why it cannot be `linear`, unless
+/// the caller says how it ends: see [[ending]].
+priv fn Call.add_state(mut call: Call, k: Kept, name: str, types: Vec<str>, gives: str) -> KeptNames {
+    let plain = plain_name(name)
+    let type = fresh(mut call.names, "State")
+    let (value, words) = (fresh(mut call.names, "${plain}_state"), fresh(mut call.names, "${plain}_words"))
+    let state = match k.call { .Once => "move $type", .Alone => "mut $type", .Shared => type.clone() }
+    let all: Vec<str> = [state]
+    all.append_cloned(types)
+    let function = "fn(${std.text.join(all, ", ")}) -> $gives"
+    call.generics.push("$type: ${if k.send { "std.Portable + " } else { "" }}${if k.sync { "std.Shareable + " } else { "" }}std.Storable${if call.ends { " + ?std.Discard" } else { "" }}")
+    call.params.push("move $value: $type")
+    if call.ends {
+        let end = fresh(mut call.names, "${plain}_end")
+        call.params.push("$end: fn(move $type)")
+        call.before.push("let $value = std.rust.ending<$type>(move $value, $end)")
+    }
+    call.params.push("$name: $function")
+    call.before.push("let $words: [u64; 16] = [0; 16]")
+    call.before.push("std.rust.put_closure<${if call.ends { "std.rust.Ending<$type>" } else { type.clone() }}, $function>(move $value, $name, mut $words)")
+    KeptNames { type, function, words, place: fresh(mut call.names, "place"), state: fresh(mut call.names, "state"), run: fresh(mut call.names, "run") }
+}

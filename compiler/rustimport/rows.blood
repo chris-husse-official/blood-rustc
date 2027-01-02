@@ -4,6 +4,8 @@
 /// one block of `malloc`, each as the words that one alone would have. Whoever gets the block frees it.
 namespace blood.rustimport
 
+priv fn rows_text(row: TypeUse) -> str { "std.Vec<${type_text(row)}>" }
+
 /// An expression for the list whose three words start at `offset`. In what Rust gives, the first word of the block is no
 /// part of a row.
 priv fn taken_rows(krate: Crate, row: TypeUse, words: str, base: str, offset: u64) -> str fails { RustImportFault } {
@@ -36,4 +38,9 @@ priv fn put_rows(mut names: Set<str>, krate: Crate, row: TypeUse, value: str, wo
         "$words[${word_at(base, offset + 2)}] = $count"
     ])
     lines
+}
+
+/// Fails if Blood can't take it: see [[need_result]].
+priv fn need_rows(krate: Crate, row: TypeUse) fails { RustImportFault, LeftOut } {
+    if need_result(krate, row)?.len() > 0 || !lent_parts(row).is_empty() { fail bad_view("a list of borrows or objects") }
 }

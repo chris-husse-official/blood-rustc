@@ -1,0 +1,35 @@
+/// `Option`: a value that may be absent is an `std.Option`.
+///
+/// - One of plain data is a word, 0 for `None`, and the words of the value.
+/// - An argument that holds an object or a borrow, as `Option<&T>`, `Option<&str>` or `Option<T>`, crosses as a `bool` and what
+///   the value alone would be, which Rust does not look at if there is none. The module of the value says what that is.
+/// - What the result borrows from such an argument is named before the call, since the value can be gone after it.
+namespace blood.rustimport
+
+priv fn option_decoded(krate: Crate, some: TypeUse, words: str, base: str, offset: u64, rest: [str]) -> str fails { RustImportFault } {
+    "if $words[${word_at(base, offset)}] == 0 { .None } else { .Some(${decoded(krate, some, words, base, offset + 1, rest)?}) }"
+}
+
+priv fn option_encoded(krate: Crate, some: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let lines: Vec<str> = ["if $value is .Some(some) {", "    $words[${word_at(base, offset)}] = 1"]
+    for line in encoded(krate, some, "some", words, base, offset + 1) { lines.push("    $line") }
+    lines.push("}")
+    lines
+}
+
+/// The same for one that holds a value of a type parameter: see [[moved_in]].
+priv fn option_moved_in(mut names: Set<str>, krate: Crate, some: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let held = fresh(mut names, "some")
+    let lines: Vec<str> = ["match move $value {", "    .Some($held) => {", "        $words[${word_at(base, offset)}] = 1"]
+    for line in moved_in(mut names, krate, some, held, words, base, offset + 1) { lines.push("        $line") }
+    lines.append_move(["    }", "    .None => ()", "}"])
+    lines
+}
+
+/// Adds the parameter `p`, an `Option` of `some`. `lends` says whether the result borrows from what it holds.
+pub fn Call.add_option(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
+    if holds_element(some) { call.add_element(krate, p.type, i) }
+    else if is_value_slice(some) { call.add_optional(krate, p, some, i, lends)? }
+    else if lends_element(some) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
+    else if is_optional(krate, some)? { call.add_optional(krate, p, some, i, lends)? } else { call.add_plain(krate, p, p.type, i)? }
+}

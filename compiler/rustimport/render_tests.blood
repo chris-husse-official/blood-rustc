@@ -3,7 +3,7 @@ namespace blood.rustimport
 
 /// A view of the crate `demo`. `types` and `functions` are the elements of its lists.
 priv fn demo_view(types: str, functions: str) -> str {
-    "{\"schema_version\": 9, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
+    "{\"schema_version\": 10, \"crate\": \"demo\", \"rustc\": \"\", \"target\": \"\", \"lib_digest\": \"\", \"sources\": [], \"types\": [$types], \"functions\": [$functions], \"skipped\": []}"
 }
 
 /// One function of `demo`, whose `result`, `error` and `borrows` are written as in the view.
@@ -370,30 +370,31 @@ test "renders_references_to_objects" {
     assert r.skipped.is_empty()
     assert r.source.contains("""
 @derive(std.Copy)
-pub struct RopeRef {
+pub struct Rope.Ref {
     priv cell: [i8]
     priv pin: std.Pinned
     priv lender_0: view str
 }
 """)
-    assert r.source.contains("pub fn Rope.part(this: Rope) -> std.Option<RopeRef> from { this } needs { Rust } {")
+    assert r.source.contains("pub fn Rope.part(this: Rope) -> std.Option<Rope.Ref> from { this } needs { Rust } {")
     assert r.source.contains("    if out[0] == 0 { .None } else { .Some(ref_Rope(lend_str(this, 0, 0), out[1])) }\n")
-    assert r.source.contains("pub fn RopeRef.part(this: RopeRef) -> std.Option<RopeRef> needs { Rust } {")
+    assert r.source.contains("pub fn Rope.Ref.part(this: Rope.Ref) -> std.Option<Rope.Ref> needs { Rust } {")
     assert r.source.contains("    let reply = Rust.Rope__part(mut out, this.cell)\n")
     assert r.source.contains("    if out[0] == 0 { .None } else { .Some(ref_Rope(this.lender_0, out[1])) }\n")
-    assert r.source.contains("pub fn RopeRef.same<T1: AnyRope + ?std.Discard>(this: RopeRef, other: T1) -> u64 needs { Rust } {")
-    assert r.source.contains("Rust.Rope__same(this.cell, AnyRope.shared(other))")
+    assert r.source.contains("pub fn Rope.Ref.same<T1: Rope.Any + ?std.Discard>(this: Rope.Ref, other: T1) -> u64 needs { Rust } {")
+    assert r.source.contains("Rust.Rope__same(this.cell, Rope.Any.shared(other))")
     // It may borrow from any of them.
-    assert r.source.contains("pub fn Rope.longest<T1: AnyRope + ?std.Discard>(this: Rope, other: T1) -> RopeRef needs { Rust } {")
+    assert r.source.contains("pub fn Rope.longest<T1: Rope.Any + ?std.Discard>(this: Rope, other: T1) -> Rope.Ref needs { Rust } {")
     assert r.source.contains("    ref_Rope(lent_by_both(lend_str(this, 0, 0), lend_str(other, 0, 0)), out[0])\n")
-    assert r.source.contains("pub fn Rope.clear(mut this: Rope)") && !r.source.contains("RopeRef.clear")
+    assert r.source.contains("pub fn Rope.clear(mut this: Rope)") && !r.source.contains("Rope.Ref.clear")
     // One wrapper for both.
     assert r.source.split("priv fn Rope__part(").len() == 2
-    let clash = "{\"name\": \"RopeRef\", \"kind\": \"inline\", \"size\": 8}"
-    let r = render(demo_view("$OPAQUE, $clash", demo_fn("Rope", "part", rope, demo_lent(part, ["0"]))))?
-    assert why_skipped(r, "Rope::part").contains("the crate has a type of that name")
-    // It is the only one of its name, and nothing makes the other one.
-    assert r.source.split("struct RopeRef {").len() == 2 && !r.source.contains("AnyRope")
+    // The crate may have a type of any name next to them, except that of the service.
+    let same = "{\"name\": \"RopeRef\", \"kind\": \"inline\", \"size\": 8}"
+    let r = render(demo_view("$OPAQUE, $same", demo_fn("Rope", "part", rope, demo_lent(part, ["0"]))))?
+    assert r.skipped.is_empty() && r.source.contains("pub struct Rope.Ref {") && r.source.contains("pub struct RopeRef {")
+    let r = render(demo_view("$OPAQUE, ${same.replace("RopeRef", "Rust")}", demo_fn("Rope", "part", rope, demo_lent(part, ["0"]))))?
+    assert why_skipped(r, "Rust").contains("Blood keeps the name `Rust`") && !r.source.contains("pub struct Rust {")
 }
 
 /// Rust keeps a `T` in a `Vec` at any address that suits a `T`, and all that have no bytes at the same one.
@@ -409,7 +410,7 @@ test "what_rust_lends_is_as_large_as_it_is" {
         let source = render(demo_view(object, std.text.join(functions, ", ")))?.source
         for part in [
             "\n@align(8) @repr(C)\npriv struct RopeRaw { priv bytes: [i8; $words] }\n"
-            "    RopeRef { cell: lend_RopeRaw(lender_0, address, $size), pin: std.Pinned {}, lender_0 }\n"
+            "    Rope.Ref { cell: lend_RopeRaw(lender_0, address, $size), pin: std.Pinned {}, lender_0 }\n"
             "    fn shared(x: Self) -> [i8] { lend_RopeRaw(x, x.slot[0], $size) }\n"
             "    fn shared(x: Self) -> [i8] { bytes_RopeRaw(x.cell.view_of()) }\n"
             "Rust.Rope__part(bytes_RopeRaw(this.cell.view_of()))\n"
@@ -453,17 +454,17 @@ test "renders_mutable_references_to_objects" {
     ]
     let r = render(demo_view(OPAQUE, std.text.join(functions, ", ")))?
     assert r.skipped.is_empty()
-    assert r.source.contains("pub linear struct RopeMut {\n    /// Where it is.\n    priv slot: [u64; 1]\n    priv pin: std.Pinned\n    priv lender_0: view str\n}\n")
-    assert r.source.contains("pub fn RopeMut.release(move this: RopeMut) {\n    let RopeMut { slot: _, pin: _, lender_0: _ } = move this }\n")
-    assert r.source.contains("pub fn Rope.part(mut this: Rope) -> std.Option<RopeMut> from { this } needs { Rust } {")
+    assert r.source.contains("pub linear struct Rope.Mut {\n    /// Where it is.\n    priv slot: [u64; 1]\n    priv pin: std.Pinned\n    priv lender_0: view str\n}\n")
+    assert r.source.contains("pub fn Rope.Mut.release(move this: Rope.Mut) {\n    let Rope.Mut { slot: _, pin: _, lender_0: _ } = move this }\n")
+    assert r.source.contains("pub fn Rope.part(mut this: Rope) -> std.Option<Rope.Mut> from { this } needs { Rust } {")
     assert r.source.contains("    if out[0] == 0 { .None } else { .Some(mut_Rope(lend_str(this, 0, 0), out[1])) }\n")
     // It lends itself, and not what it borrows. The checker has to see that it changes.
-    assert r.source.contains("pub fn RopeMut.part(mut this: RopeMut) -> std.Option<RopeMut> from { this } needs { Rust } {")
+    assert r.source.contains("pub fn Rope.Mut.part(mut this: Rope.Mut) -> std.Option<Rope.Mut> from { this } needs { Rust } {")
     assert r.source.contains("Rust.op0lent__Rope__part(mut out, mut this.slot)")
     assert r.source.contains("priv fn op0lent__Rope__part(@ptr mut out: [u64], @ptr mut a0: [u64]) -> Reply = \"__blood_demo__0lent__Rope__part\"")
-    assert r.source.contains("pub fn RopeMut.text(this: RopeMut) -> view str from { this } needs { Rust } {")
+    assert r.source.contains("pub fn Rope.Mut.text(this: Rope.Mut) -> view str from { this } needs { Rust } {")
     assert r.source.contains("Rust.Rope__text(mut out, lend_RopeRaw(this, this.slot[0], 12))")
-    assert r.source.contains("pub fn size<T0: AnyRope + ?std.Discard>(rope: T0)") && !r.source.contains("RopeRef")
+    assert r.source.contains("pub fn size<T0: Rope.Any + ?std.Discard>(rope: T0)") && !r.source.contains("Rope.Ref")
     for lent in ["__blood_demo__Rope__other", "__blood_demo__0lent__Rope__other"] {
         let wrong = refusal(demo_view(OPAQUE, demo_lent_fn("part", lent, demo_lent(some, ["0"]))))
         assert wrong == "bad view: `Rope::part` has no wrapper for a `self` that Rust lends"
@@ -490,7 +491,7 @@ pub fn text(x: std.Option<view str>) -> u64 needs { Rust } {
     assert r.source.contains("priv fn text(a0_some: bool, @ptr a0: [u8], a0_len: u64) -> Reply")
     assert r.source.contains("pub fn list(x: std.Option<[u64]>) -> u64 needs { Rust } {")
     assert r.source.contains("""
-pub fn shared(x: std.Option<RopeRef>) -> u64 needs { Rust } {
+pub fn shared(x: std.Option<Rope.Ref>) -> u64 needs { Rust } {
     let x_given = x is .Some(_)
     let x_cell: [i8] = if x is .Some(some) { some.cell } else { [] }
     let reply = Rust.shared(x_given, x_cell)
@@ -499,8 +500,8 @@ pub fn shared(x: std.Option<RopeRef>) -> u64 needs { Rust } {
     assert r.source.contains("""
 
 /// A `&` of it, for a function that takes one inside an `Option`.
-pub fn Rope.as_ref(this: Rope) -> RopeRef {
-    RopeRef { cell: bytes_RopeRaw(this.cell.view_of()), pin: std.Pinned {}, lender_0: lend_str(this, 0, 0) }
+pub fn Rope.as_ref(this: Rope) -> Rope.Ref {
+    Rope.Ref { cell: bytes_RopeRaw(this.cell.view_of()), pin: std.Pinned {}, lender_0: lend_str(this, 0, 0) }
 }
 
 """)
@@ -518,7 +519,7 @@ test "renders_optional_references" {
     let r = render(demo_view(WALK, same))?
     assert r.skipped.is_empty()
     assert r.source.contains("""
-pub fn same(x: std.Option<WalkRef>) -> view str needs { Rust } {
+pub fn same(x: std.Option<Walk.Ref>) -> view str needs { Rust } {
     let out: [u64; 2] = [0; 2]
     let x_given = x is .Some(_)
     let x_cell: [i8] = if x is .Some(some) { some.cell } else { [] }
@@ -529,7 +530,7 @@ pub fn same(x: std.Option<WalkRef>) -> view str needs { Rust } {
     assert r.source.contains("lender_0: lend_str(this, 0, 0), lender_1: this.lender_0, lender_2: this.lender_1 }\n")
     // The name is taken where it is needed, and only there.
     let own = demo_fn("Walk", "as_ref", demo_param("self", demo_ref("Walk", false)), demo_returns(U64))
-    assert why_skipped(render(demo_view(WALK, "$same, $own"))?, "Walk::as_ref").contains("a `WalkRef`")
+    assert why_skipped(render(demo_view(WALK, "$same, $own"))?, "Walk::as_ref").contains("a `Walk.Ref`")
     assert render(demo_view(WALK, own))?.skipped.is_empty()
 }
 
@@ -790,7 +791,7 @@ pub fn check() -> std.Result<(), u64> needs { Rust } {
 test "rejects_bad_schema" {
     let view = demo_view("", "")
     assert refusal(view) == "rendered"
-    assert refusal(view.replace("\"schema_version\": 9", "\"schema_version\": 10")) == "bad view: schema_version 10, and this Blood reads 9"
+    assert refusal(view.replace("\"schema_version\": 10", "\"schema_version\": 11")) == "bad view: schema_version 11, and this Blood reads 10"
     assert refusal("{").starts_with("bad view: ")
     assert refusal("$view x").starts_with("bad view: ")
     assert refusal(view.replace("\"functions\"", "\"function\"")).contains("`functions`")
@@ -894,10 +895,10 @@ test "reasons_in_an_import" {
     let bridge = demo_view(types, std.text.join(functions, ", "))
     let (by_hand, r) = (render(bridge)?, render(bridge.replace("\"sources\": [], ", ""))?)
     assert skipped_items(r) == skipped_items(by_hand)
-    assert why_skipped(by_hand, "Rope::as_ref") == "`as_ref` is the name of Blood's own way to a `RopeRef`: expose it through a free function"
+    assert why_skipped(by_hand, "Rope::as_ref") == "`as_ref` is the name of Blood's own way to a `Rope.Ref`: expose it through a free function"
     for (item, why) in [
         ("Rope::release", "`release` is the name of Blood's own way to drop a `Rope`"),
-        ("Rope::as_ref", "`as_ref` is the name of Blood's own way to a `RopeRef`"),
+        ("Rope::as_ref", "`as_ref` is the name of Blood's own way to a `Rope.Ref`"),
         ("Rope::clone", "Blood keeps the name `clone` for itself"),
         ("RopeRaw", "has the name of a type"),
         ("u64", "Blood uses this name itself"),
@@ -1038,9 +1039,9 @@ test "another_crate_lends_an_object" {
     let of = "{\"kind\": \"ref\", \"mut\": false, \"to\": {\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"Rope\"}}"
     let view = demo_view("", demo_fn("", "same", demo_param("rope", of), "\"result\": $of, \"error\": null, \"borrows\": [[{\"param\": 0}]]"))
     let source = render(view, [other.clone()])?.source
-    assert source.contains("\npub fn same<T0: geom.AnyRope + ?std.Discard>(rope: T0) -> geom.RopeRef from { rope } needs { Rust } {")
-    assert source.contains("\npriv fn ref_geom_Rope(lender_0: view str, address: u64) -> geom.RopeRef {")
-    assert !render(other)?.source.contains("RopeRef") && render(other, [view.clone()])?.source.contains("\npub struct RopeRef {")
+    assert source.contains("\npub fn same<T0: geom.Rope.Any + ?std.Discard>(rope: T0) -> geom.Rope.Ref from { rope } needs { Rust } {")
+    assert source.contains("\npriv fn ref_geom_Rope(lender_0: view str, address: u64) -> geom.Rope.Ref {")
+    assert !render(other)?.source.contains("Rope.Ref") && render(other, [view.clone()])?.source.contains("\npub struct Rope.Ref {")
 }
 
 test "crates_of_a_library_that_cannot_be_told_apart" {
@@ -1062,7 +1063,7 @@ test "a_type_at_the_path_of_another_crate_s" {
     let foreign: fn(str) -> str = { name => "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"$name\"}" }
     // Nothing needs the other one.
     let r = render(demo_view(own, demo_fn("", "own", "", demo_returns(demo_named("geom.Rope")))), [other.clone()])?
-    assert r.skipped.is_empty() && r.source.contains("\npub fn own() -> geom.Rope needs { Rust } {") && !r.source.contains("RopeRef")
+    assert r.skipped.is_empty() && r.source.contains("\npub fn own() -> geom.Rope needs { Rust } {") && !r.source.contains("Rope.Ref")
     let functions = std.text.join([
         demo_fn("", "own", "", demo_returns(demo_named("geom.Rope")))
         demo_fn("", "size", "", demo_returns(foreign("Size")))
@@ -1097,10 +1098,102 @@ test "a_type_at_the_path_of_another_crate_s_storage" {
     assert r.source.contains("struct demo.geom.RopeRaw {") && r.source.contains("\npub fn size() -> geom.Size needs { Rust } {")
 }
 
-/// The type of an operation is one of the crate's, too.
+/// What Blood adds for a function is a type of the crate, too.
 test "an_operation_at_the_path_of_another_crate_s_type" {
-    let start = demo_async(demo_fn("", "fetch", "", demo_returns(U64)), "Rope", "[]").replace("\"name\": \"fetch\"", "\"module\": \"geom\", \"name\": \"fetch\"")
-    let take = demo_fn("", "take", demo_param("rope", "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"Rope\"}"), demo_returns(UNIT))
-    let r = render(demo_operations("", "$start, $take"), [demo_view(OPAQUE, "").replace("demo", "geom")])?
-    assert skipped_items(r) == "take" && r.source.contains("struct demo.geom.Rope {")
+    let start = demo_async(demo_fn("geom.Rope", "fetch", demo_param("self", demo_ref("geom.Rope", false)), demo_returns(U64)), "Rope.StartedFetch", "[0]").replace("geom.Rope__", "geom__0Rope__")
+    let take = demo_fn("", "take", demo_param("one", "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"Rope.StartedFetch\"}"), demo_returns(UNIT))
+    let types = "{\"name\": \"Rope.StartedFetch\", \"kind\": \"inline\", \"size\": 8}"
+    let r = render(demo_operations(OPAQUE.replace("\"Rope\"", "\"geom.Rope\""), "$start, $take"), [demo_view(types, "").replace("demo", "geom")])?
+    assert skipped_items(r) == "take" && r.source.contains("struct demo.geom.Rope.StartedFetch {")
+    assert why_skipped(r, "take") == "uses the type `Rope.StartedFetch` of the crate `geom`, and this crate has a `geom.Rope.StartedFetch` of its own"
+}
+
+/// What Blood adds is inside of a type of the module, or of the one service that all modules share.
+test "what_blood_adds_for_a_module" {
+    let rope = demo_param("self", demo_ref("flat.Rope", false))
+    let nap = demo_async(demo_fn("", "nap", "", demo_returns(UNIT)), "Rust.StartedNap", "[]")
+    let parts = "{\"kind\": \"parts\", \"name\": \"Rope.Variant\", \"variants\": [{\"name\": \"Whole\", \"fields\": [{\"name\": \"0\", \"type\": ${demo_named("flat.Rope")}}]}, {\"name\": \"Gone\", \"fields\": []}]}"
+    let functions: Vec<str> = [
+        demo_fn("flat.Rope", "part", rope, demo_lent(demo_ref("flat.Rope", false), ["0"])),
+        demo_async(demo_fn("flat.Rope", "fetch", rope, demo_returns(U64)), "Rope.StartedFetch", "[0]"),
+        demo_fn("flat.Rope", "take", demo_param("self", demo_named("flat.Rope")), demo_returns(parts)),
+        nap.clone(),
+        nap.replace("\"name\": \"nap\"", "\"module\": \"flat\", \"name\": \"nap\"").replace("nap\"", "flat__nap\"").replace("\"name\": \"flat__nap\"", "\"name\": \"nap\""),
+    ]
+    let r = render(demo_operations("{\"name\": \"flat.Rope\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__flat__0Rope__drop\"}", std.text.join(functions, ", ").replace("flat.Rope__", "flat__0Rope__")))?
+    assert r.skipped.is_empty()
+    for part in [
+        "\npub struct demo.flat.Rope.Ref {"
+        "\npub trait demo.flat.Rope.Any {"
+        "\nimpl flat.Rope.Any for flat.Rope.Ref {"
+        "\npub fn demo.flat.Rope.Ref.part(this: flat.Rope.Ref) -> flat.Rope.Ref needs { Rust } {"
+        "\npriv fn ref_flat_Rope(lender_0: view str, address: u64) -> flat.Rope.Ref {"
+        "\npub linear struct demo.flat.Rope.StartedFetch {"
+        "\npub fn demo.flat.Rope.StartedFetch.wait(move this: flat.Rope.StartedFetch) -> u64 needs { Rust } {"
+        "\npub enum demo.flat.Rope.Variant<T0> {"
+        "\npub fn demo.flat.Rope.take(move this: flat.Rope) -> flat.Rope.Variant<flat.Rope> needs { Rust } {"
+        "\npub linear struct Rust.StartedNap {"
+        "\npub linear struct Rust.flat.StartedNap {"
+        "\npub fn demo.flat.start_nap() -> Rust.flat.StartedNap needs { Rust } {"
+    ] { std.r#test.assert_msg(r.source.contains(part), "no `$part` in\n${r.source}") }
+}
+
+/// In Rust no module is at the path of a type. So whatever the modules and their types are called, all of them are there, next
+/// to what Blood adds.
+test "modules_named_like_what_blood_adds" {
+    let inline: fn(str) -> str = { name => "{\"name\": \"$name\", \"kind\": \"inline\", \"size\": 8}" }
+    let part = demo_fn("Rope", "part", demo_param("self", demo_ref("Rope", false)), demo_lent(demo_ref("Rope", false), ["0"]))
+    let get = demo_elements(BOTH, demo_fn("Table", "get_mut", demo_param("self", demo_table(true)), "\"result\": {\"kind\": \"ref\", \"mut\": true, \"to\": ${demo_element("V")}}, \"error\": null, \"borrows\": [[{\"param\": 0}]]"))
+    for (name, declared) in [
+        ("rope.Ref", "demo.rope.Ref"), ("rope.Any", "demo.rope.Any"), ("Ref.Rope", "Ref.Rope"), ("RopeRef.Mut", "RopeRef.Mut"),
+        ("Place.Rope", "Place.Rope"), ("place.Place", "demo.place.Place"), ("Ref", "Ref"), ("rust.Place", "demo.rust.Place"),
+    ] {
+        let r = render(demo_view("$OPAQUE, $TABLE, ${inline(name)}", "$part, $get, ${demo_fn("", "own", "", demo_returns(demo_named(name)))}"))?
+        assert r.skipped.is_empty()
+        for text in ["\npub struct Rope.Ref {", "\npub struct Rust.Place<T", "\npub struct $declared {", "\npub fn own() -> $name needs"] {
+            std.r#test.assert_msg(r.source.contains(text), "no `$text` in\n${r.source}")
+        }
+    }
+    // Only `Rust` is taken, also as the name of a module, and nothing else is lost by it.
+    for name in ["Rust.Place", "Rust.StartedNap"] {
+        let nap = demo_async(demo_fn("", "nap", "", demo_returns(UNIT)), "Rust.StartedNap", "[]")
+        let r = render(demo_operations("$OPAQUE, $TABLE, ${inline(name)}", "$part, $get, $nap"))?
+        assert skipped_items(r) == name.replace(".", "::")
+        assert why_skipped(r, name.replace(".", "::")) == "is in a module called `Rust`, a name that Blood uses itself"
+        assert r.source.contains("\npub struct Rust.Place<T") && r.source.contains("\npub linear struct Rust.StartedNap {")
+    }
+}
+
+/// The path of a type can begin with the name of another crate. Then a type in a module can be where Blood puts what it adds to a
+/// type of that one.
+test "a_type_inside_of_another_crate_s" {
+    let foreign: fn(str) -> str = { name => "{\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"$name\"}" }
+    let lent: fn(str, bool) -> str = { name, mutable => "{\"kind\": \"ref\", \"mut\": $mutable, \"to\": {\"kind\": \"named\", \"crate\": \"geom\", \"name\": \"$name\"}}" }
+    let cube = "{\"name\": \"Cube\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__Cube__drop\"}"
+    let functions = std.text.join([
+        demo_fn("Cube", "rope", demo_param("self", demo_ref("Cube", false)), demo_lent(lent("Rope", false), ["0"]))
+        demo_fn("Cube", "rope_mut", demo_param("self", demo_ref("Cube", true)), demo_lent(lent("Rope", true), ["0"]))
+        demo_fn("", "maybe", demo_param("rope", "{\"kind\": \"option\", \"of\": ${lent("Rope", false)}}"), demo_returns(UNIT))
+        demo_fn("", "size", demo_param("rope", lent("Rope", false)), demo_returns(U64))
+        demo_fn("", "take", demo_param("rope", foreign("Rope")), demo_returns(UNIT))
+    ], ", ")
+    let other = demo_view(OPAQUE, "").replace("demo", "geom")
+    for (name, left_out) in [("Ref", "Cube::rope, maybe"), ("Mut", "Cube::rope_mut"), ("Any", "Cube::rope, Cube::rope_mut, maybe")] {
+        let view = demo_view("$cube, {\"name\": \"geom.Rope.$name\", \"kind\": \"inline\", \"size\": 8}", functions)
+        let r = render(view, [other.clone()])?
+        std.r#test.assert_msg(skipped_items(r) == left_out, "$name: ${skipped_items(r)}")
+        for item in left_out.split(", ") { assert why_skipped(r, item).contains("has a type of th") }
+        assert r.source.contains("\npub struct demo.geom.Rope.$name {")
+        // The crate that has the type has all that is added to it.
+        assert render(other, [view])?.skipped.is_empty()
+    }
+    // The other way round: the crate `geom` has a module `Rope`, and this one a type `geom::Rope`, or `geom`.
+    for (name, path) in [("geom.Rope", "Rope.Ref"), ("geom", "Ref")] {
+        let own = "{\"name\": \"$name\", \"kind\": \"object\", \"size\": 8, \"drop\": \"__blood_demo__own__drop\"}"
+        let part = demo_fn(name, "part", demo_param("self", demo_ref(name, false)), demo_lent(demo_ref(name, false), ["0"])).replace("geom.Rope__", "geom__0Rope__")
+        let view = demo_view(own, "$part, ${demo_fn("", "take", demo_param("x", foreign(path)), demo_returns(UNIT))}")
+        let r = render(view, [demo_view("{\"name\": \"$path\", \"kind\": \"inline\", \"size\": 8}", "").replace("demo", "geom")])?
+        assert skipped_items(r) == "take"
+        assert why_skipped(r, "take") == "uses the type `$path` of the crate `geom`, and this crate has a `geom.$path` of its own"
+    }
 }

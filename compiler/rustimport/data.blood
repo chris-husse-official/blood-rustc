@@ -1,0 +1,428 @@
+/// Data of any size: `Vec`, `Box`, maps and sets, and structs, enums, tuples, `Option`s and `Result`s that hold such. It
+/// crosses by value, in a stream: see `stream.blood`.
+///
+/// First what has to be known of such a type, then how a value of it is read and written. There a function for each
+/// question has one arm for each kind of type, and what that does is below, kind by kind: `.._from_stream` and
+/// `.._to_stream` where a value is read and written in place, `.._reader` and `.._writer` for the lines of a method.
+/// The driver's `parcel.rs` is the other side.
+namespace blood.rustimport
+
+// ---- what a type has in it
+
+/// Whether the values of a type are copied by `=`: they own nothing.
+priv fn is_copied(krate: Crate, type: TypeUse) -> bool {
+    match type {
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering => true
+        .Option(some) | .Bound(some) => is_copied(krate, some.view())
+        .Outcome { ok, error } => is_copied(krate, ok.view()) && is_copied(krate, error.view())
+        .Tuple(parts) => parts.all({ part => is_copied(krate, part) })
+        .Array { of, .. } => is_copied(krate, of.view())
+        // Ends: a type that holds itself does so in a list, a box or a map.
+        .Named { name, .. } => krate.index.lookup(name) is .Some(i) && plain_fields(krate.types[i].def).all({ f => is_copied(krate, f.type) })
+        .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ref { .. } | .Parts { .. } | .Element(_)
+            | .ElementList(_) | .Rows(_) | .Stream(_) | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. }
+            | .Closure(_) | .Value { .. } => false
+    }
+}
+
+/// Whether a value of `type` can be nested without an end.
+priv fn is_deep(krate: Crate, type: TypeUse) -> bool {
+    let seen: Set<str> = Set.new()
+    put_named(type, mut seen)
+    let next: Vec<str> = [name.clone() for name in seen.items_view()]
+    let at: u64 = 0
+    while at < next.len() {
+        at += 1
+        let .Some(i) = krate.index.lookup(next[at - 1]) else { continue }
+        if krate.types[i].def.is_recursive { return true }
+        let held: Set<str> = Set.new()
+        for f in plain_fields(krate.types[i].def) { put_named(f.type, mut held) }
+        for other in held.items_view() { if seen.insert(other.clone()) { next.push(other.clone()) } }
+    }
+    false
+}
+
+/// Every named type in `type`, outside of other named types.
+priv fn put_named(type: TypeUse, mut names: Set<str>) {
+    match type {
+        .Named { name, .. } => {
+            let _ = names.insert(name.clone())
+        }
+        .Option(some) => put_named(some.view(), mut names)
+        .List { of, .. } | .Boxed(of) | .Array { of, .. } | .Set { of, .. } | .Stream(of) => put_named(of.view(), mut names)
+        .Outcome { ok, error } => {
+            put_named(ok.view(), mut names)
+            put_named(error.view(), mut names)
+        }
+        .Tuple(parts) => for part in parts { put_named(part, mut names) }
+        .Map { key, value, .. } => {
+            put_named(key.view(), mut names)
+            put_named(value.view(), mut names)
+        }
+        .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ref { .. } | .Ordering
+            | .Bound(_) | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Char | .Duration
+            | .Closure(_) | .Value { .. } => ()
+    }
+}
+
+/// Leaves out each streamed type that holds one that is left out, until nothing changes.
+priv fn leave_out_holders(index: Map<str, u64>, mut types: Vec<Known>) fails { RustImportFault } {
+    let held: Vec<Vec<u64>> = []
+    for known in types {
+        let names: Set<str> = Set.new()
+        if known.def.is_streamed { for f in plain_fields(known.def) { put_named(f.type, mut names) } }
+        let places: Vec<u64> = []
+        for name in names.items_view() { places.push(type_at(index, name)?) }
+        held.push(places)
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..types.len() {
+            if types[i].left_out is .Some(_) { continue }
+            for at in held[i] {
+                if types[at].left_out is .None && is_plain(types[at].def) { continue }
+                let name = types[at].def.name
+                types[i].left_out = .Some(if is_plain(types[at].def) { uses_left_out(name) } else { "holds the object `$name`" })
+                changed = true
+                break
+            }
+        }
+    }
+}
+
+/// Fails if the source lacks a type that a value of `type` has. What a type of the crate holds was looked at before.
+priv fn need_streamed(krate: Crate, type: TypeUse) fails { RustImportFault, LeftOut } {
+    if krate.streams is .None { fail bad_view("a value crosses in a stream, and it has no `stream`") }
+    if krate.streams is .Some(StreamNames { stack: .None, .. }) && is_deep(krate, type) { fail bad_view("a type holds itself, and the `stream` has no `stack`") }
+    let names: Set<str> = Set.new()
+    put_named(type, mut names)
+    for name in names.items_view() {
+        if krate.types[type_at(krate.index, name)?].left_out is .Some(_) { fail LeftOut { why: uses_left_out(name) } }
+        if !is_plain(krate.types[type_at(krate.index, name)?].def) { fail LeftOut { why: "sends the object `$name` by value" } }
+    }
+}
+
+// ---- one arm for each kind
+
+/// What a type is called in the name of its reader and writer. Two types never have the same: a name of the crate that
+/// could be read as one of those made here has its length before it, which no name in Rust starts with.
+priv fn stream_name(type: TypeUse) -> str {
+    match type {
+        .Unit => "unit"
+        .Scalar(name) => name.clone()
+        .Char => "char"
+        .Duration => "duration"
+        .Ordering => "Ordering"
+        .Text | .OwnedText => "str"
+        .Named { name, .. } => if name.contains("_") || name.contains(".") || name.byte(0) >= 97 { "${name.len()}${name.replace(".", "__0")}" } else { name.clone() }
+        .Option(some) => "Option_${stream_name(some.view())}"
+        .List { of, flat } => "${if flat { "Block" } else { "Vec" }}_${stream_name(of.view())}"
+        .Boxed(of) => "Box_${stream_name(of.view())}"
+        .Outcome { ok, error } => "Result_${stream_name(ok.view())}_or_${stream_name(error.view())}"
+        .Tuple(parts) => "Tuple${parts.len()}_${std.text.join([stream_name(part) for part in parts], "_and_")}"
+        .Array { of, len } => "Array${len}_${stream_name(of.view())}"
+        .Map { key, value, sorted } => "${if sorted { "BTreeMap" } else { "Map" }}_${stream_name(key.view())}_to_${stream_name(value.view())}"
+        .Set { of, sorted } => "${if sorted { "BTreeSet" } else { "Set" }}_${stream_name(of.view())}"
+        .OwnedList { element } => "Block_$element"
+        .Stream(of) => stream_name(of.view())
+        .Bound(_) | .Slice { .. } | .Ref { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Value { .. } | .Closure(_) | .Parts { .. } => ""
+    }
+}
+
+/// An expression for the next value of the stream `from`.
+fn Streaming.reading(mut s: Streaming, type: TypeUse) -> str {
+    match type {
+        .Unit => "()"
+        .Scalar(name) => scalar_of_word(name, "from.word()")
+        // Traps if it is no character.
+        .Char => "std.text.Char(from.word().to_u32())"
+        .Duration => "std.time.Duration { ns: from.word().to_i64() }"
+        .Ordering => "match from.word() { 0 => .Less, 1 => .Equal, _ => .Greater }"
+        .OwnedText => "from.text()"
+        .Option(some) => option_from_stream(mut s, some.view())
+        .Outcome { ok, error } => outcome_from_stream(mut s, ok.view(), error.view())
+        .Boxed(of) => box_from_stream(mut s, of.view())
+        .Tuple(parts) => tuple_from_stream(mut s, parts)
+        .Array { of, len } if !(of.view() is .Scalar(_)) => array_from_stream(mut s, of.view(), len)
+        // By a method of its own: see [[Streaming.reader]].
+        .Array { .. } | .List { .. } | .Map { .. } | .Set { .. } | .Named { .. } => "from.${s.want(type, .Read)}()"
+        // None of these stands in a stream.
+        .Text | .Slice { .. } | .OwnedList { .. } | .Ref { .. } | .Bound(_) | .Parts { .. } | .Element(_)
+            | .ElementList(_) | .Rows(_) | .Stream(_) | .Closure(_) | .Value { .. } => "from.${s.want(type, .Read)}()"
+    }
+}
+
+/// The lines of the method that reads a `type`.
+fn Streaming.reader(mut s: Streaming, krate: Crate, names: StreamNames, type: TypeUse) -> Vec<str> {
+    match type {
+        .List { of, flat } => if flat { block_reader(mut s, names, of.view()) } else { list_reader(mut s, of.view()) }
+        .Array { of, len } => array_reader(mut s, of.view(), len)
+        .Map { key, value, sorted } => map_reader(mut s, type, key.view(), value.view(), sorted)
+        .Set { of, sorted } => set_reader(mut s, type, of.view(), sorted)
+        .Named { name, .. } => plain_reader(mut s, krate, name)
+        // These are read in place.
+        .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ref { .. } | .Ordering
+            | .Option(_) | .Bound(_) | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Stream(_)
+            | .Char | .Duration | .Boxed(_) | .Outcome { .. } | .Tuple(_) | .Closure(_) | .Value { .. } => [s.reading(type)]
+    }
+}
+
+/// Adds the lines that write `value` to the stream `to`.
+priv fn writing(mut s: Streaming, type: TypeUse, value: str, to: str, mut lines: Vec<str>) {
+    match type {
+        .Unit => ()
+        .Scalar(name) => lines.push("$to.words.push(${scalar_word(name, value)})")
+        .Char => lines.push("$to.words.push($value.to_u64())")
+        .Duration => lines.push("$to.words.push($value.ns.to_u64())")
+        .Ordering => lines.push("$to.words.push(match $value { .Less => 0, .Equal => 1, .Greater => 2 })")
+        .OwnedText => lines.push("$to.text($value)")
+        .Boxed(of) => box_to_stream(mut s, of.view(), value, to, mut lines)
+        .Option(some) => option_to_stream(mut s, some.view(), value, to, mut lines)
+        // By a method of its own: see [[Streaming.writer]].
+        .Outcome { .. } | .Tuple(_) | .Array { .. } | .List { .. } | .Map { .. } | .Set { .. } | .Named { .. } => lines.push("$to.${s.want(type, .Write)}($value)")
+        // None of these stands in a stream.
+        .Text | .Slice { .. } | .OwnedList { .. } | .Ref { .. } | .Bound(_) | .Parts { .. } | .Element(_)
+            | .ElementList(_) | .Rows(_) | .Stream(_) | .Closure(_) | .Value { .. } => lines.push("$to.${s.want(type, .Write)}($value)")
+    }
+}
+
+/// The lines of the method that writes `value`, a `type`.
+fn Streaming.writer(mut s: Streaming, krate: Crate, type: TypeUse) -> Vec<str> {
+    let lines: Vec<str> = []
+    match type {
+        .Outcome { ok, error } => outcome_writer(mut s, ok.view(), error.view(), mut lines)
+        .Tuple(parts) => tuple_writer(mut s, parts, mut lines)
+        .List { of, flat } => if flat { block_writer(of.view(), mut lines) } else { list_writer(mut s, of.view(), mut lines) }
+        .Array { of, len } => array_writer(mut s, of.view(), len, mut lines)
+        .Map { key, value, .. } => map_writer(mut s, key.view(), value.view(), mut lines)
+        .Set { of, sorted } => set_writer(mut s, of.view(), sorted, mut lines)
+        .Named { name, .. } => plain_writer(mut s, krate, name, mut lines)
+        // These are written in place.
+        .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ref { .. } | .Ordering
+            | .Option(_) | .Bound(_) | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Stream(_)
+            | .Char | .Duration | .Boxed(_) | .Closure(_) | .Value { .. } => ()
+    }
+    lines
+}
+
+/// [[writing]] to `to`, with each line indented.
+fn Streaming.writing_in(mut s: Streaming, type: TypeUse, value: str, mut lines: Vec<str>, indent: str) {
+    let inner: Vec<str> = []
+    writing(mut s, type, value, "to", mut inner)
+    for line in inner { lines.push("$indent$line") }
+}
+
+// ---- lists, boxes, maps and sets
+
+/// A list whose elements are one block, laid out as in C, is copied in one piece.
+priv fn block_reader(mut s: Streaming, names: StreamNames, of: TypeUse) -> Vec<str> {
+    let element = type_text(of)
+    let _ = s.lent.insert(element.clone())
+    [
+        "let len = from.word()"
+        "let start = from.at"
+        "from.at = start + (len * std.mem.size_of<$element>() + 7) / 8"
+        "assert from.at <= from.words.len()"
+        "${lend_block(names, element)}(from, from.start + start * 8, len).to_vec()"
+    ]
+}
+
+priv fn block_writer(of: TypeUse, mut lines: Vec<str>) {
+    lines.push("to.words.push(value.len())")
+    lines.push("std.rust.push_block<${type_text(of)}>(mut to.words, value)")
+}
+
+/// Any other, element by element.
+priv fn list_reader(mut s: Streaming, of: TypeUse) -> Vec<str> {
+    let element = type_text(of)
+    [
+        "let len = from.word()"
+        "let list: std.Vec<$element> = std.Vec.with_capacity(len)"
+        "for _ in 0..len { list.push(${s.reading(of)}) }"
+        "list"
+    ]
+}
+
+priv fn list_writer(mut s: Streaming, of: TypeUse, mut lines: Vec<str>) {
+    lines.push("to.words.push(value.len())")
+    lines.push("for one in value {")
+    s.writing_in(of, "one", mut lines, "    ")
+    lines.push("}")
+}
+
+priv fn box_from_stream(mut s: Streaming, of: TypeUse) -> str {
+    "std.Box.new(${s.reading(of)})"
+}
+
+priv fn box_to_stream(mut s: Streaming, of: TypeUse, value: str, to: str, mut lines: Vec<str>) {
+    let (inside, is_list) = (type_text(of), of is .List { .. })
+    // The binding says what is looked at: of the expression alone the checker takes what the use expects. It is in a
+    // block of its own, because a parameter that is still to come may have its name.
+    lines.push("{")
+    lines.push("    let boxed: ${if of is .Scalar(_) { inside } else { "view $inside" }} = $value.view()")
+    let inner: Vec<str> = []
+    writing(mut s, of, if is_list { "boxed[..]" } else { "boxed" }, to, mut inner)
+    for line in inner { lines.push("    $line") }
+    lines.push("}")
+}
+
+priv fn map_reader(mut s: Streaming, type: TypeUse, key: TypeUse, value: TypeUse, sorted: bool) -> Vec<str> {
+    [
+        "let len = from.word()"
+        "let map: ${type_text(type)} = ${if sorted { "std.BTreeMap.new()" } else { "std.Map.with_capacity(len)" }}"
+        "for _ in 0..len {"
+        "    let key = ${s.reading(key)}"
+        "    map.insert(move key, ${s.reading(value)})"
+        "}"
+        "assert map.len() == len"
+        "map"
+    ]
+}
+
+priv fn map_writer(mut s: Streaming, key: TypeUse, value: TypeUse, mut lines: Vec<str>) {
+    lines.push("to.words.push(value.len())")
+    lines.push("value.for_each({ key, one =>")
+    s.writing_in(key, "key", mut lines, "    ")
+    s.writing_in(value, "one", mut lines, "    ")
+    lines.push("})")
+}
+
+priv fn set_reader(mut s: Streaming, type: TypeUse, of: TypeUse, sorted: bool) -> Vec<str> {
+    [
+        "let len = from.word()"
+        "let set: ${type_text(type)} = ${if sorted { "std.BTreeSet.new()" } else { "std.Set.with_capacity(len)" }}"
+        "for _ in 0..len { let _ = set.insert(${s.reading(of)}) }"
+        "assert set.len() == len"
+        "set"
+    ]
+}
+
+priv fn set_writer(mut s: Streaming, of: TypeUse, sorted: bool, mut lines: Vec<str>) {
+    lines.push("to.words.push(value.len())")
+    lines.push(if sorted { "value.for_each({ one =>" } else { "for one in value.items_view() {" })
+    s.writing_in(of, "one", mut lines, "    ")
+    lines.push(if sorted { "})" } else { "}" })
+}
+
+// ---- structs and enums
+
+priv fn plain_reader(mut s: Streaming, krate: Crate, name: str) -> Vec<str> {
+    let .Some(i) = krate.index.lookup(name) else { return [] }
+    let made = blood.print.escape_path(name)
+    match krate.types[i].def.kind {
+        .Struct { fields } => {
+            let values: Vec<str> = []
+            for f in fields { values.push("${field_name(f)}: ${s.reading(f.type)}") }
+            [if values.is_empty() { "$made {}" } else { "$made { ${std.text.join(values, ", ")} }" }]
+        }
+        .Enum { variants } => {
+            let lines: Vec<str> = ["let number = from.word()", "assert number < ${variants.len()}", "match number {"]
+            for number in 0..variants.len() {
+                let v = variants[number]
+                let values: Vec<str> = []
+                for f in v.fields { values.push(s.reading(f.type)) }
+                let arm = if number + 1 == variants.len() { "_" } else { "$number" }
+                lines.push("    $arm => ${variant_name(v)}${fields_text(v.fields, { _, n => values[n].clone() })}")
+            }
+            lines.push("}")
+            lines
+        }
+        .Object { .. } | .Inline { .. } => []
+    }
+}
+
+priv fn plain_writer(mut s: Streaming, krate: Crate, name: str, mut lines: Vec<str>) {
+    let .Some(i) = krate.index.lookup(name) else { return }
+    match krate.types[i].def.kind {
+        .Struct { fields } => for f in fields { writing(mut s, f.type, "value.${field_name(f)}", "to", mut lines) }
+        .Enum { variants } => {
+            // The number of a variant without fields is written once for all of them: an
+            // enum of a thousand words would otherwise be a thousand pushes.
+            let alone = variants.any({ v => v.fields.is_empty() })
+            lines.push(if alone { "let number: u64 = match value {" } else { "match value {" })
+            for number in 0..variants.len() {
+                let v = variants[number]
+                let arm = "    ${variant_name(v)}${fields_text(v.fields, { _, n => "f$n" })} =>"
+                if v.fields.is_empty() {
+                    lines.push("$arm $number")
+                    continue
+                }
+                lines.push("$arm {")
+                lines.push("        to.words.push($number)")
+                for n in 0..v.fields.len() { s.writing_in(v.fields[n].type, "f$n", mut lines, "        ") }
+                if alone { lines.push("        return") }
+                lines.push("    }")
+            }
+            lines.push("}")
+            if alone { lines.push("to.words.push(number)") }
+        }
+        .Object { .. } | .Inline { .. } => ()
+    }
+}
+
+/// The variant behind a dot, where fewer names need `r#`.
+priv fn variant_name(v: Variant) -> str { blood.print.escape_path("T.${v.name}")[1..].clone() }
+
+// ---- `Option`, `Result`, tuples and arrays
+
+priv fn option_from_stream(mut s: Streaming, some: TypeUse) -> str {
+    "if from.word() == 0 { .None } else { .Some(${s.reading(some)}) }"
+}
+
+/// In place, as it is read: a method for each optional type would be a third more of them.
+priv fn option_to_stream(mut s: Streaming, some: TypeUse, value: str, to: str, mut lines: Vec<str>) {
+    lines.push("if $value is .Some(some) {")
+    lines.push("    $to.words.push(1)")
+    let inner: Vec<str> = []
+    writing(mut s, some, "some", to, mut inner)
+    for line in inner { lines.push("    $line") }
+    lines.push("} else { $to.words.push(0) }")
+}
+
+priv fn outcome_from_stream(mut s: Streaming, ok: TypeUse, error: TypeUse) -> str {
+    "if from.word() == 0 { .Ok(${s.reading(ok)}) } else { .Err(${s.reading(error)}) }"
+}
+
+priv fn outcome_writer(mut s: Streaming, ok: TypeUse, error: TypeUse, mut lines: Vec<str>) {
+    lines.push("match value {")
+    for (number, arm, part) in [("0", ".Ok(part)", ok.clone()), ("1", ".Err(part)", error.clone())] {
+        lines.push("    $arm => {")
+        lines.push("        to.words.push($number)")
+        s.writing_in(part, "part", mut lines, "        ")
+        lines.push("    }")
+    }
+    lines.push("}")
+}
+
+priv fn tuple_from_stream(mut s: Streaming, parts: Vec<TypeUse>) -> str {
+    let values: Vec<str> = []
+    for part in parts { values.push(s.reading(part)) }
+    "(${std.text.join(values, ", ")})"
+}
+
+priv fn tuple_writer(mut s: Streaming, parts: Vec<TypeUse>, mut lines: Vec<str>) {
+    for i in 0..parts.len() { writing(mut s, parts[i], "value.$i", "to", mut lines) }
+}
+
+priv fn array_from_stream(mut s: Streaming, of: TypeUse, len: u64) -> str {
+    let value = s.reading(of)
+    "[${std.text.join([value.clone() for _ in 0..len], ", ")}]"
+}
+
+/// One of scalars, which may be long.
+priv fn array_reader(mut s: Streaming, of: TypeUse, len: u64) -> Vec<str> {
+    [
+        "let all: [${type_text(of)}; $len] = [${zero_of(of)}; $len]"
+        "for i in 0..$len { all[i] = ${s.reading(of)} }"
+        "all"
+    ]
+}
+
+priv fn array_writer(mut s: Streaming, of: TypeUse, len: u64, mut lines: Vec<str>) {
+    lines.push("for i in 0..$len {")
+    s.writing_in(of, "value[i]", mut lines, "    ")
+    lines.push("}")
+}
+
+priv fn zero_of(scalar: TypeUse) -> str { if scalar is .Scalar("bool") { "false" } else if scalar is .Scalar("f32" | "f64") { "0.0" } else { "0" } }

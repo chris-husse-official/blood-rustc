@@ -1,0 +1,160 @@
+/// Type parameters that Blood gives: `Queue<T>` for any `T` of Blood's own, though Rust has compiled `VecDeque` long ago.
+///
+/// Rust has its containers for a value of up to 1, 3 and 8 words, whatever these mean, that brings the address of a
+/// function along: the `glue`, which does for Rust what it cannot do itself with a value it does not know. It drops one,
+/// and copies, compares and hashes. The driver's `erased.rs` has the other side.
+///
+/// What makes that safe:
+///
+/// - The Blood type keeps the type parameter, so what goes in as a `T` comes out as one. The words of a value cross
+///   by [[std.rust.put]] and [[std.rust.take]], once each, and the glue of a `T` is made for `T`.
+/// - Every `T` is `Portable`, `Shareable` and `Storable`: nothing that has to stay with its thread, and nothing that
+///   borrows. It has `std.Ends`, too, so that a `linear` value ends as it should where Rust drops it. That is each type
+///   that is `Clone`, each object of a library, and what the program derives it for. `T` is `Clone` only where Rust copies
+///   values, which it cannot do without saying so.
+/// - What else Rust asks of the values, such as an order, is a bound as well. The view says it for each type and function.
+/// - A value that Rust lends is a view, tied to the container: see [[std.rust.lent]]. One that it lends as `&mut` is a
+///   [[PLACE]]: nobody can read the container meanwhile, nor change the value while a view of it lives.
+namespace blood.rustimport
+
+/// A type parameter, and what its values have to have: `clone`, `copy`, `eq`, `ord`, `hash`, `show` or `default`, and `write` or `read` for `serde`.
+///
+/// `is_exact` says that Rust has the exact types of the view as themselves there. It is the same for all types and functions
+/// that a value can go through.
+struct Element { priv name: str, priv needs: Vec<str>, priv is_exact: bool }
+
+/// The bounds that all type parameters have.
+priv const BOUNDS: str = "std.Portable + std.Shareable + std.Storable"
+
+/// Those of a value that need not be `Clone`, where a type has it and where a function does.
+priv const HELD: str = "std.Ends + $BOUNDS"
+priv const TAKEN: str = "?std.Discard + $HELD"
+
+/// The words that a value takes where it crosses. `std.rust` counts on the same number.
+priv const ELEMENT_WORDS: u64 = 8
+
+priv fn read_elements(c: std.json.Cursor) -> Vec<Element> fails { RustImportFault, std.json.Bad } {
+    let elements: Vec<Element> = []
+    let .Some(list) = c.opt_field("elements")? else { return elements }
+    let rest = list
+    while rest.next_elem()? is .Some(e) {
+        let name = read_name(e)?
+        if elements.any({ other => other.name == name }) { fail bad_view("two type parameters are called `$name`") }
+        let needs: Vec<str> = []
+        let left = e.field("needs")?
+        while left.next_elem()? is .Some(need) {
+            let need = need.as_str()?
+            if blood_trait(need) == "" { fail bad_view("the type parameter `$name` needs `$need`, which this Blood does not know") }
+            needs.push(need)
+        }
+        elements.push(Element { name, needs, is_exact: read_mark(e, "exact")? })
+    }
+    elements
+}
+
+/// The type parameters that a generic type gets where it is used.
+priv fn read_names(c: std.json.Cursor) -> Vec<str> fails { RustImportFault, std.json.Bad } {
+    let names: Vec<str> = []
+    if c.opt_field("of")? is .Some(list) {
+        let rest = list
+        while rest.next_elem()? is .Some(name) {
+            let name = name.as_str()?
+            if !is_rust_name(name) { fail bad_view("`$name` is not a Rust name") }
+            names.push(name)
+        }
+    }
+    names
+}
+
+priv fn blood_trait(need: str) -> str {
+    match need { "clone" => "std.Clone", "copy" => "std.Copy", "eq" => "std.Eq", "ord" | "partial_ord" => "std.Ord", "hash" => "std.Hash", "show" => "std.Show", "default" => "std.Default", "write" => "std.Serde", "read" => "std.Serde", _ => "" }
+}
+
+pub fn Element.has(e: Element, need: str) -> bool { e.needs.any({ own => own == need }) }
+
+/// Whether the source can have these type parameters.
+priv fn need_elements(krate: Crate, elements: Vec<Element>) fails { LeftOut } {
+    for e in elements {
+        need_name(e.name)?
+        if krate.heads.contains(e.name) { fail LeftOut { why: "has a type parameter `${e.name}`, and the crate ${if krate.is_import { "has" } else { "exposes" }} something else of that name" } }
+    }
+}
+
+/// `<K: .., V: ..>`, or nothing.
+priv fn element_parameters(elements: Vec<Element>) -> Vec<str> { [element_parameter(e, TAKEN) for e in elements] }
+
+/// Where a type has them.
+priv fn held_parameters(elements: Vec<Element>) -> Vec<str> { [element_parameter(e, HELD) for e in elements] }
+
+/// Whether the values are ones that can be copied, as whatever serde writes or reads is.
+priv fn has_copies(e: Element) -> bool { e.has("clone") || e.has("copy") || e.has("write") || e.has("read") }
+
+priv fn element_parameter(e: Element, others: str) -> str {
+    let bounds = if has_copies(e) { "std.Clone + $BOUNDS" } else { others.clone() }
+    for need in e.needs {
+        if need == "clone" { continue }
+        // One trait of Blood's is both of `serde`'s.
+        if need == "write" && e.has("read") { continue }
+        bounds.push(" + ${blood_trait(need)}")
+    }
+    "${blood.print.escape_ident(e.name)}: $bounds"
+}
+
+/// How many words Rust keeps the values of each type parameter in, with a byte for each.
+priv fn element_sizes(krate: Crate, elements: Vec<Element>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..elements.len() {
+        let type = blood.print.escape_ident(elements[i].name)
+        let size = "${if elements[i].is_exact { krate.size_of } else { "std.rust.size_of" }}<$type>()"
+        if elements[i].has("copy") { size = "std.rust.size_in_place<$type>($size)" }
+        parts.push(if i == 0 { size } else { "$size << ${8 * i}" })
+    }
+    std.text.join(parts, " | ")
+}
+
+/// Adds the type parameters, and passes what Rust has to know of them. That comes before all else.
+pub fn Call.add_elements(mut call: Call, krate: Crate, f: Function) fails { LeftOut } {
+    if f.elements.is_empty() { return }
+    need_elements(krate, f.elements)?
+    call.generics.append_move(move element_parameters(f.elements))
+    for e in f.elements { call.names.insert(e.name.clone()) }
+    call.pass("sizes: u64", element_sizes(krate, f.elements))
+    for i in 0..f.elements.len() {
+        let e = f.elements[i]
+        if !takes_element(f, e) { continue }
+        let glue = for g in krate.glues { if g.needs == e.needs { break g.name.clone() } } else { "" }
+        call.pass("g$i: u64", "std.rust.code_of($glue<${blood.print.escape_ident(e.name)}>)")
+    }
+}
+
+/// A value of a type parameter that Rust takes over, alone or in an `Option`, a tuple or an array.
+pub fn Call.add_element(mut call: Call, krate: Crate, type: TypeUse, i: u64) {
+    let name = call.called[i].clone()
+    let words = call.local("${plain_name(name)}_words")
+    call.take("move $name: ${type_text(type)}")
+    let count = words_of(krate, type)
+    call.prepare("let $words: [u64; $count] = [0; $count]")
+    call.before.append_move(move moved_in(mut call.names, krate, type, name, words, "", 0))
+    call.pass("@ptr a$i: [u64]", words)
+}
+
+/// One that Rust only looks at.
+pub fn Call.add_lent_element(mut call: Call, element: TypeUse, i: u64) {
+    let name = call.called[i].clone()
+    let words = call.local("${plain_name(name)}_words")
+    let type = type_text(element)
+    call.take("$name: $type")
+    call.prepare("let $words: [u64; $ELEMENT_WORDS] = [0; $ELEMENT_WORDS]")
+    call.prepare("std.rust.put_lent<$type>($name, mut $words, 0)")
+    call.settle("std.rust.end_lent<$type>($name, $words, 0)")
+    call.pass("@ptr a$i: [u64]", words)
+}
+
+/// An expression for the value whose words start at `at`.
+priv fn element_decoded(name: str, words: str, at: str) -> str { "std.rust.take<${blood.print.escape_ident(name)}>($words, $at)" }
+
+/// The same for one that Rust lends as a `&T`, at the address `word` in what `lender` lends.
+priv fn lent_element_decoded(element: TypeUse, word: str, lender: str) -> str { "std.rust.lent<${type_text(element)}, str>($lender, $word)" }
+
+/// A statement that moves the local `value` to `to`, which are the arguments for the words and the place in them.
+priv fn element_moved_in(name: str, value: str, to: str) -> str { "std.rust.put<${blood.print.escape_ident(name)}>(move $value, $to)" }

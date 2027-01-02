@@ -1,0 +1,174 @@
+/// How a value crosses as `u64` words, asked of each kind: how many it takes, how to put it into them, and how to take it
+/// out. Each arm is a call into the module of the kind. Kinds that only cross in a stream have no words.
+namespace blood.rustimport
+
+/// The place of a word: `at + 2` for the base `at`, `2` for none.
+priv fn word_at(base: str, offset: u64) -> str {
+    if base == "" { "$offset" } else if offset == 0 { base.clone() } else { "$base + $offset" }
+}
+
+/// The three words from `offset` on, as arguments.
+priv fn three_words(words: str, base: str, offset: u64) -> str {
+    "$words[${word_at(base, offset)}], $words[${word_at(base, offset + 1)}], $words[${word_at(base, offset + 2)}]"
+}
+
+/// The words of a field of plain data. Fails for what such data cannot have.
+priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
+    match type {
+        // Only in types that never cross as words: see [[plain_words]].
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } | .Closure(_) => 0
+        .Value { .. } => fail bad_view("a field has the type of a type parameter")
+        .Unit => 0
+        .Scalar(_) | .Char | .Duration | .Ordering => 1
+        .Tuple(parts) => tuple_field_words(view, index, parts, depth)?
+        .Array { of, len } => array_words(field_words(view, index, of.view(), depth)?, len)?
+        .OwnedText | .OwnedList { .. } => 3
+        .Option(some) | .Bound(some) => 1 + field_words(view, index, some.view(), depth)?
+        .Named { name, .. } => plain_field_words(view, index, name, depth)?
+        .Element(_) | .ElementList(_) | .Rows(_) => fail bad_view("a type holds a value of a type parameter in the open")
+        .Text | .Slice { .. } | .Ref { .. } => fail LeftOut { why: "holds a borrow" }
+        .Parts { .. } => fail bad_view("a field takes an enum apart")
+    }
+}
+
+/// The words of a type the source has. An object has none: it is in its own slot.
+priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
+    match type {
+        .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
+        .Text => 2
+        .Slice { mutable, element } => slice_words(mutable, element.view())
+        .OwnedText | .OwnedList { .. } | .ElementList(_) | .Rows(_) => 3
+        .Element(_) => ELEMENT_WORDS
+        // Where the words and the texts are.
+        .Stream(_) | .Value { .. } => 6
+        .Option(some) | .Bound(some) => 1 + words_of(krate, some.view())
+        .Tuple(parts) => tuple_words(krate, parts)
+        .Parts { variants, .. } => parts_words(krate, variants)
+        .Array { of, len } => words_of(krate, of.view()) * len
+        .Named { name, .. } => named_words(krate, name)
+        .Unit | .Closure(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => 0
+    }
+}
+
+/// An expression for the value whose words start at `offset`, which takes over each buffer among them once. The words
+/// don't say all of a borrow or an opaque value. `rest` has one more thing for each of [[lent_parts]]: the argument that
+/// a text or a slice is borrowed from, or the lenders of an object that Rust lends. For an opaque value it is the value
+/// itself, out of its slot.
+priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64, rest: [str]) -> str fails { RustImportFault } {
+    let at = word_at(base, offset)
+    let word = "$words[$at]"
+    match type {
+        .Scalar(name) => scalar_of_word(name, word)
+        .Char => char_of_word(word)
+        .Duration => duration_of_word(word)
+        .Tuple(parts) => tuple_decoded(krate, parts, words, base, offset, rest)?
+        .Array { of, len } => array_decoded(krate, of.view(), len, words, base, offset, rest)?
+        .Parts { variants, .. } => parts_decoded(krate, variants, words, base, offset, rest)?
+        .Ordering => ordering_of_word(word)
+        .OwnedText => text_decoded(words, base, offset)
+        .OwnedList { element } => list_decoded(element, words, base, offset)
+        .Option(some) => option_decoded(krate, some.view(), words, base, offset, rest)?
+        .Bound(some) => bound_decoded(krate, some.view(), words, base, offset, rest)?
+        .Named { name, .. } => named_decoded(krate, name, words, at, rest)
+        .Text => lent_block(krate, "view str", words, base, offset, rest[0])
+        .Slice { mutable, element } => slice_decoded(krate, mutable, element.view(), words, base, offset, rest[0])
+        .Element(name) => element_decoded(name, words, at)
+        .Rows(row) => taken_rows(krate, row.view(), words, base, offset)?
+        .ElementList(name) => value_list_decoded(name, words, at)
+        .Ref { mutable, to } => ref_decoded(krate, mutable, to.view(), word, rest[0])
+        .Value { .. } => value_decoded(type, words, base, offset)
+        .Unit | .Closure(_) => "()"
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => "()"
+    }
+}
+
+/// The same for a `&` or a `&mut` of `to`, whose address is `word`.
+priv fn ref_decoded(krate: Crate, mutable: bool, to: TypeUse, word: str, lenders: str) -> str {
+    match to {
+        .Element(_) => if mutable { place_decoded(word, lenders) } else { lent_element_decoded(to, word, lenders) }
+        .Named { name, .. } => lent_decoded(mutable, stem_of(krate, name), word, lenders)
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => lent_decoded(mutable, "", word, lenders)
+        .Parts { .. } | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => lent_decoded(mutable, "", word, lenders)
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => lent_decoded(mutable, "", word, lenders)
+    }
+}
+
+/// The same for a value of a type of Blood's own, which serde wrote as a list of words and a text: see `serde.blood`.
+priv fn value_decoded(type: TypeUse, words: str, base: str, offset: u64) -> str {
+    "std.serde.taken<${type_text(type)}>(${list_decoded("u64", words, base, offset)}, ${text_decoded(words, base, offset + 3)})"
+}
+
+/// Expressions for the words of `value`, one each, if it is only scalars, and structs, tuples and arrays of them.
+priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> {
+    match type {
+        .Scalar(name) => .Some([scalar_word(name, value)])
+        .Char => .Some([char_word(value)])
+        .Duration => .Some([duration_word(value)])
+        .Tuple(parts) => flat_parts(krate, tuple_parts(parts, value))
+        .Array { of, len } => flat_parts(krate, array_parts(of.view(), len, value))
+        .Named { name, .. } => plain_flat_words(krate, name, value)
+        .Unit | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Parts { .. } => .None
+        .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => .None
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => .None
+    }
+}
+
+/// The same for the parts of a value, each with how to ask for it.
+priv fn flat_parts(krate: Crate, parts: Vec<(TypeUse, str)>) -> Option<Vec<str>> {
+    let words: Vec<str> = []
+    for (of, part) in parts {
+        let .Some(own) = flat_words(krate, of, part) else { return .None }
+        words.append_move(move own)
+    }
+    .Some(move words)
+}
+
+/// Statements that put the plain `value` into `words` from `offset` on.
+priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let at = word_at(base, offset)
+    match type {
+        .Scalar(name) => ["$words[$at] = ${scalar_word(name, value)}"]
+        .Char => ["$words[$at] = ${char_word(value)}"]
+        .Duration => ["$words[$at] = ${duration_word(value)}"]
+        .Tuple(parts) => encoded_parts(krate, tuple_parts(parts, value), words, base, offset)
+        .Array { of, len } => encoded_parts(krate, array_parts(of.view(), len, value), words, base, offset)
+        .OwnedText => [text_encoded(value, words, at)]
+        .OwnedList { .. } => [list_encoded(value, words, at)]
+        .Ordering => ["$words[$at] = ${ordering_word(value)}"]
+        .Option(some) => option_encoded(krate, some.view(), value, words, base, offset)
+        .Bound(some) => bound_encoded(krate, some.view(), value, words, base, offset)
+        .Named { name, .. } => named_encoded(krate, name, value, "mut $words, $at")
+        .Unit | .Text | .Slice { .. } | .Ref { .. } | .Parts { .. } => []
+        .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => []
+        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
+    }
+}
+
+/// The same as [[encoded]] for the parts of a value, each with how to ask for it.
+priv fn encoded_parts(krate: Crate, parts: Vec<(TypeUse, str)>, words: str, base: str, offset: u64) -> Vec<str> {
+    let (lines, next): (Vec<str>, u64) = ([], offset)
+    for (of, part) in parts {
+        lines.append_move(move encoded(krate, of, part, words, base, next))
+        next += words_of(krate, of)
+    }
+    lines
+}
+
+/// Statements that move the local `value` into `words` from `base` and `offset` on: see [[encoded]]. Every local gets a
+/// name that nothing else in the body has: a value of an inner tuple must not hide one of the outer, which is still to move.
+priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    if !holds_element(type) { return encoded(krate, type, value, words, base, offset) }
+    let at = word_at(base, offset)
+    match type {
+        .Option(some) => option_moved_in(mut names, krate, some.view(), value, words, base, offset)
+        .Bound(some) => bound_moved_in(mut names, krate, some.view(), value, words, base, offset)
+        .Tuple(parts) => tuple_moved_in(mut names, krate, parts, value, words, base, offset)
+        .Array { of, len } => array_moved_in(mut names, krate, type, of.view(), len, value, words, base, offset)
+        .Rows(row) => put_rows(mut names, krate, row.view(), value, words, base, offset)
+        .ElementList(name) => [value_list_moved_in(name, value, "mut $words, $at")]
+        .Element(name) => [element_moved_in(name, value, "mut $words, $at")]
+        // None of these holds a value of a type parameter.
+        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Named { .. } | .Parts { .. } => []
+        .Closure(_) | .Value { .. } | .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
+    }
+}

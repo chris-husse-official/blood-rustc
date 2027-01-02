@@ -43,13 +43,13 @@ test "a_value_that_can_be_changed" {
     let get = demo_fn("Table", "get_mut", "${demo_param("self", demo_table(true))}, ${demo_param("at", "{\"kind\": \"u64\"}")}", "\"result\": {\"kind\": \"option\", \"of\": $lent}, \"error\": null, \"borrows\": [[{\"param\": 0}]]")
     let view = demo_view(TABLE, demo_elements(BOTH, get))
     let source = render(view)?.source
-    assert source.contains("(mut this: Table<K, V>, at: u64) -> std.Option<Place<V>> from { this } needs { Rust } {")
-    assert source.contains(".Some(Place { address: out[1], pin: std.Linear.new(), lender_0: lend_str(this, 0, 0) })")
-    assert source.contains("pub struct Place<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv pin: std.Linear\n    priv lender_0: view str\n}")
+    assert source.contains("(mut this: Table<K, V>, at: u64) -> std.Option<Rust.Place<V>> from { this } needs { Rust } {")
+    assert source.contains(".Some(Rust.Place { address: out[1], pin: std.Linear.new(), lender_0: lend_str(this, 0, 0) })")
+    assert source.contains("pub struct Rust.Place<T: std.Ends + std.Portable + std.Shareable + std.Storable> {\n    priv address: u64\n    priv pin: std.Linear\n    priv lender_0: view str\n}")
     assert source.contains("    std.Ends.end<T>(move std.rust.replace_at<T>(address, move value))")
-    let taken = render(demo_view("$TABLE, {\"name\": \"Place\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, get)))?
-    assert why_skipped(taken, "Table.get_mut").contains("needs the name `Place`") || why_skipped(taken, "Table::get_mut").contains("needs the name `Place`")
-    assert !taken.source.contains("pub struct Place<")
+    // The crate may have a type of that name, too.
+    let both = render(demo_view("$TABLE, {\"name\": \"Place\", \"kind\": \"struct\", \"fields\": []}", demo_elements(BOTH, get)))?
+    assert both.skipped.is_empty() && both.source.contains("pub struct Rust.Place<T") && both.source.contains("pub struct Place {")
 }
 
 priv fn demo_exact(view: str, type: str) -> str { "${view[..view.len() - 1]}, \"exact\": [{\"type\": \"$type\", \"size\": 19}]}" }
