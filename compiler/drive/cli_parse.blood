@@ -1036,7 +1036,7 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                     fail CliError.BadOperand { verb: verb.clone(), arg: flag.clone(), want: "--api takes one package and no other flag, so not $flag", refusal: true }
                 }
             }
-            let package = map_norm_path(take_one(mut pos, verb, "a package for --api, as `blood map --api pkg/semver`")?)
+            let package = map_norm_path(take_one(mut pos, verb, "a package for --api, as `blood map --api pkg/a`")?)
             expect_done(mut pos, verb)?
             Command.Query { cmd: .Api { package } }
         }
@@ -1326,10 +1326,10 @@ priv fn map_is_path(p: str) -> bool {
     false
 }
 
-/// A `map` path as the store spells its rows: `./compiler/drive/` and `compiler/drive` both
-/// become `compiler/drive`, the prefix `q_path_matches` tests file rows against.
 priv const MAP_FLAGS_WITHOUT_API: [str; 11] = ["--sig", "--docs", "--deps", "--hotspots", "--outline", "--kind", "--names", "--all", "--in", "--file", "--limit"]
 
+/// A `map` path as the store spells its rows: `./compiler/drive/` and `compiler/drive` both
+/// become `compiler/drive`, the prefix `q_path_matches` tests file rows against.
 priv fn map_norm_path(p: str) -> str {
     let t = p.clone()
     while t.starts_with("./") { t = t[2u64..t.len()].clone() }
