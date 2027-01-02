@@ -156,7 +156,7 @@ test "docs drift enforces guide total cap, tracked orphans, anchors, and non-ret
         assert tok.failed == 0u64
 
         // Each card fits its own 50,000-byte cap, but their combined size exceeds GUIDE_TOTAL_CAP.
-        let body: str = ddt_repeat_line("0123456789abcdef0123456789abcdef0123456789abcdef0\n", 801u64)
+        let body: str = ddt_repeat_line("0123456789abcdef0123456789abcdef0123456789abcdef0\n", 901u64)
         ddt_write("/r/docs/guide/x.md", "# X\n\n${body}")?
         ddt_write("/r/docs/guide/y.md", "# Y\n\n${body}")?
         let tover: KaizenTally = kaizen_tally()
