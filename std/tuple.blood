@@ -2,7 +2,7 @@ namespace std;
 
 /// Tuples compare, order, hash, show, and default element-by-element in source order so
 /// `@derive(Eq, Ord, Hash, Show, Default)` accepts tuple fields and `Map`/`Set`/`Vec.sort`
-/// work over 2-, 3-, and 4-tuples. Tuple `Hash` folds element hashes through 128-bit `wy_fold`
+/// work over tuples of 2 to 12 parts. Tuple `Hash` folds element hashes through 128-bit `wy_fold`
 /// with distinct wyhash primes per position so high-bit entropy (e.g. `f64` keys) avalanches
 /// across low SwissTable group bits.
 impl<A: Eq, B: Eq> Eq for (A, B) {
@@ -23,6 +23,74 @@ impl<A: Eq, B: Eq, C: Eq, D: Eq> Eq for (A, B, C, D) {
     @inline
     fn eq(a: Self, b: Self) -> bool {
         Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq> Eq for (A, B, C, D, E) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq> Eq for (A, B, C, D, E, F) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4) && Eq.eq(a.5, b.5)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq> Eq for (A, B, C, D, E, F, G) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4) && Eq.eq(a.5, b.5) && Eq.eq(a.6, b.6)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq> Eq for (A, B, C, D, E, F, G, H) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4) && Eq.eq(a.5, b.5) && Eq.eq(a.6, b.6) && Eq.eq(a.7, b.7)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq> Eq for (A, B, C, D, E, F, G, H, I) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4) && Eq.eq(a.5, b.5) && Eq.eq(a.6, b.6) && Eq.eq(a.7, b.7)
+            && Eq.eq(a.8, b.8)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq, J: Eq> Eq for (A, B, C, D, E, F, G, H, I, J) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4) && Eq.eq(a.5, b.5) && Eq.eq(a.6, b.6) && Eq.eq(a.7, b.7)
+            && Eq.eq(a.8, b.8) && Eq.eq(a.9, b.9)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq, J: Eq, K: Eq> Eq for (A, B, C, D, E, F, G, H, I, J, K) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4) && Eq.eq(a.5, b.5) && Eq.eq(a.6, b.6) && Eq.eq(a.7, b.7)
+            && Eq.eq(a.8, b.8) && Eq.eq(a.9, b.9) && Eq.eq(a.10, b.10)
+    }
+}
+
+impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq, J: Eq, K: Eq, L: Eq> Eq for (A, B, C, D, E, F, G, H, I, J, K, L) {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        Eq.eq(a.0, b.0) && Eq.eq(a.1, b.1) && Eq.eq(a.2, b.2) && Eq.eq(a.3, b.3)
+            && Eq.eq(a.4, b.4) && Eq.eq(a.5, b.5) && Eq.eq(a.6, b.6) && Eq.eq(a.7, b.7)
+            && Eq.eq(a.8, b.8) && Eq.eq(a.9, b.9) && Eq.eq(a.10, b.10) && Eq.eq(a.11, b.11)
     }
 }
 
@@ -80,9 +148,305 @@ impl<A: Ord, B: Ord, C: Ord, D: Ord> Ord for (A, B, C, D) {
     }
 }
 
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord> Ord for (A, B, C, D, E) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => Ord.cmp(a.4, b.4),
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4)
+    }
+}
+
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord> Ord for (A, B, C, D, E, F) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => match Ord.cmp(a.4, b.4) {
+                            .Equal => Ord.cmp(a.5, b.5),
+                            ord => ord,
+                        },
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4) || Ord.unordered(v.5)
+    }
+}
+
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord> Ord for (A, B, C, D, E, F, G) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => match Ord.cmp(a.4, b.4) {
+                            .Equal => match Ord.cmp(a.5, b.5) {
+                                .Equal => Ord.cmp(a.6, b.6),
+                                ord => ord,
+                            },
+                            ord => ord,
+                        },
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4) || Ord.unordered(v.5) || Ord.unordered(v.6)
+    }
+}
+
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord> Ord for (A, B, C, D, E, F, G, H) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => match Ord.cmp(a.4, b.4) {
+                            .Equal => match Ord.cmp(a.5, b.5) {
+                                .Equal => match Ord.cmp(a.6, b.6) {
+                                    .Equal => Ord.cmp(a.7, b.7),
+                                    ord => ord,
+                                },
+                                ord => ord,
+                            },
+                            ord => ord,
+                        },
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4) || Ord.unordered(v.5) || Ord.unordered(v.6) || Ord.unordered(v.7)
+    }
+}
+
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord> Ord for (A, B, C, D, E, F, G, H, I) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => match Ord.cmp(a.4, b.4) {
+                            .Equal => match Ord.cmp(a.5, b.5) {
+                                .Equal => match Ord.cmp(a.6, b.6) {
+                                    .Equal => match Ord.cmp(a.7, b.7) {
+                                        .Equal => Ord.cmp(a.8, b.8),
+                                        ord => ord,
+                                    },
+                                    ord => ord,
+                                },
+                                ord => ord,
+                            },
+                            ord => ord,
+                        },
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4) || Ord.unordered(v.5) || Ord.unordered(v.6) || Ord.unordered(v.7)
+            || Ord.unordered(v.8)
+    }
+}
+
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord> Ord for (A, B, C, D, E, F, G, H, I, J) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => match Ord.cmp(a.4, b.4) {
+                            .Equal => match Ord.cmp(a.5, b.5) {
+                                .Equal => match Ord.cmp(a.6, b.6) {
+                                    .Equal => match Ord.cmp(a.7, b.7) {
+                                        .Equal => match Ord.cmp(a.8, b.8) {
+                                            .Equal => Ord.cmp(a.9, b.9),
+                                            ord => ord,
+                                        },
+                                        ord => ord,
+                                    },
+                                    ord => ord,
+                                },
+                                ord => ord,
+                            },
+                            ord => ord,
+                        },
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4) || Ord.unordered(v.5) || Ord.unordered(v.6) || Ord.unordered(v.7)
+            || Ord.unordered(v.8) || Ord.unordered(v.9)
+    }
+}
+
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord, K: Ord> Ord for (A, B, C, D, E, F, G, H, I, J, K) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => match Ord.cmp(a.4, b.4) {
+                            .Equal => match Ord.cmp(a.5, b.5) {
+                                .Equal => match Ord.cmp(a.6, b.6) {
+                                    .Equal => match Ord.cmp(a.7, b.7) {
+                                        .Equal => match Ord.cmp(a.8, b.8) {
+                                            .Equal => match Ord.cmp(a.9, b.9) {
+                                                .Equal => Ord.cmp(a.10, b.10),
+                                                ord => ord,
+                                            },
+                                            ord => ord,
+                                        },
+                                        ord => ord,
+                                    },
+                                    ord => ord,
+                                },
+                                ord => ord,
+                            },
+                            ord => ord,
+                        },
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4) || Ord.unordered(v.5) || Ord.unordered(v.6) || Ord.unordered(v.7)
+            || Ord.unordered(v.8) || Ord.unordered(v.9) || Ord.unordered(v.10)
+    }
+}
+
+impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord, K: Ord, L: Ord> Ord for (A, B, C, D, E, F, G, H, I, J, K, L) {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) {
+                .Equal => match Ord.cmp(a.2, b.2) {
+                    .Equal => match Ord.cmp(a.3, b.3) {
+                        .Equal => match Ord.cmp(a.4, b.4) {
+                            .Equal => match Ord.cmp(a.5, b.5) {
+                                .Equal => match Ord.cmp(a.6, b.6) {
+                                    .Equal => match Ord.cmp(a.7, b.7) {
+                                        .Equal => match Ord.cmp(a.8, b.8) {
+                                            .Equal => match Ord.cmp(a.9, b.9) {
+                                                .Equal => match Ord.cmp(a.10, b.10) {
+                                                    .Equal => Ord.cmp(a.11, b.11),
+                                                    ord => ord,
+                                                },
+                                                ord => ord,
+                                            },
+                                            ord => ord,
+                                        },
+                                        ord => ord,
+                                    },
+                                    ord => ord,
+                                },
+                                ord => ord,
+                            },
+                            ord => ord,
+                        },
+                        ord => ord,
+                    },
+                    ord => ord,
+                },
+                ord => ord,
+            },
+            ord => ord,
+        }
+    }
+
+    @inline
+    fn unordered(v: Self) -> bool {
+        Ord.unordered(v.0) || Ord.unordered(v.1) || Ord.unordered(v.2) || Ord.unordered(v.3)
+            || Ord.unordered(v.4) || Ord.unordered(v.5) || Ord.unordered(v.6) || Ord.unordered(v.7)
+            || Ord.unordered(v.8) || Ord.unordered(v.9) || Ord.unordered(v.10) || Ord.unordered(v.11)
+    }
+}
+
 priv const TUPLE_WY_1: u64 = 0x4775_63b5_d809_4cf4;
 priv const TUPLE_WY_2: u64 = 0x2eca_7794_e435_a2cc;
 priv const TUPLE_WY_3: u64 = 0xf8ef_78a8_0d8a_28ec;
+priv const TUPLE_WY_4: u64 = 0x6a2b_4e39_9cf0_d48d;
+priv const TUPLE_WY_5: u64 = 0x952b_c9cc_87ca_35ca;
+priv const TUPLE_WY_6: u64 = 0x9c4e_5c4b_59c9_63aa;
+priv const TUPLE_WY_7: u64 = 0x78ca_b4ac_e45a_9a2b;
+priv const TUPLE_WY_8: u64 = 0x472e_1de4_b8a5_e4e1;
+priv const TUPLE_WY_9: u64 = 0x8727_6c33_93ac_8eb1;
+priv const TUPLE_WY_10: u64 = 0x74e4_1d5a_ca99_6ca9;
+priv const TUPLE_WY_11: u64 = 0x53ac_b8e1_8d35_725a;
 
 impl<A: Hash, B: Hash> Hash for (A, B) {
     @inline
@@ -123,6 +487,198 @@ impl<A: Hash, B: Hash, C: Hash, D: Hash> Hash for (A, B, C, D) {
     }
 }
 
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash> Hash for (A, B, C, D, E) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+    }
+}
+
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash> Hash for (A, B, C, D, E, F) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        let h3 = wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+        wy_fold(h3, Hash.hash(v.5), TUPLE_WY_5)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+        Hash.hash_into(v.5, mut to)
+    }
+}
+
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash> Hash for (A, B, C, D, E, F, G) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        let h3 = wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+        let h4 = wy_fold(h3, Hash.hash(v.5), TUPLE_WY_5)
+        wy_fold(h4, Hash.hash(v.6), TUPLE_WY_6)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+        Hash.hash_into(v.5, mut to)
+        Hash.hash_into(v.6, mut to)
+    }
+}
+
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash> Hash for (A, B, C, D, E, F, G, H) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        let h3 = wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+        let h4 = wy_fold(h3, Hash.hash(v.5), TUPLE_WY_5)
+        let h5 = wy_fold(h4, Hash.hash(v.6), TUPLE_WY_6)
+        wy_fold(h5, Hash.hash(v.7), TUPLE_WY_7)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+        Hash.hash_into(v.5, mut to)
+        Hash.hash_into(v.6, mut to)
+        Hash.hash_into(v.7, mut to)
+    }
+}
+
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash, I: Hash> Hash for (A, B, C, D, E, F, G, H, I) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        let h3 = wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+        let h4 = wy_fold(h3, Hash.hash(v.5), TUPLE_WY_5)
+        let h5 = wy_fold(h4, Hash.hash(v.6), TUPLE_WY_6)
+        let h6 = wy_fold(h5, Hash.hash(v.7), TUPLE_WY_7)
+        wy_fold(h6, Hash.hash(v.8), TUPLE_WY_8)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+        Hash.hash_into(v.5, mut to)
+        Hash.hash_into(v.6, mut to)
+        Hash.hash_into(v.7, mut to)
+        Hash.hash_into(v.8, mut to)
+    }
+}
+
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash, I: Hash, J: Hash> Hash for (A, B, C, D, E, F, G, H, I, J) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        let h3 = wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+        let h4 = wy_fold(h3, Hash.hash(v.5), TUPLE_WY_5)
+        let h5 = wy_fold(h4, Hash.hash(v.6), TUPLE_WY_6)
+        let h6 = wy_fold(h5, Hash.hash(v.7), TUPLE_WY_7)
+        let h7 = wy_fold(h6, Hash.hash(v.8), TUPLE_WY_8)
+        wy_fold(h7, Hash.hash(v.9), TUPLE_WY_9)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+        Hash.hash_into(v.5, mut to)
+        Hash.hash_into(v.6, mut to)
+        Hash.hash_into(v.7, mut to)
+        Hash.hash_into(v.8, mut to)
+        Hash.hash_into(v.9, mut to)
+    }
+}
+
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash, I: Hash, J: Hash, K: Hash> Hash for (A, B, C, D, E, F, G, H, I, J, K) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        let h3 = wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+        let h4 = wy_fold(h3, Hash.hash(v.5), TUPLE_WY_5)
+        let h5 = wy_fold(h4, Hash.hash(v.6), TUPLE_WY_6)
+        let h6 = wy_fold(h5, Hash.hash(v.7), TUPLE_WY_7)
+        let h7 = wy_fold(h6, Hash.hash(v.8), TUPLE_WY_8)
+        let h8 = wy_fold(h7, Hash.hash(v.9), TUPLE_WY_9)
+        wy_fold(h8, Hash.hash(v.10), TUPLE_WY_10)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+        Hash.hash_into(v.5, mut to)
+        Hash.hash_into(v.6, mut to)
+        Hash.hash_into(v.7, mut to)
+        Hash.hash_into(v.8, mut to)
+        Hash.hash_into(v.9, mut to)
+        Hash.hash_into(v.10, mut to)
+    }
+}
+
+impl<A: Hash, B: Hash, C: Hash, D: Hash, E: Hash, F: Hash, G: Hash, H: Hash, I: Hash, J: Hash, K: Hash, L: Hash> Hash for (A, B, C, D, E, F, G, H, I, J, K, L) {
+    @inline
+    fn hash(v: Self) -> u64 {
+        let h0 = wy_fold(Hash.hash(v.0), Hash.hash(v.1), TUPLE_WY_1)
+        let h1 = wy_fold(h0, Hash.hash(v.2), TUPLE_WY_2)
+        let h2 = wy_fold(h1, Hash.hash(v.3), TUPLE_WY_3)
+        let h3 = wy_fold(h2, Hash.hash(v.4), TUPLE_WY_4)
+        let h4 = wy_fold(h3, Hash.hash(v.5), TUPLE_WY_5)
+        let h5 = wy_fold(h4, Hash.hash(v.6), TUPLE_WY_6)
+        let h6 = wy_fold(h5, Hash.hash(v.7), TUPLE_WY_7)
+        let h7 = wy_fold(h6, Hash.hash(v.8), TUPLE_WY_8)
+        let h8 = wy_fold(h7, Hash.hash(v.9), TUPLE_WY_9)
+        let h9 = wy_fold(h8, Hash.hash(v.10), TUPLE_WY_10)
+        wy_fold(h9, Hash.hash(v.11), TUPLE_WY_11)
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        Hash.hash_into(v.0, mut to)
+        Hash.hash_into(v.1, mut to)
+        Hash.hash_into(v.2, mut to)
+        Hash.hash_into(v.3, mut to)
+        Hash.hash_into(v.4, mut to)
+        Hash.hash_into(v.5, mut to)
+        Hash.hash_into(v.6, mut to)
+        Hash.hash_into(v.7, mut to)
+        Hash.hash_into(v.8, mut to)
+        Hash.hash_into(v.9, mut to)
+        Hash.hash_into(v.10, mut to)
+        Hash.hash_into(v.11, mut to)
+    }
+}
+
 impl<A: Show, B: Show> Show for (A, B) {
     fn show(v: Self, mut s: str) {
         s.push("(")
@@ -159,6 +715,190 @@ impl<A: Show, B: Show, C: Show, D: Show> Show for (A, B, C, D) {
     }
 }
 
+impl<A: Show, B: Show, C: Show, D: Show, E: Show> Show for (A, B, C, D, E) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(")")
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show> Show for (A, B, C, D, E, F) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(", ")
+        Show.show(v.5, mut s)
+        s.push(")")
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show, G: Show> Show for (A, B, C, D, E, F, G) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(", ")
+        Show.show(v.5, mut s)
+        s.push(", ")
+        Show.show(v.6, mut s)
+        s.push(")")
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show, G: Show, H: Show> Show for (A, B, C, D, E, F, G, H) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(", ")
+        Show.show(v.5, mut s)
+        s.push(", ")
+        Show.show(v.6, mut s)
+        s.push(", ")
+        Show.show(v.7, mut s)
+        s.push(")")
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show, G: Show, H: Show, I: Show> Show for (A, B, C, D, E, F, G, H, I) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(", ")
+        Show.show(v.5, mut s)
+        s.push(", ")
+        Show.show(v.6, mut s)
+        s.push(", ")
+        Show.show(v.7, mut s)
+        s.push(", ")
+        Show.show(v.8, mut s)
+        s.push(")")
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show, G: Show, H: Show, I: Show, J: Show> Show for (A, B, C, D, E, F, G, H, I, J) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(", ")
+        Show.show(v.5, mut s)
+        s.push(", ")
+        Show.show(v.6, mut s)
+        s.push(", ")
+        Show.show(v.7, mut s)
+        s.push(", ")
+        Show.show(v.8, mut s)
+        s.push(", ")
+        Show.show(v.9, mut s)
+        s.push(")")
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show, G: Show, H: Show, I: Show, J: Show, K: Show> Show for (A, B, C, D, E, F, G, H, I, J, K) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(", ")
+        Show.show(v.5, mut s)
+        s.push(", ")
+        Show.show(v.6, mut s)
+        s.push(", ")
+        Show.show(v.7, mut s)
+        s.push(", ")
+        Show.show(v.8, mut s)
+        s.push(", ")
+        Show.show(v.9, mut s)
+        s.push(", ")
+        Show.show(v.10, mut s)
+        s.push(")")
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show, G: Show, H: Show, I: Show, J: Show, K: Show, L: Show> Show for (A, B, C, D, E, F, G, H, I, J, K, L) {
+    fn show(v: Self, mut s: str) {
+        s.push("(")
+        Show.show(v.0, mut s)
+        s.push(", ")
+        Show.show(v.1, mut s)
+        s.push(", ")
+        Show.show(v.2, mut s)
+        s.push(", ")
+        Show.show(v.3, mut s)
+        s.push(", ")
+        Show.show(v.4, mut s)
+        s.push(", ")
+        Show.show(v.5, mut s)
+        s.push(", ")
+        Show.show(v.6, mut s)
+        s.push(", ")
+        Show.show(v.7, mut s)
+        s.push(", ")
+        Show.show(v.8, mut s)
+        s.push(", ")
+        Show.show(v.9, mut s)
+        s.push(", ")
+        Show.show(v.10, mut s)
+        s.push(", ")
+        Show.show(v.11, mut s)
+        s.push(")")
+    }
+}
+
 impl<A: Default, B: Default> Default for (A, B) {
     @inline
     fn default() -> Self {
@@ -177,5 +917,137 @@ impl<A: Default, B: Default, C: Default, D: Default> Default for (A, B, C, D) {
     @inline
     fn default() -> Self {
         (Default.default(), Default.default(), Default.default(), Default.default())
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default> Default for (A, B, C, D, E) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default> Default for (A, B, C, D, E, F) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default, G: Default> Default for (A, B, C, D, E, F, G) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default, G: Default, H: Default> Default for (A, B, C, D, E, F, G, H) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default, G: Default, H: Default, I: Default> Default for (A, B, C, D, E, F, G, H, I) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default, G: Default, H: Default, I: Default, J: Default> Default for (A, B, C, D, E, F, G, H, I, J) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default, G: Default, H: Default, I: Default, J: Default, K: Default> Default for (A, B, C, D, E, F, G, H, I, J, K) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
+    }
+}
+
+impl<A: Default, B: Default, C: Default, D: Default, E: Default, F: Default, G: Default, H: Default, I: Default, J: Default, K: Default, L: Default> Default for (A, B, C, D, E, F, G, H, I, J, K, L) {
+    @inline
+    fn default() -> Self {
+        (
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+            Default.default(),
+        )
     }
 }

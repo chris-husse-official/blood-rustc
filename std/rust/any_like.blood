@@ -1,0 +1,28 @@
+/// A value that is only like a key: see [[std.Equivalent]]. Rust gets the address of the value and the glue for both types, and
+/// the value stays where it is.
+namespace std.rust
+
+/// What [[code_of]] gets for a `Q` that Rust looks for among values of `K`. The numbers are those of the driver's
+/// `kinds/element/any`. At `a` is the address of the words of the `Q`, and at `b` a `K`, as Rust keeps it.
+pub fn like_value<K: ?Discard, Q: std.Equivalent<K> + std.Hash + ?Discard>(asked: u64, a: u64, b: u64) -> u64 {
+    match asked {
+        2 => is_like<K, Q>(lent<Q, str>("", std.rt.cell_load_at<u64>(a)), lent<K, str>("", b))
+        4 => hash_value<Q>(std.rt.cell_load_at<u64>(a), b)
+        5 => end_hashed(a)
+        21 => 1
+        _ => not_asked()
+    }
+}
+
+/// A bound on `Q` holds for a parameter of that type, and not for a view.
+@inline
+priv fn is_like<K: ?Discard, Q: std.Equivalent<K> + ?Discard>(asked: Q, key: K) -> u64 {
+    if asked.equals(key) { 1 } else { 0 }
+}
+
+/// Puts what Rust has to know of the value whose words are in `words` into `to`.
+@inline
+pub fn put_like(mut words: [u64], code: u64, mut to: [u64]) {
+    to[0] = words_address(words)
+    to[1] = code
+}

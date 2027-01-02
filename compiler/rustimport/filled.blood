@@ -1,0 +1,149 @@
+/// Generic data where it is used: `Pair<T>`, `EntryAction<T>`, a struct or an enum of the crate that Blood has every part of.
+///
+/// The type is a struct or an enum of Blood's with the same type parameters, and no bounds: it is copied, compared and used once
+/// if what it holds is, as `std.Option` is. Each use in the view also has the fields with what the parameters are there. So the
+/// source needs no function for a value of it, and every question about one is asked of its fields, as for a tuple. It crosses as a
+/// plain value does, and moves as a whole.
+///
+/// It has `std.Ends`, which ends what it holds: then it may be a value of a type parameter itself. Not if it holds a value in
+/// something for which `std` has no such `impl`.
+namespace blood.rustimport
+
+/// What it holds, in all variants. A struct has one variant without a name.
+priv fn filled_any(variants: Vec<Variant>, is: TypeUse -> bool) -> bool { held_fields(variants).any({ f => is(f.type) }) }
+
+priv fn read_filled(c: std.json.Cursor, r: Reader) -> TypeUse fails { RustImportFault, std.json.Bad } {
+    let (name, of): (str, Vec<str>) = (read_used_name(c, r)?, read_names(c)?)
+    if of.is_empty() { fail bad_view("`$name` is filled with nothing") }
+    match c.opt_field("fields")? {
+        .Some(fields) => .Filled { name, of, tagged: false, variants: [Variant { name: "", fields: read_fields(fields, r)? }] }
+        .None => .Filled { name, of, tagged: true, variants: read_variants(c, r)? }
+    }
+}
+
+/// The words of an enum have the number of the variant in front.
+priv fn filled_words(krate: Crate, tagged: bool, variants: Vec<Variant>) -> u64 { parts_words(krate, variants) - if tagged { 0u64 } else { 1 } }
+
+/// A struct with `each` in place of its fields.
+priv fn struct_text(name: str, fields: Vec<Field>, each: u64 -> str) -> str {
+    "${blood.print.escape_path(name)} { ${std.text.join(["${field_name(fields[i])}: ${each(i)}" for i in 0..fields.len()], ", ")} }"
+}
+
+priv fn filled_decoded(krate: Crate, name: str, tagged: bool, variants: Vec<Variant>, words: str, base: str, offset: u64) -> str fails { RustImportFault } {
+    if tagged { return parts_decoded(krate, variants, words, base, offset, [])? }
+    let (values, at): (Vec<str>, u64) = ([], offset)
+    for f in variants[0].fields {
+        values.push(decoded(krate, f.type, words, base, at, [])?)
+        at += words_of(krate, f.type)
+    }
+    struct_text(name, variants[0].fields, { i => values[i].clone() })
+}
+
+/// Statements that take it apart, and move each part to its words: see [[moved_in]].
+priv fn filled_moved_in(mut names: Set<str>, krate: Crate, name: str, tagged: bool, variants: Vec<Variant>, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    if !tagged {
+        let fields = variants[0].fields
+        let held: Vec<str> = [fresh(mut names, "${base}field${offset}_$i") for i in 0..fields.len()]
+        let lines: Vec<str> = ["let ${struct_text(name, fields, { i => held[i].clone() })} = move $value"]
+        lines.append_move(move fields_moved_in(mut names, krate, fields, held, words, base, offset))
+        return lines
+    }
+    let lines: Vec<str> = ["match move $value {"]
+    for number in 0..variants.len() {
+        let fields = variants[number].fields
+        let held: Vec<str> = [fresh(mut names, "${base}field${offset}_$i") for i in 0..fields.len()]
+        lines.push("    ${variant_name(variants[number])}${fields_text(fields, { _, i => held[i].clone() })} => {")
+        lines.push("        $words[${word_at(base, offset)}] = $number")
+        for line in fields_moved_in(mut names, krate, fields, held, words, base, offset + 1) { lines.push("        $line") }
+        lines.push("    }")
+    }
+    lines.push("}")
+    lines
+}
+
+/// The locals `held` have the fields.
+priv fn fields_moved_in(mut names: Set<str>, krate: Crate, fields: Vec<Field>, held: Vec<str>, words: str, base: str, offset: u64) -> Vec<str> {
+    let (lines, next): (Vec<str>, u64) = ([], offset)
+    for i in 0..fields.len() {
+        lines.append_move(move moved_in(mut names, krate, fields[i].type, held[i], words, base, next))
+        next += words_of(krate, fields[i].type)
+    }
+    lines
+}
+
+/// Fails if Blood can't take it: see [[need_result]].
+priv fn need_filled(krate: Crate, name: str, of: Vec<str>, tagged: bool, variants: Vec<Variant>) fails { RustImportFault, LeftOut } {
+    let def = krate.known(name)?.def
+    let is_it = match def.kind {
+        .Struct { fields } => !tagged && fields.len() == variants[0].fields.len()
+        .Enum { variants: own } => tagged && own.len() == variants.len()
+        .Object { .. } | .Inline { .. } => false
+    }
+    if !is_it || def.elements.len() != of.len() { fail bad_view("`$name` is another type where it is used") }
+    for f in held_fields(variants) {
+        if need_result(krate, f.type)?.len() > 0 || !lent_parts(f.type).is_empty() { fail bad_view("data that holds a borrow or an object") }
+    }
+}
+
+/// The `impl` of `std.Ends` for the generic type `def`, as `std` has one for `std.Option`.
+priv fn put_filled_end(krate: Crate, def: TypeDef, mut source: str) {
+    if def.elements.is_empty() || !plain_fields(def).all({ f => has_ends(krate, f.type) }) { return }
+    let type = named_text(def.name, [e.name.clone() for e in def.elements])
+    let bounds: Vec<str> = ["${blood.print.escape_ident(e.name)}: std.Ends + std.Storable + ?std.Discard" for e in def.elements]
+    let shapes: Vec<(str, Vec<Field>)> = match def.kind {
+        .Struct { fields } => [("", fields.clone())]
+        .Enum { variants } => [(variant_name(v), v.fields.clone()) for v in variants]
+        .Object { .. } | .Inline { .. } => []
+    }
+    let (ends, copies): (str, str) = ("", "")
+    for (variant, fields) in shapes {
+        let held = shape_text(def, variant, fields, { i => "f$i" })
+        ends.push("            $held => { ${std.text.join(["std.Ends.end(move f$i)" for i in 0..fields.len()], "; ")} }\n")
+        copies.push("            $held => {\n")
+        for i in 0..fields.len() {
+            // The copies that are there end with those that are not.
+            let others = std.text.join(["std.Ends.end(move c$k); " for k in 0..i], "")
+            copies.push("                let .Some(c$i) = std.Ends.copied(f$i) else { ${others}return .None }\n")
+        }
+        copies.push("                .Some(${shape_text(def, variant, fields, { i => "move c$i" })})\n            }\n")
+    }
+    source.push("\nimpl${angled(bounds)} std.Ends for $type {\n    fn end(move x: $type) {\n        match move x {\n$ends        }\n    }\n")
+    source.push("    fn copied(x: $type) -> std.Option<$type> {\n        match x {\n$copies        }\n    }\n}\n")
+}
+
+/// A `variant` of `def` with `each` in place of its fields, or the struct that it is.
+priv fn shape_text(def: TypeDef, variant: str, fields: Vec<Field>, each: u64 -> str) -> str {
+    if variant == "" { struct_text(def.name, fields, each) } else { "$variant${fields_text(fields, { _, i => each(i) })}" }
+}
+
+/// Whether `std` or this source has an `impl` of `std.Ends` for the type, for any value in it.
+priv fn has_ends(krate: Crate, type: TypeUse) -> bool {
+    match type {
+        .Element(_) | .ElementList(_) => true
+        .Option(some) | .Rows(some) => has_ends(krate, some.view())
+        .Tuple(parts) => !holds_element(type) || parts.len() <= 3 && parts.all({ part => has_ends(krate, part) })
+        .Filled { variants, .. } => !filled_any(variants, { part => !has_ends(krate, part) })
+        // What owns only data has it with `std.Clone`.
+        .Bound(_) | .Array { .. } | .Outcome { .. } => !holds_element(type)
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Named { .. } => true
+        .Text | .Slice { .. } | .Ref { .. } | .Parts { .. } | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => false
+    }
+}
+
+/// Whether a value of the generic type `def` is copied if those in it are: it has no list.
+priv fn is_copied_with(krate: Crate, def: TypeDef) -> bool { plain_fields(def).all({ f => !owns_list(krate, f.type) && !has_row(f.type) }) }
+
+/// Whether a list of values of a type parameter is in it.
+priv fn has_row(type: TypeUse) -> bool {
+    match type {
+        .ElementList(_) | .Rows(_) => true
+        .Option(some) | .Bound(some) => has_row(some.view())
+        .Outcome { ok, error } => has_row(ok.view()) || has_row(error.view())
+        .Tuple(parts) => parts.any({ part => has_row(part) })
+        .Array { of, .. } => has_row(of.view())
+        .Filled { variants, .. } => filled_any(variants, { part => has_row(part) })
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Named { .. } | .Parts { .. } | .Closure(_) | .Value { .. } | .Element(_) => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => false
+    }
+}

@@ -1,0 +1,12 @@
+/// What finds a key without being one.
+namespace std
+
+/// What is like a `K` and can be looked for among the keys of a map or a set of a Rust library, as `Equivalent<K>` and
+/// `K: Borrow<Self>` in Rust: a `Pair { first, second }` where the keys are tuples, without making one.
+///
+/// It has to have the hash of each `K` that it equals, and it never equals two that differ. A type gets that hash with
+/// `@derive(std.Hash)` if its fields are the parts of the `K` in their order. Otherwise nothing is found, and nothing worse
+/// happens. So it is where the keys are of type `str` alone: only a text has the hash of a text.
+pub trait std.Equivalent<K: ?Discard> {
+    fn equals(asked: Self, key: K) -> bool;
+}

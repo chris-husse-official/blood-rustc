@@ -59,6 +59,7 @@ test "std.Clone, std.Discard, std.Storable and std.Unsafe origins are the words 
     assert STD_DISCARD_ORIGIN.a == 0x8cefbe1916f1a627 && STD_DISCARD_ORIGIN.b == 0xb41caf5b406c72e9
     assert STD_DISCARD_ORIGIN == derived_origin("std", "Discard")
     assert STD_ENDS_ORIGIN == derived_origin("std", "Ends")
+    assert STD_DUPLICATE_ORIGIN == derived_origin("std", "Duplicate")
     assert STD_STORABLE_ORIGIN == derived_origin("std", "Storable")
     assert STD_UNSAFE_ORIGIN.a == 0x455574a52c98d4fc && STD_UNSAFE_ORIGIN.b == 0x7737c5d478146bd
     assert STD_UNSAFE_ORIGIN == derived_origin("std", "Unsafe")

@@ -14,7 +14,9 @@ fn Call.add_lent_closure(mut call: Call, krate: Crate, c: Closure, i: u64, mut s
     let name = call.called[i].clone()
     let made = Call.open_literal(mut call, krate, c, mut streaming)?
     Call.close_literal(mut call, krate, c, "$name(${std.text.join(made.passed, ", ")})", mut made)?
-    call.params.push("$name: (${std.text.join(made.types, ", ")}) -> ${made.gives}")
+    // See [[Lends]].
+    let (is, from) = match c.result.lends { .Nothing => ("", ""), .Arguments => ("fn", ""), .Static => ("", " from {}") }
+    call.params.push("$name: $is(${std.text.join(made.types, ", ")}) -> ${made.gives}$from")
     call.lends_closure = true
     if made.gets_mut() { call.lends_mut = true }
     call.declared.push(declared_callback(krate, made, i))

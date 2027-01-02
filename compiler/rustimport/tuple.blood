@@ -52,12 +52,7 @@ priv fn tuple_decoded(krate: Crate, parts: Vec<TypeUse>, words: str, base: str, 
 /// The opaque types in it: see [[need_result]].
 priv fn need_tuple(krate: Crate, parts: Vec<TypeUse>) -> Vec<Known> fails { RustImportFault, LeftOut } {
     let all: Vec<Known> = []
-    for part in parts {
-        all.append_move(move need_result(krate, part)?)
-        for lent in lent_parts(part) {
-            if lent is .Ref { mutable: true, .. } && !is_place(lent) { fail LeftOut { why: "lends a `&mut ${lent_object(lent)}` in a tuple: it has to cross alone" } }
-        }
-    }
+    for part in parts { all.append_move(move need_result(krate, part)?) }
     all
 }
 

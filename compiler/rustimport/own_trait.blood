@@ -1,0 +1,212 @@
+/// The traits of a crate that types of Blood implement: `pub trait Key { fn rank(this: Self) -> u32 }` here, and a function with
+/// `K: Key` takes each type with `impl rust.Key for Card { .. }`. The driver's `kinds/own_trait` has the other side.
+///
+/// Rust asks the glue of a value, as it does for `==`: each function of the traits has a number there, and gets the address of a
+/// block with the words of a closure's arguments. What Rust lends is a view for that one call. A function of a trait has no
+/// `needs`, so what takes or gives something with a helper, a call of Rust, provides the library itself.
+namespace blood.rustimport
+
+/// `of` are its type parameters, as in `trait Weighter<K, V>`.
+priv struct OwnTrait { priv name: str, priv of: Vec<str>, priv functions: Vec<OwnFunction> }
+
+/// `calls` has what crosses, as for a closure. The type itself is its type parameter `T`. `from` are the parameters that the answer
+/// may be a part of: the trait says so, and the checker holds each `impl` to it.
+priv struct OwnFunction { priv name: str, priv number: u64, priv params: Vec<str>, priv from_params: Vec<u64>, priv calls: Closure }
+
+/// What a type parameter needs begins with this if it is one of these traits.
+priv const OWN_NEED: str = "trait "
+
+/// The numbers of the functions in the glue begin here. Those before are the glue's own.
+priv const FIRST_OWN: u64 = 64
+
+priv fn read_own_traits(view: std.json.Cursor, r: Reader) -> Vec<OwnTrait> fails { RustImportFault, std.json.Bad } {
+    let traits: Vec<OwnTrait> = []
+    let .Some(all) = view.opt_field("traits")? else { return traits }
+    let (list, next) = (all, FIRST_OWN)
+    while list.next_elem()? is .Some(t) {
+        let functions: Vec<OwnFunction> = []
+        let of: Vec<str> = []
+        let names = t.field("of")?
+        while names.next_elem()? is .Some(name) {
+            let name = name.as_str()?
+            if !is_rust_name(name) || name == "T" || of.any({ other => other == name }) { fail bad_view("a trait with the type parameter `$name`") }
+            of.push(name)
+        }
+        let rest = t.field("functions")?
+        while rest.next_elem()? is .Some(f) {
+            let params: Vec<str> = []
+            let names = f.field("params")?
+            while names.next_elem()? is .Some(name) { params.push(name.as_str()?) }
+            let from_params: Vec<u64> = []
+            if f.opt_field("from")? is .Some(from) { let list = from; while list.next_elem()? is .Some(i) { from_params.push(i.as_u64()?) } }
+            let made = OwnFunction { name: read_name(f)?, number: f.field("number")?.as_u64()?, params, from_params, calls: read_closure(f.field("calls")?, r)? }
+            if made.number != next || made.params.len() != made.calls.params.len() { fail bad_view("the function `${made.name}` of a trait has the number ${made.number}") }
+            if !(made.calls.result.lends is .Nothing) && made.from_params.is_empty() || made.from_params.any({ i => i >= made.params.len() }) {
+                fail bad_view("the function `${made.name}` of a trait gives a borrow of nothing")
+            }
+            next += 1
+            functions.push(move made)
+        }
+        traits.push(OwnTrait { name: read_name(t)?, of, functions })
+    }
+    traits
+}
+
+/// The trait that a type parameter with this need has to have, `""` if it is none of these.
+priv fn own_trait_of(need: str) -> str {
+    if !need.starts_with(OWN_NEED) { return "" }
+    let end = need.find("<") ?? need.len()
+    let name = need[OWN_NEED.len()..end].clone()
+    if is_rust_name(name) { name } else { "" }
+}
+
+/// The type parameters that the need says for the trait: `K` and `V` of `trait Weighter<K, V>`.
+priv fn own_trait_with(need: str) -> Vec<str> {
+    if own_trait_of(need) == "" { return [] }
+    let start = need.find("<") ?? need.len()
+    if start == need.len() { return [] }
+    let all: Vec<str> = []
+    let of = need[start + 1..need.len() - 1].clone()
+    for name in of.split(", ") { all.push(name.clone()) }
+    all
+}
+
+/// The same need with what `called` makes of each of its type parameters.
+priv fn own_need(need: str, called: (str) -> str) -> str {
+    let of = own_trait_with(need)
+    if of.is_empty() { need.clone() } else { "$OWN_NEED${own_trait_of(need)}${angled([called(name) for name in of])}" }
+}
+
+/// Every closure of the view whose arguments come from Rust.
+priv fn own_calls(view: View) -> Vec<Closure> {
+    let all: Vec<Closure> = []
+    for t in view.traits { for f in t.functions { all.push(f.calls.clone()) } }
+    all
+}
+
+priv fn is_part(b: u8) -> bool { b == '_' || std.text.is_ascii_alnum(b) }
+
+/// `type` as the trait itself says it: a value that is lent is one without `move`, and its type is `Self`. A text stays a `view str`,
+/// or the checker would have to fear that the answer is a part of it, and so does a value of another type parameter, `view K`, which
+/// can be a text.
+priv fn said_in_trait(type: str) -> str {
+    let type = if type == "view T" { type[5..].clone() } else { type.clone() }
+    let said = ""
+    for i in 0..type.len() {
+        let is_alone = type.byte(i) == 'T' && (i == 0 || !is_part(type.byte(i - 1))) && (i + 1 == type.len() || !is_part(type.byte(i + 1)))
+        said.push(if is_alone { "Self" } else { type[i..i + 1] })
+    }
+    said
+}
+
+/// Adds the trait, and for each of its functions one that Rust's words go through.
+priv fn put_own_trait(krate: Crate, t: OwnTrait, mut streaming: Streaming, mut source: str) fails { RustImportFault, LeftOut } {
+    need_name(t.name)?
+    for name in t.of {
+        need_name(name)?
+        if krate.heads.contains(name) { fail LeftOut { why: "has a type parameter `$name`, and the crate exposes something else of that name" } }
+    }
+    let (declared, callers, helped, helpers) = ("", "", "", "")
+    // All of them, where a function has them, and where it is called. A call of the trait itself has `T` alone: an `impl` is the only one of its type.
+    let (parameters, own) = (own_parameters(t), own_angled(t))
+    for f in t.functions {
+        need_name(f.name)?
+        let names = krate.heads.clone()
+        names.insert("T")
+        for name in t.of { names.insert(name.clone()) }
+        let (at, call) = (fresh(mut names, "at"), Call.empty(move names))
+        let made = Call.open_literal(mut call, krate, f.calls, mut streaming)?
+        let (params, lenders): (Vec<str>, Vec<str>) = ([], [])
+        let taken: Set<str> = Set.new()
+        for i in 0..f.params.len() {
+            let name = fresh(mut taken, if f.params[i] == "self" { "this" } else { f.params[i].clone() })
+            if !is_rust_name(name) { name = fresh(mut taken, "arg$i") }
+            let (type, how) = (made.types[i].clone(), "")
+            for mark in ["move ", "mut "] { if type.starts_with(mark) { how = mark.clone(); type = type[mark.len()..].clone() } }
+            if f.from_params.contains(i) { lenders.push(blood.print.escape_ident(name)) }
+            params.push("$how${blood.print.escape_ident(name)}: ${said_in_trait(type)}")
+        }
+        let gives = if f.calls.result.type is .Unit && f.calls.error is .None { "" } else { " -> ${said_in_trait(made.gives)}" }
+        if !(f.calls.result.lends is .Nothing) { gives.push(" from { ${std.text.join(lenders, ", ")} }") }
+        declared.push("    fn ${blood.print.escape_ident(f.name)}(${std.text.join(params, ", ")})$gives\n")
+        let run = "${t.name}.${blood.print.escape_ident(f.name)}<T>(${std.text.join(made.passed, ", ")})"
+        let is_text = f.calls.error is .None && f.calls.result.type is .OwnedText
+        let gives_back = if is_text { "u64" } else { krate.reply.clone() }
+        let lines: Vec<str> = []
+        for i in 0..made.words.len() { lines.push("let ${made.words[i]} = std.rust.word_at($at, ${i + 2})") }
+        if is_text {
+            made.lines.push("let ${made.value} = $run")
+            let after = std.mem.take(mut made.after)
+            made.lines.append_move(move after)
+            made.lines.push("std.rust.answer_text($at, move ${made.value})")
+        } else { Call.close_literal(mut call, krate, f.calls, run, mut made)? }
+        lines.append_move(move Literal.body(made))
+        callers.push("\n/// What Rust asks of `${t.name}::${f.name}`.\npriv fn ${own_caller(krate, t, f)}<$parameters>($at: u64) -> $gives_back {\n")
+        if needs_helper(f.calls) {
+            let name = blood.print.escape_ident(f.name)
+            callers.push("    ${own_helped(krate, t)}.$name<${own_helper(krate, t)}$own>($at)\n}\n")
+            helped.push("    fn $name($at: u64) -> $gives_back\n")
+            helpers.push("    fn $name($at: u64) -> $gives_back {\n        provide { $SERVICE } {\n")
+            for line in lines { helpers.push("            $line\n") }
+            helpers.push("        }\n    }\n")
+        } else {
+            for line in lines { callers.push("    $line\n") }
+            callers.push("}\n")
+        }
+    }
+    if helped != "" {
+        // Only an operation of an `impl` in this source may provide the library: see `provide_ends_rust` of the checker.
+        callers.push("\n/// Those of the functions above that move something with a call of Rust.\npriv trait ${own_helped(krate, t)} {\n$helped}\n")
+        callers.push("\npriv struct ${own_helper(krate, t)}$own {}\n\nimpl<$parameters> ${own_helped(krate, t)} for ${own_helper(krate, t)}$own {\n$helpers}\n")
+    }
+    source.push("\n/// `${krate.name}::${t.name}`\npub trait ${t.name}${angled(["${blood.print.escape_ident(name)}: ?std.Discard" for name in t.of])} {\n$declared}\n$callers")
+}
+
+/// The type parameters of the functions that Rust's words go through, and how a call has them.
+priv fn own_parameters(t: OwnTrait) -> str {
+    let needs: Vec<str> = ["$OWN_NEED${t.name}${angled(t.of)}"]
+    let all: Vec<str> = [element_parameter(Element { name: name.clone(), needs: [], is_exact: false }, TAKEN) for name in t.of]
+    all.push(element_parameter(Element { name: "T", needs, is_exact: false }, TAKEN))
+    std.text.join(all, ", ")
+}
+priv fn own_angled(t: OwnTrait) -> str {
+    let all = t.of.clone()
+    all.push("T")
+    angled(all)
+}
+
+/// Whether Rust moves something of what the function takes or gives, or frees it.
+priv fn needs_helper(c: Closure) -> bool {
+    c.params.any({ p => !p.take.is_empty() || p.put != "" || !is_simple_word(p.type) }) || is_helped(c.result) && !(c.result.type is .OwnedText)
+        || c.error is .Some(e) && is_helped(e)
+}
+
+priv fn is_helped(a: Answered) -> bool { a.put != "" || !is_simple_word(a.type) }
+
+priv fn is_simple_word(type: TypeUse) -> bool {
+    type is .Unit || type is .Scalar(_) || type is .Text || type is .Slice { .. } || type is .Ordering || type is .Char || type is .Element(_)
+        || type is .Ref { to, .. } && to.view() is .Element(_)
+}
+
+/// The name of the function that Rust's words go through.
+priv fn own_caller(krate: Crate, t: OwnTrait, f: OwnFunction) -> str { "${krate.asks}${t.name}_${f.name}" }
+
+/// The names of what the functions of a trait are operations of, if they move something with a call of Rust.
+priv fn own_helped(krate: Crate, t: OwnTrait) -> str { "${krate.asks}${t.name}" }
+priv fn own_helper(krate: Crate, t: OwnTrait) -> str { "${krate.asks}of_${t.name}" }
+
+/// The arms of the glue for the trait that `need` names.
+priv fn own_arms(krate: Crate, need: str) -> str {
+    let (wanted, arms, all) = (own_trait_of(need), "", own_trait_with(need))
+    all.push("T")
+    let with = angled(all)
+    for t in krate.own_traits {
+        if t.name != wanted { continue }
+        for f in t.functions {
+            let ask = "${own_caller(krate, t, f)}$with(a)"
+            if f.calls.error is .None && f.calls.result.type is .OwnedText { arms.push("        ${f.number} => $ask\n") }
+            else { arms.push("        ${f.number} => { let said = $ask; std.rust.answer(a, said.status, said.word) }\n") }
+        }
+    }
+    arms
+}

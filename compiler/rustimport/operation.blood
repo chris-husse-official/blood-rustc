@@ -6,7 +6,10 @@
 ///   future and uses nothing of Blood's.
 /// - Until then it holds a lender for each object that it was started with as `&T`, so the checker refuses to release,
 ///   move or change one. A text or a `&` slice is copied, and any other object is the operation's own.
-/// - What Rust may change until then, an object or a list, is a field of the operation. It is moved in, so nobody can
+/// - What its result borrows from is lent to it, a text, a slice and an object as `&mut` too, and so is what an argument borrows itself:
+///   it has a lender for each, and `wait` ties its result to these. So that stays for as long as the result lives.
+/// - A value of one of Blood's types moves into the operation, also one that Rust only looks at.
+/// - What else Rust may change until then, an object or a list, is a field of the operation. It is moved in, so nobody can
 ///   read it, let alone free it, and `wait` and `cancel` give it back. It stays where it is in memory: an object is in a
 ///   box, and the elements of a list are in a block of their own.
 /// - No other view has the type of such a lender, a `[Lender]`. The checker tells by types what a value may borrow from,
@@ -18,7 +21,7 @@
 ///   Rust may ring it, however the wait ends. A Blood task that is cancelled stops to wait, and the operation goes on
 ///   until the task ends it: only then does it get back what the operation has.
 /// - It may move to another thread, and only one thread at a time may ask for its state. Rust has checked that what it
-///   works on is `Send`, so another thread may use what it holds as `&T`.
+///   works on is `Send`, so another thread may use what it holds as `&T`. One of which the view says that it is `local` stays on its thread.
 namespace blood.rustimport
 
 /// The function that starts `f`, with the name it has for Rust and Blood.
@@ -39,26 +42,51 @@ priv struct Operation {
     priv given_back: Vec<str>
 }
 
+/// `f` as it is started: the operation has the closures that a call lends.
+priv fn with_kept_closures(f: Function, start: Start) -> Function fails { RustImportFault } {
+    let f = f.clone()
+    for k in start.kept {
+        if k.param >= f.params.len() || !(f.params[k.param].type is .Closure(_)) || !(k.type is .Closure(_)) { fail bad_view("`${rust_name(f)}` keeps a parameter that is no closure") }
+        f.params[k.param].type = k.type.clone()
+    }
+    f
+}
+
 /// The type of the operation, its methods, and the functions that start it: `f` can be a method of what Rust lends, too.
-priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+priv fn put_operation(krate: Crate, view: View, called: Function, start: Start, mut streaming: Streaming, mut source: str, mut ops: Vec<str>) fails { RustImportFault, LeftOut } {
+    let f = with_kept_closures(called, start)?
     let given_types = [ "$t: std.Serde" for t in result_params(f)]
     given_types.append_move(move element_parameters(f.elements))
     let of = "`${krate.name}::${rust_name(f)}`"
     need_path(start.type)?
     need_function_name(krate, starting(f))?
 
-    // The result, by `wait`: first, because it can have no place in Blood. It borrows from nothing
-    // that has to stay, or `f` could not be started.
-    if f.borrows.any({ sources => sources.len() > 0 }) { fail bad_view("`${rust_name(f)}` borrows from a parameter, and can be started") }
+    need_started_params(krate, f, start)?
+    // The result, by `wait`: first, because it can have no place in Blood.
     let ended = Function { params: [], ..f.clone() }
     let wait = Call.new(krate, ended)
     let this = fresh(mut wait.names, "this")
     let operation = fresh(mut wait.names, "operation")
+    let others = ""
     let given = Call.add_result(mut wait, krate, ended)?
+    for lent in kept_lenders(krate, f, start)? {
+        let is_used = f.borrows.any({ sources => sources.contains(lent.source) })
+        let own = if is_used { fresh(mut wait.names, lent.field) } else { "_" }
+        others.push(", ${lent.field}: $own")
+        if is_used { Call.pass_on(mut wait, lent.source.param, lent.source.lifetime, "${text_lender(krate)}($own, 0, 0)") }
+    }
+    for i in start.taken {
+        // In locals, because the object itself is given back in front of the result.
+        for n in 0..lifetimes_of_object(krate, f.params[i].type)? {
+            if !f.borrows.any({ sources => sources.contains(Source { param: i, lifetime: .Some(n) }) }) { continue }
+            let own = fresh(mut wait.names, "kept")
+            wait.before.push("let $own: view str = held_$i.lender_$n")
+            Call.pass_on(mut wait, i, .Some(n), own)
+        }
+    }
     Call.tie_result(wait, krate, ended, mut given)?
     wait.declared.push("operation: u64")
     wait.passed.push(operation.clone())
-    need_started_params(krate, f, start)?
 
     // Nothing goes to `source` before it is known that Blood can have all of it.
     let (starters, its_ops): (str, Vec<str>) = ("", [])
@@ -67,23 +95,33 @@ priv fn put_operation(krate: Crate, f: Function, start: Start, mut streaming: St
     if !start.taken.contains(0) {
         for by in lent_forms(krate, f)? { let _ = put_start(krate, f, start, by, mut streaming, mut starters, mut its_ops)? }
     }
+    // The forms for its closures are other functions with the same wrapper.
+    for own in other_forms(f)? {
+        let form = starting(own)
+        if view.functions.any({ other => other.owner == form.owner && other.name == form.name }) { continue }
+        let wrapper: Vec<str> = []
+        let _ = put_start(krate, own, start, .Own, mut streaming, mut starters, mut wrapper)?
+        if start.taken.contains(0) { continue }
+        for by in lent_forms(krate, own)? { let _ = put_start(krate, own, start, by, mut streaming, mut starters, mut wrapper)? }
+    }
     ops.append_move(move its_ops)
-    put_operation_struct(krate, f, start, held, mut source)
+    put_operation_struct(krate, f, start, held, mut source)?
     source.push(starters)
 
-    let others = std.text.join([ ", lender_$i: _" for i in start.lent], "")
     for i in start.taken { others.push(", held_$i: held_$i") }
     given.held = [ "move held_$i" for i in start.taken]
     if !held.is_empty() { give_back(ended, held, mut given) }
     let o = Operation {
-        name: blood.print.escape_path(start.type), place: declared(krate, start.type), type: operation_type(f, start), bounds: angled(given_types), others, held: move held
+        name: blood.print.escape_path(start.type), place: declared(krate, start.type), type: operation_type(f, start), bounds: angled(given_types), held: move held
+        others: std.text.join([ ", ${lent.field}: _" for lent in kept_lenders(krate, f, start)?], "")
         given_back: given.held.clone()
     }
+    for i in start.taken { o.others.push(", held_$i: held_$i") }
     source.push("""
 
 /// Waits for the result of $of.
 pub fn ${o.place}.wait${o.bounds}(move $this: ${o.type})${given.returns} needs { $SERVICE }${given.fails_with} {
-    let ${o.name} { operation: $operation, pin: _${o.others} } = move $this
+    let ${o.name} { operation: $operation, pin: _$others } = move $this
 
 """)
     Call.put_body(mut wait, krate, ended, given, start.wait, mut streaming, mut source)?
@@ -91,43 +129,80 @@ pub fn ${o.place}.wait${o.bounds}(move $this: ${o.type})${given.returns} needs {
     put_controls(krate, o, mut source)?
 }
 
-/// Fails if the view says of a parameter that the operation goes on to use it, or to change it, and it is no such parameter.
+/// What an operation borrows until it has ended: a part of an argument, and the field of the operation with its lender.
+priv struct KeptLender { priv source: Source, priv field: str }
+
+/// All that it borrows, in the order of its fields: each argument that is lent, and what such an argument borrows itself.
+priv fn kept_lenders(krate: Crate, f: Function, start: Start) -> Vec<KeptLender> fails { RustImportFault, LeftOut } {
+    let all: Vec<KeptLender> = []
+    for i in start.lent {
+        let type = lent_type(f.params[i].type)
+        // Of a `Copy` object behind a `&` the operation has a copy.
+        let is_lent = type is .Text | .Slice { .. } || lent_object(type) != "" && Crate.known(krate, lent_object(type))?.def.kind is .Object { .. }
+        if is_lent { all.push(KeptLender { source: Source { param: i, lifetime: .None }, field: "lender_$i" }) }
+        for n in 0..lifetimes_of_object(krate, type)? { all.push(KeptLender { source: Source { param: i, lifetime: .Some(n) }, field: "lender_${i}_$n" }) }
+    }
+    all
+}
+
+/// The type of an argument, or of the one that may be absent.
+priv fn lent_type(type: TypeUse) -> TypeUse { if type is .Option(some) { some.view().to_owned() } else { type.clone() } }
+
+/// How many lifetimes the object has that is an argument, or behind the `&` that is one.
+priv fn lifetimes_of_object(krate: Crate, type: TypeUse) -> u64 fails { RustImportFault, LeftOut } {
+    let name = if type is .Named { name, .. } { name.clone() } else { lent_object(type) }
+    if name == "" { 0 } else { Crate.known(krate, name)?.def.lifetimes }
+}
+
+/// Fails if the view says of a parameter that the operation goes on to use it, or to change it, and it is no such parameter,
+/// or if the result borrows from one that the operation does not keep.
 priv fn need_started_params(krate: Crate, f: Function, start: Start) fails { RustImportFault, LeftOut } {
     for i in start.lent {
         if i >= f.params.len() { fail bad_view("`${rust_name(f)}` lends a parameter it does not have") }
-        let type = f.params[i].type
-        let is_lent = type is .Ref { mutable: false, .. } || type is .Option(some) && some.view() is .Ref { mutable: false, .. }
-        if !is_lent { fail bad_view("`${rust_name(f)}` lends a parameter that is no `&T`") }
+        let type = lent_type(f.params[i].type)
+        let can_be = type is .Text | .Slice { mutable: false, .. } | .Ref { .. } || type is .Named { name, .. } && is_opaque(krate, name)
+        if !can_be { fail bad_view("`${rust_name(f)}` lends a parameter that is no borrow and has none") }
     }
     for i in start.taken {
         let is_changed = i < f.params.len() && (f.params[i].type is .Slice { mutable: true, .. }
             || f.params[i].type is .Ref { mutable: true, .. } && Crate.known(krate, lent_object(f.params[i].type))?.def.kind is .Object { .. })
         if !is_changed { fail bad_view("`${rust_name(f)}` takes a parameter that is no `&mut`") }
     }
+    let kept = kept_lenders(krate, f, start)?
+    for sources in f.borrows {
+        for source in sources {
+            if !kept.any({ k => k.source == source }) && !(start.taken.contains(source.param) && source.lifetime is .Some(_)) {
+                fail bad_view("`${rust_name(f)}` can be started, and borrows from a parameter that the operation does not keep")
+            }
+        }
+    }
 }
 
 /// `held` are the types of what it has until it ends.
-priv fn put_operation_struct(krate: Crate, f: Function, start: Start, held: Vec<str>, mut source: str) {
+priv fn put_operation_struct(krate: Crate, f: Function, start: Start, held: Vec<str>, mut source: str) fails { RustImportFault, LeftOut } {
     let types = result_params(f)
     types.append_move(move held_parameters(f.elements))
-    let fields = std.text.join([ "    priv lender_$i: [${krate.lender}]\n" for i in start.lent], "")
+    let fields = std.text.join([ "    priv ${lent.field}: [${krate.lender}]\n" for lent in kept_lenders(krate, f, start)?], "")
     for k in 0..held.len() { fields.push("    priv held_${start.taken[k]}: ${held[k]}\n") }
     source.push("""
 
-/// A call of `${krate.name}::${rust_name(f)}` that goes on in Rust. It ends with `wait` or `cancel`.
+/// A call of `${krate.name}::${rust_name(f)}` that goes on in Rust. It ends with `wait` or `cancel`.${if start.local { "\n/// It stays on its thread, and goes on while that waits for something of the library or asks for the state of an operation." } else { "" }}
 pub linear struct ${declared(krate, start.type)}${angled(types)} {
     priv operation: u64
-    priv pin: std.Unshared
+    priv pin: ${pin_of(start)}
 $fields}
 
 """)
 }
 
+/// What says to which threads the operation may go.
+priv fn pin_of(start: Start) -> str { if start.local { "std.Pinned" } else { "std.Unshared" } }
+
 /// Makes `wait` give what the operation has, the types `held`, in front of the result of `f`: a failure would lose it.
 priv fn give_back(f: Function, held: Vec<str>, mut given: Given) {
     let types = held.clone()
     let result = if f.result is .Unit { "" } else { result_text(f.result) }
-    let failure = match (given.failure, given.back) { (.Some(e), _) => blood.print.escape_path(e.def.name), (_, .Some(back)) => type_text(back), _ => "" }
+    let failure = match (given.failure, given.back) { (.Some(e), _) => blood.print.escape_path(e.def.name), (_, .Some(back)) => result_text(back), _ => "" }
     if failure != "" { types.push("std.Result<${if result == "" { "()" } else { result }}, $failure>") } else if result != "" { types.push(result) }
     given.returns = " -> ${group(types)}"
     given.fails_with = ""
@@ -199,34 +274,53 @@ priv fn put_start(krate: Crate, f: Function, start: Start, by: Shared, mut strea
             held.push(Call.add_taken(mut call, krate, f.params[i], i)?)
             continue
         }
-        let shared: Shared = if !(by is .Own) && i == 0 { by } else { .Either }
-        Call.add_param(mut call, krate, f.params[i], i, shared, start.lent.contains(i), mut streaming)?
+        let is_lent = start.lent.contains(i)
+        if is_lent && f.params[i].type is .Ref { mutable: true, .. } {
+            Call.add_lent_to_change(mut call, krate.known(lent_object(f.params[i].type))?, f.params[i], i, by is .Mut && i == 0)
+            continue
+        }
+        // Of a value that Rust only looks at, the operation gets the value itself.
+        if f.params[i].type is .Ref { to, .. } && to.view() is .Element(_) && !f.params[i].like {
+            Call.add_element(mut call, krate, to.view(), i)
+            continue
+        }
+        let hands_on = is_lent && lifetimes_of_object(krate, f.params[i].type)? > 0
+        let shared: Shared = if !(by is .Own) && i == 0 { by } else if hands_on { .Own } else { either(f, i) }
+        Call.add_param(mut call, krate, f.params[i], i, shared, is_lent, mut streaming)?
+        // The operation reads the text where it is: of a `str`, that could be a part of one.
+        if is_lent && f.params[i].type is .Text { Call.take_instead(mut call, "${call.called[i]}: view str") }
     }
     Call.end_params(mut call, krate)?
     let (lenders, names, hands_on): (str, Vec<str>, bool) = ("", [], false)
-    for i in start.lent {
+    for lent in kept_lenders(krate, f, start)? {
+        let i = lent.source.param
         let name = call.called[i].clone()
         names.push(name.clone())
         let owner = name.clone()
-        if f.params[i].type is .Option(_) || (i == 0 && by is .Ref) {
+        if f.params[i].type is .Option(_) || lent.source.lifetime is .Some(_) || (i == 0 && by is .Ref) {
             hands_on = true
-            owner = Call.lender(call, krate, f, [Source { param: i, lifetime: .None }], true)?
+            owner = Call.lender(call, krate, f, [lent.source.clone()], true)?
         }
-        lenders.push(", lender_$i: ${krate.lender_of}($owner, 0, 0)")
+        lenders.push(", ${lent.field}: ${krate.lender_of}($owner, 0, 0)")
     }
-    for i in start.taken { lenders.push(", held_$i: move ${call.called[i]}") }
-    // A clause would name the `Option` or the `T.Ref`. Without one, the checker finds the object behind it.
+    for i in start.taken {
+        lenders.push(", held_$i: move ${call.called[i]}")
+        if lifetimes_of_object(krate, f.params[i].type)? > 0 { hands_on = true }
+    }
+    // A clause would name the `Option` or the `T.Ref`, or leave out what an argument borrows itself. Without one, the checker
+    // finds all of it.
     let from = if names.len() > 0 && !hands_on { " from { ${std.text.join(names, ", ")} }" } else { "" }
     let op = op_name(krate, start.symbol)?
     source.push("""
 
 /// Starts `${krate.name}::${rust_name(f)}` and doesn't wait for it.
-pub fn ${function_path(krate, starting(f), by)}${Call.signature(call)} -> $type$from needs { $SERVICE } {
+pub fn ${function_path(krate, starting(f), by)}${Call.signature(call)} -> $type$from ${needs_of(f)} {
 
 """)
     for line in call.before { source.push("    $line\n") }
     put_waiting_call(op, call.passed, reply, false, mut call.names, mut source)
-    source.push("    assert $reply.status == 0\n    $started { operation: $reply.word, pin: std.Unshared {}$lenders }\n}\n")
+    for line in call.after { source.push("    $line\n") }
+    source.push("    assert $reply.status == 0\n    $started { operation: $reply.word, pin: ${pin_of(start)} {}$lenders }\n}\n")
     for function in call.apart { source.push(function) }
     if by is .Own { ops.push(wrapper_op(krate, op, call.declared, start.symbol)) }
     held
@@ -234,7 +328,7 @@ pub fn ${function_path(krate, starting(f), by)}${Call.signature(call)} -> $type$
 
 /// The view of an operation, and the function that waits for the first of several.
 priv fn put_wait_any(krate: Crate, shared: Operations, mut source: str) fails { RustImportFault } {
-    let (first, listen, leave) = (shared_name(krate, shared.first)?, shared_name(krate, shared.listen)?, shared_name(krate, shared.leave)?)
+    let (first, first_within, listen, leave) = (shared_name(krate, shared.first)?, shared_name(krate, shared.first_within)?, shared_name(krate, shared.listen)?, shared_name(krate, shared.leave)?)
     source.push("""
 
 /// An operation that goes on, while `${krate.wait_any}` waits for it.
@@ -251,13 +345,20 @@ pub struct ${krate.pending} {
 pub fn ${krate.wait_any}(operations: [${krate.pending}], timeout: std.Option<std.time.Duration>) -> std.Option<u64> needs { $SERVICE } fails { std.tasks.Cancelled } {
     if operations.len() == 0 && timeout is .None { return .None }
     let all: std.Vec<u64> = [each.operation for each in operations]
-    let look = $SERVICE.$first(all, all.len())
+    let look = $SERVICE.$first(all, all.len(), 0)
     assert look.status == 0
     if look.word != 0 { return .Some(look.word - 1) }
+    if std.os.target() is .Wasm {
+        // Nobody else runs there who could ring: Rust runs the operations while it waits.
+        let limit = if timeout is .Some(all) { std.num.max(all.ns, 0).to_u64() } else { std.u64.MAX }
+        let found = $SERVICE.$first_within(all, all.len(), limit)
+        assert found.status == 0
+        return if found.word == 0 { .None } else { .Some(found.word - 1) }
+    }
     let bell = $SERVICE.$listen(all, all.len(), { (bell: u64, _: std.ffi.Ctx) -> () => std.rust.ring(bell) }, std.ffi.Ctx.null())
     assert bell.status == 0
     let found = try std.rust.wait_for_bell(bell.word, timeout) { =>
-        let look = $SERVICE.$first(all, all.len())
+        let look = $SERVICE.$first(all, all.len(), bell.word)
         assert look.status == 0
         look.word
     }
@@ -275,7 +376,8 @@ priv fn put_operation_ops(krate: Crate, shared: Operations, mut ops: Vec<str>) f
     ops.push(wrapper_op(krate, shared_name(krate, shared.wait_for)?, ["operation: u64", "nanoseconds: u64"], shared.wait_for))
     ops.push(wrapper_op(krate, shared_name(krate, shared.cancel)?, ["operation: u64"], shared.cancel))
     let several = "@ptr operations: [u64], operations_len: u64"
-    ops.push(wrapper_op(krate, shared_name(krate, shared.first)?, [several.clone()], shared.first))
+    ops.push(wrapper_op(krate, shared_name(krate, shared.first)?, [several.clone(), "bell: u64"], shared.first))
+    ops.push(wrapper_op(krate, shared_name(krate, shared.first_within)?, [several.clone(), "nanoseconds: u64"], shared.first_within))
     ops.push(wrapper_op(krate, shared_name(krate, shared.listen)?, [several.clone(), "ring: (u64, std.ffi.Ctx) -> ()", "ring_context: std.ffi.Ctx"], shared.listen))
     ops.push(wrapper_op(krate, shared_name(krate, shared.leave)?, [several, "bell: u64"], shared.leave))
 }

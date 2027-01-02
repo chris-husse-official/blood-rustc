@@ -32,11 +32,16 @@ priv enum FreestandingPageZero {
 /// `grow_to_blocks` supplies the basic blocks of `define private i1 @__blood_wasm_grow_to(i64 %end64) #0`.
 /// It must return `true` once backing memory covers `[heap_base_sym, %end64)` and `false` on
 /// overflow or exhaustion (rejecting `%end64 > 4294967280`).
+///
+/// `skip_blocks` supplies `define private i1 @__blood_wasm_skip(i64 %want) #0`, for memory in which others take pages
+/// too, so that the heap cannot always go on where it ends. It moves the end of the heap to pages of its own that hold
+/// `%want` bytes, and returns `true`, or it changes nothing. Without blocks it never does.
 priv struct FreestandingPageSource {
     intrinsics: Vec<FreestandingIntrinsicDecl>
     global_decls: str
     heap_base_sym: str
     grow_to_blocks: Vec<(str, Vec<str>)>
+    skip_blocks: Vec<(str, Vec<str>)> = []
     fresh_pages: FreestandingPageZero = .Uninitialized
 }
 
@@ -286,6 +291,7 @@ priv fn push_freestanding_alloc_helpers(mut out: str, pages: FreestandingPageSou
         ("mark", ["%ep = inttoptr i32 %end to ptr", "%et = load i32, ptr %ep, align 4", "%et2 = and i32 %et, -3", "store i32 %et2, ptr %ep, align 4", "ret void"]),
     ])
     push_ir_fn(mut out, "define private i1 @__blood_wasm_grow_to(i64 %end64) #0", pages.grow_to_blocks)
+    push_ir_fn(mut out, "define private i1 @__blood_wasm_skip(i64 %want) #0", if pages.skip_blocks.len() == 0 { [("entry", ["ret i1 false"])] } else { pages.skip_blocks.clone() })
     push_ir_fn(mut out, "define private i32 @__blood_wasm_blk_of(ptr %p) #0", [
         ("entry", ["%top = load i32, ptr @__blood_wasm_bump, align 4", "%start = load i32, ptr @__blood_wasm_start, align 4", "%ua = ptrtoint ptr %p to i32", "%uninit = icmp eq i32 %top, 0", "%lt16 = icmp ult i32 %ua, 16", "%mis = and i32 %ua, 15", "%un = icmp ne i32 %mis, 0", "%ge_top = icmp uge i32 %ua, %top", "%b0 = or i1 %uninit, %lt16", "%b1 = or i1 %un, %ge_top", "%b2 = or i1 %b0, %b1", "br i1 %b2, label %bad, label %chk_start"]),
         ("chk_start", ["%blk = sub i32 %ua, 8", "%before = icmp ult i32 %blk, %start", "br i1 %before, label %bad, label %chk_hdr"]),
@@ -328,7 +334,10 @@ priv fn push_freestanding_alloc_core(mut out: str, pages: FreestandingPageSource
         ("do_init", ["%hb = ptrtoint ptr ${pages.heap_base_sym} to i32", "%hb64 = zext i32 %hb to i64", "%hb_lt = icmp ult i64 %hb64, 16", "%hb_min = select i1 %hb_lt, i64 16, i64 %hb64", "%hb_p23 = add i64 %hb_min, 23", "%hb_u = and i64 %hb_p23, -16", "%hb_al64 = sub i64 %hb_u, 8", "%hb_hi = icmp ugt i64 %hb_al64, 4294967272", "br i1 %hb_hi, label %fail, label %init_ok"]),
         ("init_ok", ["%hb_al = trunc i64 %hb_al64 to i32", "br label %have_top"]),
         ("have_top", ["%top = phi i32 [ %cur_top, %bump ], [ %hb_al, %init_ok ]", "%tf = load i32, ptr @__blood_wasm_top_free, align 4", "%has_tf = icmp ne i32 %tf, 0", "%base = select i1 %has_tf, i32 %tf, i32 %top", "%base64 = zext i32 %base to i64", "%bu0 = add i64 %base64, 8", "%bu1 = add i64 %bu0, %alm1", "%bua64 = and i64 %bu1, %notm", "%bend64 = add i64 %bua64, %pay64", "%top64 = zext i32 %top to i64", "%grows = icmp ugt i64 %bend64, %top64", "br i1 %grows, label %do_grow, label %commit_top"]),
-        ("do_grow", ["%gok = call i1 @__blood_wasm_grow_to(i64 %bend64)", "br i1 %gok, label %commit_top, label %fallback"]),
+        ("do_grow", ["%gok = call i1 @__blood_wasm_grow_to(i64 %bend64)", "br i1 %gok, label %commit_top, label %others"]),
+        // Room for any place of the first block behind the new start. So this request fits, and null still means that
+        // nothing has changed, as `realloc` relies on.
+        ("others", ["%want0 = add i64 %pay64, %al64", "%want = add i64 %want0, 32", "%skips = call i1 @__blood_wasm_skip(i64 %want)", "br i1 %skips, label %bump, label %fallback"]),
         ("fallback", ["br i1 %capped, label %bin_loop, label %fail"]),
         ("commit_top", ["%ntop64 = phi i64 [ %bend64, %do_grow ], [ %top64, %have_top ]", "br i1 %uninit, label %store_start, label %set_top"]),
         ("store_start", ["store i32 %top, ptr @__blood_wasm_start, align 4", "br label %set_top"]),

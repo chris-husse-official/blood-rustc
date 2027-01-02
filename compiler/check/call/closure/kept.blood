@@ -15,4 +15,4 @@ priv fn call_closure_is_kept(env: Env, t: Target) -> bool {
     false
 }
 
-priv const KEPT_CAPTURES: str = "a closure that a Rust library may keep captures nothing, because it outlives this function: pass what it uses as its state, the argument before it, and name that as its first parameter. A layer with state cannot be used inside it either"
+priv const KEPT_CAPTURES: str = "a closure that a Rust library may keep, or that gives it a borrow, captures nothing, because Rust may use both for longer than this function runs. If Rust keeps the closure, pass what it uses as its state, the argument before it, and name that as its first parameter; otherwise let it give a value of its own, or a part of what it gets. A layer with state cannot be used inside it either"

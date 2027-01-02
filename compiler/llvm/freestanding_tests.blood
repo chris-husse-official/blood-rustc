@@ -295,6 +295,41 @@ priv fn freestanding_alloc_judge_script() -> str {
     js.push("}\n")
     js.push("runUncapped(process.argv[2]); runUncapped(process.argv[3]);\n")
     js.push("runCapped(process.argv[4]); runCapped(process.argv[5]);\n")
+    js.push("// 13. Somebody else grows the memory in between: nobody gets their pages, and nothing of either side changes.\n")
+    js.push("function runShared(path, isForeign) {\n")
+    js.push("  const mod = new WebAssembly.Module(fs.readFileSync(path));\n")
+    js.push("  let seed = 7; const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };\n")
+    js.push("  for (let round = 0; round < 12; round++) {\n")
+    js.push("    const e = new WebAssembly.Instance(mod, {}).exports; const live = []; const theirs = [];\n")
+    js.push("    const first = e.memory.buffer.byteLength;\n")
+    js.push("    const grow = () => { const at = e.memory.grow(1 + rnd(2)) * 65536; const n = e.memory.buffer.byteLength - at; fillPat(e.memory, at, n); theirs.push([at, n]); };\n")
+    js.push("    if (isForeign) { const hb = e.harness_heap_base() >>> 0; fillPat(e.memory, hb, first - hb); theirs.push([hb, first - hb]); }\n")
+    js.push("    if (round % 3 === 0) grow();\n")
+    js.push("    const apart = (p, n, m) => {\n")
+    js.push("      assertOk(p !== 0 && (p & 15) === 0, m + ' null');\n")
+    js.push("      for (const [q, k] of theirs) assertOk(p + n <= q || q + k <= p, m + ' in foreign pages');\n")
+    js.push("      for (const [q, k] of live) assertOk(p + n <= q || q + k <= p, m + ' in a live block');\n")
+    js.push("    };\n")
+    js.push("    for (let i = 0; i < 1500; i++) {\n")
+    js.push("      const what = rnd(20);\n")
+    js.push("      if (what === 0 && theirs.length < 30) grow();\n")
+    js.push("      else if (what < 8 || live.length === 0) { const n = 1 + rnd(rnd(8) === 0 ? 150000 : 900); const p = e.blood_alloc(n, 16) >>> 0; apart(p, n, 'shared alloc'); fillPat(e.memory, p, n); live.push([p, n]); }\n")
+    js.push("      else if (what < 10) { const n = 1 + rnd(rnd(4) === 0 ? 90000 : 700); const p = e.harness_calloc(1, n) >>> 0; apart(p, n, 'shared calloc'); checkZero(e.memory, p, n, 'shared calloc zeroed'); fillPat(e.memory, p, n); live.push([p, n]); }\n")
+    js.push("      else if (what < 14) { const at = rnd(live.length); const [q, k] = live[at]; live.splice(at, 1); const n = 1 + rnd(rnd(6) === 0 ? 200000 : 2000); const p = e.harness_realloc(q, n) >>> 0; apart(p, n, 'shared realloc'); checkPat(e.memory, p, Math.min(n, k), 'shared realloc data'); fillPat(e.memory, p, n); live.push([p, n]); }\n")
+    js.push("      else { const at = rnd(live.length); const [q, k] = live[at]; live.splice(at, 1); checkPat(e.memory, q, k, 'shared live data'); e.blood_free(q, k); }\n")
+    js.push("    }\n")
+    js.push("    for (const [q, k] of theirs) checkPat(e.memory, q, k, 'foreign data');\n")
+    js.push("    for (const [q, k] of live) { checkPat(e.memory, q, k, 'shared last data'); e.blood_free(q, k); }\n")
+    js.push("    // Everything is free again, so the heap has room without another page.\n")
+    js.push("    const settled = e.memory.buffer.byteLength;\n")
+    js.push("    for (let i = 0; i < 50; i++) { const p = e.blood_alloc(60000, 16) >>> 0; assertOk(p !== 0, 'shared reuse'); e.blood_free(p, 60000); }\n")
+    js.push("    assertEq(e.memory.buffer.byteLength, settled, 'shared pages after everything is free');\n")
+    js.push("    for (const [q, k] of theirs) checkPat(e.memory, q, k, 'foreign data at the end');\n")
+    js.push("  }\n")
+    js.push("  // A pointer into the gap is no block.\n")
+    js.push("  expectTrap(mod, (e) => { const a = e.blood_alloc(8, 16) >>> 0; const at = e.memory.grow(1) * 65536; e.blood_alloc(200000, 16); assertOk(a !== 0, 'gap'); e.blood_free(at, 8); }, 19, 'free of a pointer into the gap');\n")
+    js.push("}\n")
+    js.push("runShared(process.argv[2], false); runShared(process.argv[3], false); runShared(process.argv[6], true);\n")
     js
 }
 
@@ -349,9 +384,13 @@ test "freestanding wasm32 allocator covers 8B header, TLSF bins, wilderness, fal
                 wasm_run_checked(ld, ["--no-entry", "--gc-sections", "--stack-first", "-z", "stack-size=65536", "--export-dynamic", "$dir/rt_$tag.o", "$dir/h_$tag.o", "-o", "$dir/uncap_$tag.wasm"])?
                 wasm_run_checked(ld, ["--no-entry", "--gc-sections", "--stack-first", "-z", "stack-size=65536", "--initial-memory=262144", "--max-memory=262144", "--export-dynamic", "$dir/rt_$tag.o", "$dir/h_$tag.o", "-o", "$dir/cap_$tag.wasm"])?
             }
+            // Another allocator that takes the memory from the start of the heap on.
+            shard_test_write("$dir/foreign.ll", "target triple = \"wasm32-unknown-unknown\"\n@__blood_foreign_heap = global i8 1, align 1\n")?
+            wasm_run_checked(cc, ["--target=wasm32-unknown-unknown", "-x", "ir", "-O3", "-Werror", "-Wno-override-module", "-c", "$dir/foreign.ll", "-o", "$dir/foreign.o"])?
+            wasm_run_checked(ld, ["--no-entry", "--gc-sections", "--stack-first", "-z", "stack-size=65536", "--export-dynamic", "$dir/rt_o3.o", "$dir/h_o3.o", "$dir/foreign.o", "-o", "$dir/foreign.wasm"])?
             if js != "" {
                 shard_test_write("$dir/judge.cjs", freestanding_alloc_judge_script())?
-                wasm_run_checked(js, ["$dir/judge.cjs", "$dir/uncap_o3.wasm", "$dir/uncap_o0.wasm", "$dir/cap_o3.wasm", "$dir/cap_o0.wasm"])?
+                wasm_run_checked(js, ["$dir/judge.cjs", "$dir/uncap_o3.wasm", "$dir/uncap_o0.wasm", "$dir/cap_o3.wasm", "$dir/cap_o0.wasm", "$dir/foreign.wasm"])?
             } else {
                 skip_reason = "no JS runtime (bun or node) available for wasm execution checks"
             }

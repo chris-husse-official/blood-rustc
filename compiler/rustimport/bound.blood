@@ -35,6 +35,22 @@ priv fn bound_moved_in(mut names: Set<str>, krate: Crate, some: TypeUse, value: 
     lines
 }
 
+/// In a stream: see `stream.blood`. The numbers are the same.
+priv fn bound_from_stream(mut s: Streaming, some: TypeUse) -> str {
+    let value = s.reading(some)
+    "match from.word() { 0 => .Included($value), 1 => .Excluded($value), _ => .Unbounded }"
+}
+
+priv fn bound_writer(mut s: Streaming, some: TypeUse, mut lines: Vec<str>) {
+    lines.push("match value {")
+    for (variant, number) in [("Included", 0u64), ("Excluded", 1)] {
+        lines.append_move(["    .$variant(end) => {", "        to.words.push($number)"])
+        s.writing_in(some, "end", mut lines, "        ")
+        lines.push("    }")
+    }
+    lines.append_move(["    .Unbounded => to.words.push(2)", "}"])
+}
+
 /// Fails if Blood can't take it: see [[need_result]].
 priv fn need_bound(krate: Crate, some: TypeUse) fails { RustImportFault, LeftOut } {
     if need_result(krate, some)?.len() > 0 || !lent_parts(some).is_empty() { fail bad_view("a bound that is a borrow or an object") }

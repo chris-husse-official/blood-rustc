@@ -45,7 +45,8 @@ pub fn identify_value<T>(to: u64) -> u64 {
     0
 }
 
-priv fn word_at(address: u64, i: u64) -> u64 { std.rt.cell_load_at<u64>(address + 8 * i) }
+@inline
+pub fn word_at(address: u64, i: u64) -> u64 { std.rt.cell_load_at<u64>(address + 8 * i) }
 
 /// Makes a value and puts it to `to`. At `parts` are the address, the length and the capacity of the words and of the
 /// text, two blocks that are Blood's from here on.

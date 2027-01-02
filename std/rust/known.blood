@@ -1,0 +1,50 @@
+/// Values of Rust's standard library that are a type of their own in Blood, from the words that the library sends, and as
+/// the words that it takes. The driver's `known/runtime.rs` is the other side.
+namespace std.rust
+
+@inline
+pub fn u128(low: u64, high: u64) -> std.U128 { std.U128 { hi: high, lo: low } }
+
+@inline
+@overflow(wrap)
+pub fn i128(low: u64, high: u64) -> std.I128 { std.I128 { hi: high.to_i64(), lo: low } }
+
+@inline
+@overflow(wrap)
+pub fn i128_high(value: std.I128) -> u64 { value.hi.to_u64() }
+
+@inline
+pub fn ipv6(low: u64, high: u64) -> std.sys.Ipv6Addr { std.sys.Ipv6Addr { hi: high, lo: low } }
+
+/// `version` is 4 or 6.
+@inline
+pub fn ip(version: u64, low: u64, high: u64) -> std.sys.IpAddr {
+    if version == 4 { .V4(std.sys.Ipv4Addr { addr: low.to_u32() }) } else { .V6(ipv6(low, high)) }
+}
+
+@inline
+pub fn ip_words(ip: std.sys.IpAddr) -> (u64, u64, u64) {
+    match ip {
+        .V4(v4) => (4, v4.addr.to_u64(), 0)
+        .V6(v6) => (6, v6.lo, v6.hi)
+    }
+}
+
+/// `first` has the version in its lowest byte, the port in the next two and the scope in the upper half.
+@inline
+pub fn socket_address(first: u64, low: u64, high: u64) -> std.sys.SocketAddr {
+    let port = ((first >> 8) & 0xffff).to_u16()
+    if first & 0xff == 4 {
+        .V4 { ip: std.sys.Ipv4Addr { addr: low.to_u32() }, port }
+    } else {
+        .V6 { ip: ipv6(low, high), port, scope_id: (first >> 32).to_u32() }
+    }
+}
+
+@inline
+pub fn socket_address_words(address: std.sys.SocketAddr) -> (u64, u64, u64) {
+    match address {
+        .V4 { ip, port } => (4 | (port.to_u64() << 8), ip.addr.to_u64(), 0)
+        .V6 { ip, port, scope_id } => (6 | (port.to_u64() << 8) | (scope_id.to_u64() << 32), ip.lo, ip.hi)
+    }
+}

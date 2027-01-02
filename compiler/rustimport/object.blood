@@ -30,10 +30,11 @@ ${if is_shared(known) { "    std.Linear.consume(move pin)\n" } else { "" }}    l
 
 """)
     ops.push("priv fn ${blood.print.escape_ident(op)}(${if elements.is_empty() { "" } else { "sizes: u64, " }}@ptr mut object: [${known.raw}]) -> ${krate.reply} = \"$drop\"")
-    put_end(known, mut source)
     if known.is_lent || known.is_lent_mut { put_any(krate, known, mut source) }
     if known.is_lent { put_ref(krate, known, mut source) }
+    if known.is_listed { put_refs(krate, known, mut source) }
     if known.is_lent_mut { put_mut(krate, known, mut source) }
+    if known.is_listed_mut { put_muts(krate, known, mut source) }
 }
 
 /// One that is `Copy`.
@@ -42,18 +43,38 @@ priv fn put_inline(krate: Crate, known: Known, size: u64, align: u64, mut source
     source.push("${type_doc(krate, known)}, whose bytes only Rust reads.\n@derive(std.Copy)\npub struct ${declared(krate, known.def.name)}${angled(held_parameters(known.def.elements))} {\n    priv raw: ${known.raw}\n${if is_shared(known) { "" } else { "    priv pin: std.Pinned\n" }}${lender_declarations(known.def.lifetimes)}}\n")
 }
 
-/// How an object ends that something else holds, such as a container of Rust's: `std.Ends`. The impl calls the library
-/// without asking its caller for it, which the checker lets this source do for that trait. Whoever has the object got it
-/// from the library.
+/// What has the objects of each type do where something else holds them, such as a container of Rust's: see [[put_end]]. The
+/// source of another crate has it for the types of that one.
+priv fn put_ends(krate: Crate, view: View, skipped: [Skipped], mut source: str) {
+    for known in krate.types {
+        if known.left_out is .Some(_) || known.def.is_foreign || !(known.def.kind is .Object { .. }) { continue }
+        put_end(known, view.functions.any({ f => is_duplicate(f, known) && !skipped.any({ s => s.item == rust_name(f) }) }), mut source)
+    }
+}
+
+/// Whether `f` gives another object of the same type for a look at one, as Rust's `clone` does. Not of a type with
+/// parameters: its values have to have copies then, and [[std.Ends]] is there for all of them.
+priv fn is_duplicate(f: Function, known: Known) -> bool {
+    let name = known.def.name
+    f.owner is .Some(owner) && owner == name && f.name == "duplicate" && f.elements.is_empty() && f.generics.is_empty() && f.params.len() == 1 && f.error is .None && !f.is_async && !f.is_unsafe
+        && f.result is .Named { name: given, .. } && given == name
+        && f.params[0].type is .Ref { mutable: false, to } && to.view() is .Named { name: seen, .. } && seen == name
+}
+
+/// How an object ends, and what makes another: `std.Ends` and `std.Duplicate`. The impls call the library without asking
+/// their caller for it, which the checker lets this source do. Whoever has the object got it from the library.
 ///
-/// Only what may be in a container has it: see [[HELD]].
-priv fn put_end(known: Known, mut source: str) {
+/// Only what may be in a container has them: see [[HELD]].
+priv fn put_end(known: Known, has_copies: bool, mut source: str) {
     if !is_shared(known) || known.def.lifetimes > 0 { return }
     let name = blood.print.escape_path(known.def.name)
     let type = "$name${angled([blood.print.escape_ident(e.name) for e in known.def.elements])}"
     // A module of the crate may be called `x`.
     let x = if name.starts_with("x.") { "x_" } else { "x" }
-    source.push("impl${angled(element_parameters(known.def.elements))} std.Ends for $type {\n    fn end(move $x: $type) { provide { $SERVICE } { $name.release(move $x) } }\n}\n")
+    source.push("\nimpl${angled(element_parameters(known.def.elements))} std.Ends for $type {\n    fn end(move $x: $type) { provide { $SERVICE } { $name.release(move $x) } }\n")
+    if has_copies { source.push("    fn copied($x: $type) -> std.Option<$type> { provide { $SERVICE } { .Some($name.duplicate($x)) } }\n") }
+    source.push("}\n")
+    if has_copies { source.push("impl std.Duplicate for $type {\n    fn duplicate($x: $type) -> $type { provide { $SERVICE } { $name.duplicate($x) } }\n}\n") }
 }
 
 /// Words, or bytes as aligned as words, so that Rust finds the alignment it needs. A value of size 0 needs an address
@@ -142,16 +163,45 @@ pub fn Call.add_object(mut call: Call, known: Known, type: str, i: u64) {
 /// A `&` or a `&mut` of an object, for which `shared` says what Blood passes.
 pub fn Call.add_object_ref(mut call: Call, known: Known, p: Field, i: u64, mutable: bool, shared: Shared) {
     match shared {
-        .Mut => return call.add_lent_mut(known, i, mutable)
+        .Mut => return call.add_lent_mut(known, p, i, mutable)
         .Ref if !mutable => return call.add_lent_ref(known, p, i)
-        .Either if !mutable && is_ever_lent(known) && !(call.has_self && i == 0) => return call.add_any(known, i)
+        .Either if !mutable && is_ever_lent(known) && !(call.has_self && i == 0) => return call.add_any(known, p, i)
         .Own | .Ref | .Either => ()
     }
+    if mutable && known.is_lent_mut && !(call.has_self && i == 0) { return call.add_changed_object(known, p.type, i, shared) }
     let name = call.called[i].clone()
     let mode = if mutable { "mut " } else { "" }
     call.take("$mode$name: ${type_text(p.type)}")
     if mutable { call.pass("@ptr mut a$i: [${known.raw}]", "mut $name.cell.view_of_mut()") }
     else { call.pass("@ptr a$i: ${shared_type(known)}", shared_cell(known, "$name.cell")) }
+}
+
+/// An object that Rust changes, and of which it gets the address: a `T`, or a `T.Mut` if Rust lends some.
+pub fn Call.add_changed_object(mut call: Call, known: Known, type: TypeUse, i: u64, shared: Shared) {
+    let name = call.called[i].clone()
+    if known.is_lent_mut && shared is .Either {
+        let (any, own) = (any_mut_name(known.def.name), call.local("T$i"))
+        let (_, of) = lent_named(type)
+        call.generics.push("$own: $any${angled(of)} + ?std.Discard")
+        call.take("mut $name: $own")
+        call.pass("a$i: u64", "$any.place(mut $name)")
+        return call.settle("std.rust.hold<$own>($name)")
+    }
+    let own = type_text(type)
+    call.take("mut $name: $own")
+    call.pass("a$i: u64", "std.rust.object_to_change<${known.raw}>(mut $name.cell.view_of_mut())")
+    call.settle("std.rust.hold<$own>($name)")
+}
+
+/// An object that Rust changes after the call as well, while `name` stays lent: of the object, or of the `T.Mut` that Rust has
+/// lent (`is_slot`), it gets the address.
+pub fn Call.add_lent_to_change(mut call: Call, known: Known, p: Field, i: u64, is_slot: bool) {
+    let name = call.called[i].clone()
+    let type = if is_slot { lent_text(true, p.type) } else { type_text(p.type) }
+    call.take("mut $name: $type")
+    call.pass("a$i: u64", if is_slot { "$name.slot[0]" } else { "std.rust.object_to_change<${known.raw}>(mut $name.cell.view_of_mut())" })
+    call.settle("std.rust.hold<$type>($name)")
+    if is_slot { for n in 0..known.def.lifetimes { call.pass_on(i, .Some(n), "$name.lender_${n + 1}") } }
 }
 
 /// An object that a started operation may change: see [[Call.add_taken]].
@@ -207,7 +257,7 @@ pub fn Call.add_inline(mut call: Call, known: Known, type: str, i: u64, mutable:
 /// Passes the bytes `raw` of a `Copy` object as words, if they are few: Rust has just written them one by one, and a copy
 /// of them all in one register would have to wait until they are in memory.
 pub fn Call.pass_inline(mut call: Call, known: Known, raw: str, i: u64) {
-    let count = if known.def.kind is .Inline { size, .. } { storage_words(size) } else { 0 }
+    let count = inline_words(known)
     if count > REGISTER_WORDS {
         call.pass("a$i: ${known.raw}", raw)
         return
@@ -226,3 +276,17 @@ pub fn Call.add_optional_inline(mut call: Call, known: Known, p: Field, i: u64, 
         if lends { call.add_lender(name, "some.lender_$n", Source { param: i, lifetime: .Some(n) }) }
     }
 }
+
+/// An expression for one out of the stream `from`, where it is as many words as it has here: the driver's `copied.rs` is the
+/// other side. Nobody else can write such words, as they are private.
+priv fn inline_from_stream(known: Known) -> str {
+    let words: Vec<str> = [ "from.word()" for _ in 0..inline_words(known)]
+    object_in(known, "${known.raw} { words: [${std.text.join(words, ", ")}] }", [])
+}
+
+/// The lines that write `value`, one of these.
+priv fn inline_to_stream(known: Known, mut lines: Vec<str>) {
+    for k in 0..inline_words(known) { lines.push("to.words.push(value.raw.words[$k])") }
+}
+
+priv fn inline_words(known: Known) -> u64 { if known.def.kind is .Inline { size, .. } { storage_words(size) } else { 0 } }

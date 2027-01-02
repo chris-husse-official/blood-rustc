@@ -4,7 +4,8 @@
 /// - Any other error comes back in an `std.Result`, as it does from a closure: see [[Given]].
 /// - Status 1 says that the words, or the stream, are the error's.
 ///
-/// A `Result` inside of other data crosses in a stream: see `stream.blood`.
+/// A `Result` inside of other data crosses in a stream: see `stream.blood`. One that holds a value of a type parameter crosses
+/// as a number, 0 for `Ok` and 1 for `Err`, and the words of what it holds.
 namespace blood.rustimport
 
 /// The type the function fails with, if it can fail. `None` for an error that is no struct or enum with a name too: see
@@ -17,7 +18,7 @@ priv fn need_failure(krate: Crate, f: Function) -> Option<Known> fails { RustImp
 }
 
 /// The lines that leave the body of `f` if the call has failed, with what else it gives back in front.
-priv fn put_failure(krate: Crate, f: Function, given: Given, out: str, mut streaming: Streaming, mut source: str) fails { RustImportFault } {
+priv fn put_failure(mut call: Call, krate: Crate, f: Function, given: Given, out: str, mut streaming: Streaming, mut source: str) fails { RustImportFault } {
     if given.failure is .Some(e) {
         // Plain data comes in a stream too, where it stands in for a type of another crate.
         let failed = if f.error is .Some(.Stream(_)) { taking(mut streaming, krate, .Named { name: e.def.name.clone(), of: [] }, out)? } else { "${e.decode}($out, 0)" }
@@ -30,13 +31,49 @@ priv fn put_failure(krate: Crate, f: Function, given: Given, out: str, mut strea
     }
     if given.back is .Some(back) {
         let parts = given.held.clone()
-        parts.push(".Err(${given_value(mut streaming, krate, back, out, given.back_rest)?})")
+        let failed = given_value(mut streaming, krate, back, out, given.back_rest)?
+        parts.push(".Err(${if back is .Filled { .. } { call.failed_apart(krate, f, back, failed, out, mut streaming) } else { failed }})")
         source.push("    if ${given.reply}.status == 1 { return ${group(parts)} }\n")
     }
+}
+
+/// The call of a function that takes the error `back` out of the words. A value in it can be large, and each step that takes one
+/// out keeps a copy of it in the frame.
+priv fn Call.failed_apart(mut call: Call, krate: Crate, f: Function, back: TypeUse, value: str, out: str, mut streaming: Streaming) -> str {
+    let name = "${krate.apart}${streaming.apart}"
+    streaming.apart += 1
+    call.apart.push("\n/// How `${krate.name}::${rust_name(f)}` fails.\npriv fn $name${angled(element_parameters(f.elements))}($out: [u64]) -> ${type_text(back)} {\n    $value\n}\n")
+    "$name${angled([blood.print.escape_ident(e.name) for e in f.elements])}($out)"
 }
 
 /// How many words the error has.
 priv fn failure_words(krate: Crate, f: Function, failure: Option<Known>, back: Option<TypeUse>) -> u64 {
     if failure is .Some(e) { return if f.error is .Some(.Stream(_)) { 6 } else { e.words } }
     if back is .Some(e) { words_of(krate, e) } else { 0 }
+}
+
+// ---- with a value of a type parameter in it
+
+priv fn outcome_decoded(krate: Crate, ok: TypeUse, error: TypeUse, words: str, base: str, offset: u64) -> str fails { RustImportFault } {
+    let (good, bad) = (decoded(krate, ok, words, base, offset + 1, [])?, decoded(krate, error, words, base, offset + 1, [])?)
+    "if $words[${word_at(base, offset)}] == 0 { .Ok($good) } else { .Err($bad) }"
+}
+
+/// See [[moved_in]].
+priv fn outcome_moved_in(mut names: Set<str>, krate: Crate, ok: TypeUse, error: TypeUse, value: str, words: str, base: str, offset: u64) -> Vec<str> {
+    let (at, held) = (word_at(base, offset), fresh(mut names, "held"))
+    let lines: Vec<str> = ["match move $value {"]
+    for (variant, number, part) in [("Ok", 0u64, ok.clone()), ("Err", 1, error.clone())] {
+        lines.append_move(["    .$variant($held) => {", "        $words[$at] = $number"])
+        for line in moved_in(mut names, krate, part, held, words, base, offset + 1) { lines.push("        $line") }
+        lines.push("    }")
+    }
+    lines.push("}")
+    lines
+}
+
+/// Fails if Blood can't take it: see [[need_result]].
+priv fn need_outcome(krate: Crate, ok: TypeUse, error: TypeUse) fails { RustImportFault, LeftOut } {
+    let (good, bad) = (need_result(krate, ok)?, need_result(krate, error)?)
+    if good.len() + bad.len() > 0 || !lent_parts(ok).is_empty() || !lent_parts(error).is_empty() { fail bad_view("a result that is a borrow or an object") }
 }

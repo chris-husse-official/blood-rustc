@@ -16,16 +16,19 @@ priv fn three_words(words: str, base: str, offset: u64) -> str {
 priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64) -> u64 fails { RustImportFault, LeftOut } {
     match type {
         // Only in types that never cross as words: see [[plain_words]].
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } | .Closure(_) => 0
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } | .Closure(_) => 0
         .Value { .. } => fail bad_view("a field has the type of a type parameter")
         .Unit => 0
-        .Scalar(_) | .Char | .Duration | .Ordering => 1
+        .Scalar(_) | .Char | .Ordering => 1
+        .Known(name) => known_words(name)
         .Tuple(parts) => tuple_field_words(view, index, parts, depth)?
         .Array { of, len } => array_words(field_words(view, index, of.view(), depth)?, len)?
         .OwnedText | .OwnedList { .. } => 3
+        .Outcome { ok, error } => 1 + std.num.max(field_words(view, index, ok.view(), depth)?, field_words(view, index, error.view(), depth)?)
         .Option(some) | .Bound(some) => 1 + field_words(view, index, some.view(), depth)?
-        .Named { name, .. } => plain_field_words(view, index, name, depth)?
-        .Element(_) | .ElementList(_) | .Rows(_) => fail bad_view("a type holds a value of a type parameter in the open")
+        .Named { name, .. } | .Filled { name, .. } => plain_field_words(view, index, name, depth)?
+        .Element(_) => ELEMENT_WORDS
+        .ElementList(_) | .Rows(_) => 3
         .Text | .Slice { .. } | .Ref { .. } => fail LeftOut { why: "holds a borrow" }
         .Parts { .. } => fail bad_view("a field takes an enum apart")
     }
@@ -34,19 +37,22 @@ priv fn field_words(view: View, index: Map<str, u64>, type: TypeUse, depth: u64)
 /// The words of a type the source has. An object has none: it is in its own slot.
 priv fn words_of(krate: Crate, type: TypeUse) -> u64 {
     match type {
-        .Scalar(_) | .Char | .Duration | .Ordering | .Ref { .. } => 1
+        .Scalar(_) | .Char | .Ordering | .Ref { .. } => 1
+        .Known(name) => known_words(name)
         .Text => 2
         .Slice { mutable, element } => slice_words(mutable, element.view())
         .OwnedText | .OwnedList { .. } | .ElementList(_) | .Rows(_) => 3
         .Element(_) => ELEMENT_WORDS
         // Where the words and the texts are.
         .Stream(_) | .Value { .. } => 6
+        .Outcome { ok, error } => 1 + std.num.max(words_of(krate, ok.view()), words_of(krate, error.view()))
         .Option(some) | .Bound(some) => 1 + words_of(krate, some.view())
         .Tuple(parts) => tuple_words(krate, parts)
         .Parts { variants, .. } => parts_words(krate, variants)
+        .Filled { tagged, variants, .. } => filled_words(krate, tagged, variants)
         .Array { of, len } => words_of(krate, of.view()) * len
         .Named { name, .. } => named_words(krate, name)
-        .Unit | .Closure(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => 0
+        .Unit | .Closure(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => 0
     }
 }
 
@@ -60,10 +66,11 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
     match type {
         .Scalar(name) => scalar_of_word(name, word)
         .Char => char_of_word(word)
-        .Duration => duration_of_word(word)
+        .Known(name) => known_value(name, ["$words[${word_at(base, offset + k)}]" for k in 0..known_words(name)])
         .Tuple(parts) => tuple_decoded(krate, parts, words, base, offset, rest)?
         .Array { of, len } => array_decoded(krate, of.view(), len, words, base, offset, rest)?
         .Parts { variants, .. } => parts_decoded(krate, variants, words, base, offset, rest)?
+        .Filled { name, tagged, variants, .. } => filled_decoded(krate, name, tagged, variants, words, base, offset)?
         .Ordering => ordering_of_word(word)
         .OwnedText => text_decoded(words, base, offset)
         .OwnedList { element } => list_decoded(element, words, base, offset)
@@ -78,18 +85,20 @@ priv fn decoded(krate: Crate, type: TypeUse, words: str, base: str, offset: u64,
         .Ref { mutable, to } => ref_decoded(krate, mutable, to.view(), word, rest[0])
         .Value { .. } => value_decoded(type, words, base, offset)
         .Unit | .Closure(_) => "()"
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => "()"
+        .Stream(of) => taken_beside(krate, of.view(), words, base, offset)?
+        .Outcome { ok, error } => outcome_decoded(krate, ok.view(), error.view(), words, base, offset)?
+        .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => "()"
     }
 }
 
 /// The same for a `&` or a `&mut` of `to`, whose address is `word`.
 priv fn ref_decoded(krate: Crate, mutable: bool, to: TypeUse, word: str, lenders: str) -> str {
     match to {
-        .Element(_) => if mutable { place_decoded(word, lenders) } else { lent_element_decoded(to, word, lenders) }
-        .Named { name, .. } => lent_decoded(mutable, stem_of(krate, name), word, lenders)
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => lent_decoded(mutable, "", word, lenders)
-        .Parts { .. } | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => lent_decoded(mutable, "", word, lenders)
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => lent_decoded(mutable, "", word, lenders)
+        .Element(_) => if mutable { place_decoded(word, lenders) } else { lent_element_decoded(word, lenders) }
+        .Named { .. } => lent_decoded(krate, mutable, to, word, lenders)
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => lent_decoded(krate, mutable, to, word, lenders)
+        .Filled { .. } | .Parts { .. } | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => lent_decoded(krate, mutable, to, word, lenders)
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => lent_decoded(krate, mutable, to, word, lenders)
     }
 }
 
@@ -103,13 +112,13 @@ priv fn flat_words(krate: Crate, type: TypeUse, value: str) -> Option<Vec<str>> 
     match type {
         .Scalar(name) => .Some([scalar_word(name, value)])
         .Char => .Some([char_word(value)])
-        .Duration => .Some([duration_word(value)])
+        .Known(name) => .Some(known_as_words(name, value))
         .Tuple(parts) => flat_parts(krate, tuple_parts(parts, value))
         .Array { of, len } => flat_parts(krate, array_parts(of.view(), len, value))
         .Named { name, .. } => plain_flat_words(krate, name, value)
-        .Unit | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Parts { .. } => .None
+        .Unit | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Option(_) | .Bound(_) | .Filled { .. } | .Parts { .. } => .None
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => .None
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => .None
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => .None
     }
 }
 
@@ -129,7 +138,10 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
     match type {
         .Scalar(name) => ["$words[$at] = ${scalar_word(name, value)}"]
         .Char => ["$words[$at] = ${char_word(value)}"]
-        .Duration => ["$words[$at] = ${duration_word(value)}"]
+        .Known(name) => {
+            let all = known_as_words(name, value)
+            ["$words[${word_at(base, offset + k)}] = ${all[k]}" for k in 0..all.len()]
+        }
         .Tuple(parts) => encoded_parts(krate, tuple_parts(parts, value), words, base, offset)
         .Array { of, len } => encoded_parts(krate, array_parts(of.view(), len, value), words, base, offset)
         .OwnedText => [text_encoded(value, words, at)]
@@ -138,9 +150,9 @@ priv fn encoded(krate: Crate, type: TypeUse, value: str, words: str, base: str, 
         .Option(some) => option_encoded(krate, some.view(), value, words, base, offset)
         .Bound(some) => bound_encoded(krate, some.view(), value, words, base, offset)
         .Named { name, .. } => named_encoded(krate, name, value, "mut $words, $at")
-        .Unit | .Text | .Slice { .. } | .Ref { .. } | .Parts { .. } => []
+        .Unit | .Text | .Slice { .. } | .Ref { .. } | .Filled { .. } | .Parts { .. } => []
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => []
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
     }
 }
 
@@ -161,14 +173,16 @@ priv fn moved_in(mut names: Set<str>, krate: Crate, type: TypeUse, value: str, w
     let at = word_at(base, offset)
     match type {
         .Option(some) => option_moved_in(mut names, krate, some.view(), value, words, base, offset)
+        .Outcome { ok, error } => outcome_moved_in(mut names, krate, ok.view(), error.view(), value, words, base, offset)
         .Bound(some) => bound_moved_in(mut names, krate, some.view(), value, words, base, offset)
         .Tuple(parts) => tuple_moved_in(mut names, krate, parts, value, words, base, offset)
+        .Filled { name, tagged, variants, .. } => filled_moved_in(mut names, krate, name, tagged, variants, value, words, base, offset)
         .Array { of, len } => array_moved_in(mut names, krate, type, of.view(), len, value, words, base, offset)
         .Rows(row) => put_rows(mut names, krate, row.view(), value, words, base, offset)
         .ElementList(name) => [value_list_moved_in(name, value, "mut $words, $at")]
         .Element(name) => [element_moved_in(name, value, "mut $words, $at")]
         // None of these holds a value of a type parameter.
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Named { .. } | .Parts { .. } => []
-        .Closure(_) | .Value { .. } | .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Named { .. } | .Parts { .. } => []
+        .Closure(_) | .Value { .. } | .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => []
     }
 }

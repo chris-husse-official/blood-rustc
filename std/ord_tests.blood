@@ -42,3 +42,10 @@ test "std.Ordering Hash runs with zero heap allocs and produces distinct hashes"
     let hg: u64 = ord_hash_zero_alloc(Ordering.Greater)
     assert hl != he && hl != hg && he != hg
 }
+
+test "an Ordering orders as its variants stand" {
+    let all: [std.Ordering; 3] = [.Less, .Equal, .Greater]
+    for i in 0..3 {
+        for j in 0..3 { assert std.Ord.cmp(all[i], all[j]) == i.cmp(j) }
+    }
+}

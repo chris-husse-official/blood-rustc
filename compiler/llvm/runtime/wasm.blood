@@ -31,24 +31,47 @@ priv fn wasm_rt_ir(rt: RtInput) -> str fails { BodyGap } {
 
 /// Wasm32 linear-memory page source: starts at `@__heap_base` and grows 64 KiB pages via
 /// `@llvm.wasm.memory.size.i32` and `@llvm.wasm.memory.grow.i32`.
+///
+/// Another allocator in the same program may grow the memory as well, as that of Rust's `System` does. So the pages of
+/// the heap are counted in `@__blood_wasm_pages`: at first those that the memory starts with, up to `@__heap_end`.
+/// If somebody else has taken the page behind the last one, the heap goes on behind theirs, and what lies between is one
+/// used block that nobody can free. An allocator that also takes the memory from `@__heap_base` on, as that one does,
+/// says so with a strong `__blood_foreign_heap` that is not zero, and the heap begins with pages of its own.
 priv fn wasm_linear_memory_page_source() -> FreestandingPageSource {
     FreestandingPageSource {
         intrinsics: [
             FreestandingIntrinsicDecl { sym: "@llvm.wasm.memory.size.i32", decl: "declare i32 @llvm.wasm.memory.size.i32(i32 immarg) nounwind readonly" },
             FreestandingIntrinsicDecl { sym: "@llvm.wasm.memory.grow.i32", decl: "declare i32 @llvm.wasm.memory.grow.i32(i32 immarg, i32) nounwind" },
         ],
-        global_decls: "@__heap_base = external hidden global i8\n",
+        global_decls: "@__heap_base = external hidden global i8\n@__heap_end = external hidden global i8\n@__blood_wasm_pages = private global i32 0, align 4\n@__blood_foreign_heap = weak global i8 0, align 1\n",
         heap_base_sym: "@__heap_base",
         grow_to_blocks: [
             ("entry", ["%hi = icmp ugt i64 %end64, 4294967280", "br i1 %hi, label %fail, label %chk"]),
-            ("chk", ["%end = trunc i64 %end64 to i32", "%em1 = sub i32 %end, 1", "%epg = lshr i32 %em1, 16", "%need_pg = add i32 %epg, 1", "%cur_pg = call i32 @llvm.wasm.memory.size.i32(i32 0)", "%need = icmp ugt i32 %need_pg, %cur_pg", "br i1 %need, label %grow, label %ok"]),
-            ("grow", ["%delta = sub i32 %need_pg, %cur_pg", "%prev = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %delta)", "%bad = icmp eq i32 %prev, -1", "br i1 %bad, label %fail, label %ok"]),
+            ("chk", ["%end = trunc i64 %end64 to i32", "%em1 = sub i32 %end, 1", "%epg = lshr i32 %em1, 16", "%need_pg = add i32 %epg, 1", "%had = load i32, ptr @__blood_wasm_pages, align 4", "%is_first = icmp eq i32 %had, 0", "br i1 %is_first, label %first, label %own"]),
+            // A memory of 4 GiB ends at the address 0.
+            ("first", ["%he = ptrtoint ptr @__heap_end to i32", "%hem1 = sub i32 %he, 1", "%hepg = lshr i32 %hem1, 16", "%all_pg = add i32 %hepg, 1", "%hb = ptrtoint ptr @__heap_base to i32", "%none_pg = lshr i32 %hb, 16", "%fb = load i8, ptr @__blood_foreign_heap, align 1", "%is_shared = icmp ne i8 %fb, 0", "%first_pg = select i1 %is_shared, i32 %none_pg, i32 %all_pg", "store i32 %first_pg, ptr @__blood_wasm_pages, align 4", "br label %own"]),
+            ("own", ["%own_pg = phi i32 [ %had, %chk ], [ %first_pg, %first ]", "%need = icmp ugt i32 %need_pg, %own_pg", "br i1 %need, label %behind, label %ok"]),
+            ("behind", ["%cur_pg = call i32 @llvm.wasm.memory.size.i32(i32 0)", "%is_last = icmp eq i32 %cur_pg, %own_pg", "br i1 %is_last, label %grow, label %fail"]),
+            ("grow", ["%delta = sub i32 %need_pg, %cur_pg", "%prev = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %delta)", "%bad = icmp eq i32 %prev, -1", "br i1 %bad, label %fail, label %grown"]),
+            ("grown", ["store i32 %need_pg, ptr @__blood_wasm_pages, align 4", "br label %ok"]),
             ("ok", ["ret i1 true"]),
             ("fail", ["ret i1 false"]),
         ],
+        // Only called after `grow_to` has refused, so `@__blood_wasm_pages` is set.
+        skip_blocks: [
+            ("entry", ["%own_pg = load i32, ptr @__blood_wasm_pages, align 4", "%cur_pg = call i32 @llvm.wasm.memory.size.i32(i32 0)", "%is_others = icmp ugt i32 %cur_pg, %own_pg", "br i1 %is_others, label %take, label %no"]),
+            ("take", ["%wr = add i64 %want, 65535", "%wp64 = lshr i64 %wr, 16", "%wp = trunc i64 %wp64 to i32", "%at_pg = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %wp)", "%bad = icmp eq i32 %at_pg, -1", "br i1 %bad, label %no, label %got"]),
+            ("got", ["%new_pg = add i32 %at_pg, %wp", "store i32 %new_pg, ptr @__blood_wasm_pages, align 4", "%at0 = shl i32 %at_pg, 16", "%at = or i32 %at0, 8", "%old64 = zext i32 %own_pg to i64", "%old_end = shl i64 %old64, 16", "%gap64 = sub i64 %old_end, 8", "%gap = trunc i64 %gap64 to i32", "%cur_top = load i32, ptr @__blood_wasm_bump, align 4", "%uninit = icmp eq i32 %cur_top, 0", "br i1 %uninit, label %first, label %close"]),
+            ("first", ["%hb = ptrtoint ptr @__heap_base to i32", "%hb64 = zext i32 %hb to i64", "%hb_lt = icmp ult i64 %hb64, 16", "%hb_min = select i1 %hb_lt, i64 16, i64 %hb64", "%hb_p23 = add i64 %hb_min, 23", "%hb_u = and i64 %hb_p23, -16", "%hb_al64 = sub i64 %hb_u, 8", "%hb_al = trunc i64 %hb_al64 to i32", "%has_old = icmp sle i64 %hb_al64, %gap64", "%start = select i1 %has_old, i32 %hb_al, i32 %at", "store i32 %start, ptr @__blood_wasm_start, align 4", "store i32 %at, ptr @__blood_wasm_bump, align 4", "br i1 %has_old, label %close, label %yes"]),
+            // The last 8 bytes of the old pages are the header of the gap, and what is free before it is a block of its own.
+            ("close", ["%top = phi i32 [ %cur_top, %got ], [ %hb_al, %first ]", "%tf = load i32, ptr @__blood_wasm_top_free, align 4", "%has_tf = icmp ne i32 %tf, 0", "%rest = select i1 %has_tf, i32 %tf, i32 %top", "store i32 %at, ptr @__blood_wasm_bump, align 4", "store i32 0, ptr @__blood_wasm_top_free, align 4", "%gsz = sub i32 %at, %gap", "%gtag = or i32 %gsz, 3", "%gp = inttoptr i32 %gap to ptr", "store i32 %gtag, ptr %gp, align 4", "%gmp = getelementptr inbounds i8, ptr %gp, i32 4", "store i32 0, ptr %gmp, align 4", "%rsz = sub i32 %gap, %rest", "%has_rest = icmp ne i32 %rsz, 0", "br i1 %has_rest, label %keep, label %yes"]),
+            ("keep", ["call void @__blood_wasm_insert(i32 %rest, i32 %rsz)", "br label %yes"]),
+            ("yes", ["ret i1 true"]),
+            ("no", ["ret i1 false"]),
+        ],
         // Initial and `memory.grow` pages are zero-initialized and manifests refuse
-        // `--import-memory`; hosts must not write into unallocated pages above `@__blood_wasm_bump`
-        // (including pages added directly via an exported `memory.grow`).
+        // `--import-memory`; hosts must not write into unallocated pages above `@__blood_wasm_bump`.
+        // Pages that somebody else adds with `memory.grow` are theirs.
         fresh_pages: FreestandingPageZero.Zeroed,
     }
 }

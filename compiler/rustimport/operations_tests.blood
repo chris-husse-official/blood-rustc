@@ -7,11 +7,11 @@ priv fn demo_async(f: str, type: str, lent: str) -> str { demo_taking(f, type, l
 priv fn demo_taking(f: str, type: str, lent: str, taken: str) -> str {
     let named = f[f.find("__blood_demo__") ?? 0..]
     let rest = named["__blood_demo__".len()..named.find("\"") ?? named.len()]
-    let start = if lent == "null" { "null" } else { "{\"type\": \"$type\", \"symbol\": \"__blood_demo__0start_$rest\", \"wait\": \"__blood_demo__0wait_$rest\", \"lent\": $lent, \"taken\": $taken}" }
+    let start = if lent == "null" { "null" } else { "{\"type\": \"$type\", \"symbol\": \"__blood_demo__0start_$rest\", \"wait\": \"__blood_demo__0wait_$rest\", \"lent\": $lent, \"taken\": $taken, \"local\": false, \"kept\": []}" }
     "${f[..f.len() - 1]}, \"async\": {\"start\": $start}}"
 }
 
-priv const OPERATIONS: str = "\"operations\": {\"wait_for\": \"__blood_demo__0wait_for\", \"cancel\": \"__blood_demo__0cancel\", \"first\": \"__blood_demo__0first\", \"listen\": \"__blood_demo__0listen\", \"leave\": \"__blood_demo__0leave\"}"
+priv const OPERATIONS: str = "\"operations\": {\"wait_for\": \"__blood_demo__0wait_for\", \"cancel\": \"__blood_demo__0cancel\", \"first\": \"__blood_demo__0first\", \"first_within\": \"__blood_demo__0first_within\", \"listen\": \"__blood_demo__0listen\", \"leave\": \"__blood_demo__0leave\"}"
 
 priv fn demo_operations(types: str, functions: str) -> str {
     let view = demo_view(types, functions)
@@ -62,6 +62,31 @@ test "an operation holds the objects that it was started with" {
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }
 
+test "an operation that stays on its thread is pinned to it" {
+    let view = demo_operations("$OPAQUE, $MESSAGE", fetching("[0, 2]")).replace("\"local\": false", "\"local\": true")
+    let source = render(view)?.source
+    for part in [
+        "It stays on its thread,"
+        "\npub linear struct Rope.StartedFetch {\n    priv operation: u64\n    priv pin: std.Pinned\n"
+        "    Rope.StartedFetch { operation: reply.word, pin: std.Pinned {}, lender_0:"
+        "    priv fn op0first(@ptr operations: [u64], operations_len: u64, bell: u64) -> Reply = "
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+}
+
+/// A call lends the closure, and the operation has one with a state.
+test "an operation has the closure that a call lends" {
+    let params = "{\"kind\": \"closure\", \"call\": \"fn\", \"params\": [{\"type\": $U64}], \"result\": {\"type\": $U64}, \"error\": null}"
+    let kept = params.replace("\"params\"", "\"kept\": {\"send\": false, \"sync\": false}, \"params\"")
+    let f = demo_async(demo_fn("", "ask", demo_param("f", params), demo_returns(U64)), "Rust.StartedAsk", "[]").replace("\"local\": false, \"kept\": []", "\"local\": true, \"kept\": [{\"param\": 0, \"type\": $kept}]")
+    let source = render(demo_operations("", f))?.source
+    for part in [
+        "\npub fn ask(f: (u64) -> u64) -> u64 needs { Rust } {\n"
+        "\npub fn start_ask<State: std.Storable>(move f_state: State, f: fn(State, u64) -> u64) -> Rust.StartedAsk needs { Rust } {\n"
+        "\npub fn start_ask_with_end<State: std.Storable + ?std.Discard>(move f_state: State, f_end: fn(move State), f: fn(State, u64) -> u64) -> Rust.StartedAsk needs { Rust } {\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
+    assert source.split("fn op0start_ask(").len() == 2
+}
+
 /// What waits for several operations has a view of each, so none of them can end meanwhile.
 test "one thread waits for operations of any type" {
     let source = render(demo_operations("$OPAQUE, $MESSAGE", fetching("[0, 2]")))?.source
@@ -70,7 +95,8 @@ test "one thread waits for operations of any type" {
         "\npub fn Rope.StartedFetch.pending(this: Rope.StartedFetch) -> Rust.Pending from { this } {\n    Rust.Pending { operation: this.operation, pin: std.Pinned {}, lender: lender_of(this, 0, 0) }\n}\n"
         "\npub fn Rope.StartedFetch.wait_cancel(this: Rope.StartedFetch, timeout: std.Option<std.time.Duration>) -> bool needs { Rust } {\n"
         "\npub fn Rust.Pending.wait_any(operations: [Rust.Pending], timeout: std.Option<std.time.Duration>) -> std.Option<u64> needs { Rust } fails { std.tasks.Cancelled } {\n"
-        "    priv fn op0first(@ptr operations: [u64], operations_len: u64) -> Reply = \"__blood_demo__0first\"\n"
+        "    priv fn op0first(@ptr operations: [u64], operations_len: u64, bell: u64) -> Reply = \"__blood_demo__0first\"\n"
+        "    priv fn op0first_within(@ptr operations: [u64], operations_len: u64, nanoseconds: u64) -> Reply = \"__blood_demo__0first_within\"\n"
         "    priv fn op0listen(@ptr operations: [u64], operations_len: u64, ring: (u64, std.ffi.Ctx) -> (), ring_context: std.ffi.Ctx) -> Reply = \"__blood_demo__0listen\"\n"
         "    priv fn op0leave(@ptr operations: [u64], operations_len: u64, bell: u64) -> Reply = \"__blood_demo__0leave\"\n"
     ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
@@ -171,8 +197,8 @@ test "an operation with a closure that gives an object" {
     let view = closure_view(closure).replace(f, demo_async(f, "Rust.StartedF", "[]")).replace("\"skipped\": []", "\"skipped\": [], $OPERATIONS")
     let source = render(view)?.source
     let calls = source.split("std.rust.with_function<fn(State, u64) -> Rope, Reply>(place) { run => ")
-    // `f`, `start_f` and `f_with_end`.
-    assert calls.len() == 4
+    // `f`, `start_f`, and both with `_with_end`.
+    assert calls.len() == 5
     for call in calls[1..] { assert source.contains("\npriv fn ${call[..call.find("<") ?? 0]}<State: ") }
 }
 
@@ -189,7 +215,7 @@ test "a view that doesn't fit is refused" {
     let types = "$OPAQUE, $MESSAGE"
     for (view, why) in [
         (demo_view(types, fetch), "it has no `operations`")
-        (demo_operations(types, fetching("[1]")), "`Rope::fetch` lends a parameter that is no `&T`")
+        (demo_operations(types, fetching("[1]").replace(TEXT, U64)), "`Rope::fetch` lends a parameter that is no borrow and has none")
         (demo_operations(types, fetching_with("[]", "[0]")), "`Rope::fetch` takes a parameter that is no `&mut`")
         (demo_operations(types, fetching("[3]")), "`Rope::fetch` lends a parameter it does not have")
         (demo_operations(types, fetch.replace("Rope.StartedFetch", "Rope")), "`Rope` is not a name inside of a type")
@@ -235,10 +261,22 @@ test "what Rust lends can start an operation" {
     assert r.source.split("linear struct Rope.StartedFetch").len() == 2 && r.source.split("priv fn op0start_Rope__fetch(").len() == 2
 }
 
-test "an operation cannot borrow from its arguments" {
+test "an operation keeps all that its result borrows from" {
     let same = demo_async(demo_fn("", "same", demo_param("x", TEXT), demo_lent(TEXT, ["0"])), "Rust.StartedSame", "[]")
-    assert refusal(demo_operations("", same)) == "bad view: `same` borrows from a parameter, and can be started"
+    assert refusal(demo_operations("", same)) == "bad view: `same` can be started, and borrows from a parameter that the operation does not keep"
     // One that lasts for ever is fine.
     let fixed = demo_async(demo_fn("", "fixed", "", demo_lent(TEXT, [""])), "Rust.StartedFixed", "[]")
     assert render(demo_operations("", fixed))?.source.contains("pub fn Rust.StartedFixed.wait(move this: Rust.StartedFixed) -> view str needs { Rust } {\n")
+}
+
+/// What the operation keeps of an argument, its result is tied to.
+test "the result of an operation borrows what that was given" {
+    let first = demo_taking(demo_fn("", "first", "${demo_param("text", TEXT)}, ${demo_param("n", U64)}", "\"result\": $TEXT, \"error\": null, \"borrows\": [[{\"param\": 0}]]"), "Rust.StartedFirst", "[0]", "[]")
+    let source = render(demo_operations("", first))?.source
+    for part in [
+        "\npub linear struct Rust.StartedFirst {\n    priv operation: u64\n    priv pin: std.Unshared\n    priv lender_0: [Lender]\n}\n"
+        "\npub fn start_first(text: view str, n: u64) -> Rust.StartedFirst from { text } needs { Rust } {\n"
+        "\npub fn Rust.StartedFirst.wait(move this: Rust.StartedFirst) -> view str needs { Rust } {\n    let Rust.StartedFirst { operation: operation, pin: _, lender_0: lender_0 } = move this\n"
+        "\npub fn Rust.StartedFirst.cancel(move this: Rust.StartedFirst) needs { Rust } {\n    let Rust.StartedFirst { operation, pin: _, lender_0: _ } = move this\n"
+    ] { std.r#test.assert_msg(source.contains(part), "no `$part` in\n$source") }
 }

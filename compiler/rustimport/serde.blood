@@ -52,8 +52,8 @@ priv fn with_types(f: Function, type: TypeUse) -> TypeUse fails { RustImportFaul
         .Option(some) => .Option { some: Box.new(with_types(f, some.view())?) }
         .Tuple(parts) => .Tuple([with_types(f, part)? for part in parts])
         .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ordering | .Bound(_)
-            | .Parts { .. } | .Named { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Stream(_) | .Char
-            | .Duration | .List { .. } | .Boxed(_) | .Outcome { .. } | .Array { .. } | .Map { .. }
+            | .Filled { .. } | .Parts { .. } | .Named { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Stream(_) | .OsPath | .Char
+            | .Known(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Array { .. } | .Map { .. }
             | .Set { .. } | .Closure(_) => type.clone()
     }
 }
@@ -90,8 +90,8 @@ priv fn put_value_names(type: TypeUse, mut names: Vec<str>) {
         .Option(some) => put_value_names(some.view(), mut names)
         .Tuple(parts) => for part in parts { put_value_names(part, mut names) }
         .Unit | .Scalar(_) | .Text | .Slice { .. } | .OwnedText | .OwnedList { .. } | .Ref { .. } | .Ordering
-            | .Bound(_) | .Parts { .. } | .Named { .. } | .Element(_) | .ElementList(_) | .Rows(_)
-            | .Stream(_) | .Char | .Duration | .List { .. } | .Boxed(_) | .Outcome { .. } | .Array { .. }
+            | .Bound(_) | .Filled { .. } | .Parts { .. } | .Named { .. } | .Element(_) | .ElementList(_) | .Rows(_)
+            | .Stream(_) | .OsPath | .Char | .Known(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Array { .. }
             | .Map { .. } | .Set { .. } | .Closure(_) => ()
     }
 }

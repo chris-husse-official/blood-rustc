@@ -1,4 +1,4 @@
-/// `BTreeMap` edge-pop, cursor iteration, cloning, `into_values`, and `Default`/`Eq`/`Show` impls.
+/// `BTreeMap` edge-pop, cursor iteration, cloning, `into_values`, and `Default`/`Eq`/`Ord`/`Hash`/`Show` impls.
 namespace std;
 
 /// Removes and returns the smallest `(key, value)` pair in `m` without cloning, or `None` when
@@ -190,6 +190,62 @@ impl<K: std.Eq, V: std.Eq + ?Discard> std.Eq for std.BTreeMap<K, V> {
             if !std.Eq.eq(av[va], bv[vb]) { return false }
         }
         ca.depth == 0 && cb.depth == 0
+    }
+}
+
+/// Maps order as the lists of their `(key, value)` pairs in ascending order do: by the first pair that differs, and a map
+/// that the other one begins with comes first.
+impl<K: std.Ord, V: std.Ord + ?Discard> std.Ord for std.BTreeMap<K, V> {
+    fn cmp(a: Self, b: Self) -> Ordering {
+        let an: [BTreeNode<K>] = a.nodes.slice(0, a.nodes.len())
+        let bn: [BTreeNode<K>] = b.nodes.slice(0, b.nodes.len())
+        let ac: [u32] = a.node_children.slice(0, a.node_children.len())
+        let bc: [u32] = b.node_children.slice(0, b.node_children.len())
+        let anv: [u32] = a.node_vals.slice(0, a.node_vals.len())
+        let bnv: [u32] = b.node_vals.slice(0, b.node_vals.len())
+        let av: [V] = a.values.slice(0, a.values.len())
+        let bv: [V] = b.values.slice(0, b.values.len())
+        let ca: BTreeStack = btree_cursor_init<K>(an, ac, a.root)
+        let cb: BTreeStack = btree_cursor_init<K>(bn, bc, b.root)
+        while ca.depth > 0 && cb.depth > 0 {
+            let (nia, ia): (u64, u64) = btree_cursor_next<K>(an, ac, mut ca)
+            let (nib, ib): (u64, u64) = btree_cursor_next<K>(bn, bc, mut cb)
+            let keys: Ordering = std.Ord.cmp(an[nia].keys.get(ia), bn[nib].keys.get(ib))
+            if !(keys is .Equal) { return keys }
+            let va: u64 = anv[nia * BTREE_STRIDE + ia].to_u64()
+            let vb: u64 = bnv[nib * BTREE_STRIDE + ib].to_u64()
+            let values: Ordering = std.Ord.cmp(av[va], bv[vb])
+            if !(values is .Equal) { return values }
+        }
+        a.values.len().cmp(b.values.len())
+    }
+    /// Whether any key or value of it is.
+    fn unordered(v: Self) -> bool {
+        let found: bool = false
+        v.for_each(|key: K, value: V| {
+            if std.Ord.unordered(key) || std.Ord.unordered(value) { found = true }
+        })
+        found
+    }
+}
+
+/// Equal maps hash the same, whatever the shape of their trees.
+impl<K: std.Hash, V: std.Hash + ?Discard> std.Hash for std.BTreeMap<K, V> {
+    @overflow(wrap)
+    fn hash(v: Self) -> u64 {
+        let h: u64 = std.hash.FNV_BASIS ^ v.values.len()
+        v.for_each(|key: K, value: V| {
+            h = (h * std.hash.FNV_PRIME) ^ std.Hash.hash(key)
+            h = (h * std.hash.FNV_PRIME) ^ std.Hash.hash(value)
+        })
+        h * std.hash.FNV_PRIME
+    }
+    fn hash_into(v: Self, mut to: std.HashInput) {
+        std.HashInput.word(mut to, v.values.len())
+        v.for_each(|key: K, value: V| {
+            std.Hash.hash_into(key, mut to)
+            std.Hash.hash_into(value, mut to)
+        })
     }
 }
 

@@ -1,0 +1,109 @@
+/// Numbers of 128 bits as two words: what a Rust library has as `u128` and `i128`, a hash or a count of nanoseconds for
+/// example. They compare, hash and print as the number. For arithmetic there is [[std.bigint.BigInt]], where no result is
+/// too large: `(a.to_bigint().add(b.to_bigint())).to_u128_checked()`.
+namespace std;
+
+/// A whole number from 0 to 2^128 - 1. The high word is the first, so the derived order is the order of the numbers.
+@derive(std.Eq, std.Ord, std.Hash, Copy)
+pub struct std.U128 {
+    pub hi: u64 = 0,
+    pub lo: u64,
+}
+
+/// A whole number from -2^127 to 2^127 - 1, in two's complement.
+@derive(std.Eq, std.Ord, std.Hash, Copy)
+pub struct std.I128 {
+    pub hi: i64 = 0,
+    pub lo: u64,
+}
+
+pub const std.U128.MIN: std.U128 = std.U128 { hi: 0, lo: 0 }
+pub const std.U128.MAX: std.U128 = std.U128 { hi: 0xffff_ffff_ffff_ffff, lo: 0xffff_ffff_ffff_ffff }
+pub const std.I128.MIN: std.I128 = std.I128 { hi: -9223372036854775808, lo: 0 }
+pub const std.I128.MAX: std.I128 = std.I128 { hi: 9223372036854775807, lo: 0xffff_ffff_ffff_ffff }
+
+@inline
+pub fn std.U128.from_u64(n: u64) -> std.U128 { std.U128 { hi: 0, lo: n } }
+
+@inline
+pub fn std.I128.from_u64(n: u64) -> std.I128 { std.I128 { hi: 0, lo: n } }
+
+@inline
+@overflow(wrap)
+pub fn std.I128.from_i64(n: i64) -> std.I128 { std.I128 { hi: if n < 0 { -1 } else { 0 }, lo: n.to_u64() } }
+
+/// The number as a `u64`. Fails with `std.Overflow` if that has no room for it.
+@inline
+pub fn std.U128.to_u64_checked(n: std.U128) -> u64 fails { std.Overflow } {
+    if n.hi != 0 { fail std.Overflow {} }
+    n.lo
+}
+
+/// The same for a number that may be negative.
+@inline
+pub fn std.I128.to_u64_checked(n: std.I128) -> u64 fails { std.Overflow } {
+    if n.hi != 0 { fail std.Overflow {} }
+    n.lo
+}
+
+/// The number as an `i64`. Fails with `std.Overflow` if that has no room for it.
+@inline
+@overflow(wrap)
+pub fn std.I128.to_i64_checked(n: std.I128) -> i64 fails { std.Overflow } {
+    let low = n.lo.to_i64()
+    if std.I128.from_i64(low) != n { fail std.Overflow {} }
+    low
+}
+
+pub fn std.U128.to_bigint(n: std.U128) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_u64(n.hi).shl(64).add(std.bigint.BigInt.from_u64(n.lo))
+}
+
+pub fn std.I128.to_bigint(n: std.I128) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_i64(n.hi).mul(std.bigint.BigInt.from_u64(1).shl(64)).add(std.bigint.BigInt.from_u64(n.lo))
+}
+
+/// Fails with `std.Overflow` if the number is negative or has more than 128 bits.
+pub fn std.bigint.BigInt.to_u128_checked(n: std.bigint.BigInt) -> std.U128 fails { std.Overflow } {
+    if n.is_neg() || n.bit_len() > 128 { fail std.Overflow {} }
+    std.U128 { hi: n.shr(64).to_u64_wrapping(), lo: n.to_u64_wrapping() }
+}
+
+/// Fails with `std.Overflow` if the number is below -2^127 or above 2^127 - 1.
+@overflow(wrap)
+pub fn std.bigint.BigInt.to_i128_checked(n: std.bigint.BigInt) -> std.I128 fails { std.Overflow } {
+    // `-n - 1` has the bits of `n` that are not its sign.
+    let bits = if n.is_neg() { n.neg().sub(std.bigint.BigInt.one()).bit_len() } else { n.bit_len() }
+    if bits > 127 { fail std.Overflow {} }
+    let size = if n.is_neg() { std.bigint.BigInt.one().shl(128).add(n) } else { n.clone() }
+    std.I128 { hi: size.shr(64).to_u64_wrapping().to_i64(), lo: size.to_u64_wrapping() }
+}
+
+/// The number that the decimal digits of `s` are. Fails with `std.Malformed` if it is none, and with `std.Overflow` if it
+/// has more than 128 bits.
+pub fn std.U128.parse(s: str) -> std.U128 fails { std.Malformed, std.Overflow } {
+    std.bigint.BigInt.parse(s)?.to_u128_checked()?
+}
+
+/// The same with a sign.
+pub fn std.I128.parse(s: str) -> std.I128 fails { std.Malformed, std.Overflow } {
+    std.bigint.BigInt.parse(s)?.to_i128_checked()?
+}
+
+impl std.Show for std.U128 {
+    fn show(x: std.U128, mut s: str) {
+        if x.hi == 0 { std.Show.show(x.lo, mut s) } else { std.Show.show(x.to_bigint(), mut s) }
+    }
+}
+
+impl std.Show for std.I128 {
+    fn show(x: std.I128, mut s: str) { std.Show.show(x.to_bigint(), mut s) }
+}
+
+impl std.Default for std.U128 {
+    fn default() -> std.U128 { std.U128.MIN }
+}
+
+impl std.Default for std.I128 {
+    fn default() -> std.I128 { std.I128 { lo: 0 } }
+}

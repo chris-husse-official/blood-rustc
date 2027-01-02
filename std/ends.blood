@@ -10,48 +10,126 @@ namespace std
 ///
 /// An impl for a type that is `Clone` is not asked: such a value may be copied or dropped anywhere, so what it holds has
 /// to say how it ends.
-@deriver(std.meta.derive_ends)
+///
+/// A value that ends by an impl can have copies, too: see [[std.Duplicate]].
+@deriver(std.meta.derive_ends, uses: [std.Option])
 pub trait std.Ends {
     fn end(move x: Self);
 
-    /// Puts a copy of `x` to where Rust waits for one. That is for types that are `Clone`, and no other is asked.
-    fn duplicate(x: Self, to: std.rust.CopyPlace) {
+    /// A copy of `x`, if its type has copies. What holds values without knowing whether they have any asks this: a type with
+    /// an impl of `std.Duplicate` gives `.Some(std.Duplicate.duplicate(x))`, as `@derive(std.Ends)` does where each field has
+    /// a copy.
+    fn copied(x: Self) -> Option<Self> {
         let _ = x
-        let _ = to
-        assert false
+        .None
     }
 }
 
+/// A value that has copies, each of which ends by itself: what `Clone` is in Rust, for a function of a Rust library that
+/// asks for it.
+///
+/// Every type that is `Clone` and `Storable` has it. Any other says how it is copied: an object of a Rust library whose type
+/// is `Clone` does, a type of your own gets it with `@derive(std.Ends, std.Duplicate)`, which copies each field, or with an
+/// impl. A container that Rust copies asks [[std.Ends]] for the copies of its values, so an impl by hand needs
+/// `std.Ends.copied` as well. Rust traps where that gives none.
+@deriver(std.meta.derive_duplicate)
+pub trait std.Duplicate {
+    fn duplicate(x: Self) -> Self;
+}
+
+impl<T: std.Clone + std.Storable> std.Duplicate for T {
+    @inline fn duplicate(x: T) -> T { owned_copy<T>(x) }
+}
+
+/// A function of its own, since the `Storable` of a call says that the copy borrows nothing.
+@inline
+priv fn owned_copy<T: std.Clone + std.Storable>(x: T) -> T { x.clone() }
+
 impl<T: std.Clone + std.Storable> std.Ends for T {
     @inline fn end(move x: T) { let _ = move x }
-    @inline fn duplicate(x: T, to: std.rust.CopyPlace) { std.rust.put_copy<T>(x, to) }
+    @inline fn copied(x: T) -> Option<T> {
+        let copy = owned_copy<T>(x)
+        .Some(move copy)
+    }
 }
 
-impl<T: std.Ends + ?Discard> std.Ends for Option<T> {
+impl<T: std.Ends + std.Storable + ?Discard> std.Ends for Option<T> {
     fn end(move x: Option<T>) { match move x { .Some(value) => std.Ends.end(move value), .None => () } }
+    fn copied(x: Option<T>) -> Option<Option<T>> {
+        let .Some(value) = x else { return .Some(.None) }
+        match std.Ends.copied(value) { .Some(copy) => .Some(.Some(move copy)), .None => .None }
+    }
 }
 
-impl<T: std.Ends + ?Discard> std.Ends for Vec<T> {
+impl<T: std.Ends + std.Storable + ?Discard> std.Ends for Vec<T> {
     fn end(move x: Vec<T>) { for one in move x { std.Ends.end(move one) } }
+    fn copied(x: Vec<T>) -> Option<Vec<T>> {
+        let all = Vec.with_capacity<T>(x.len())
+        for one in x {
+            match std.Ends.copied(one) {
+                .Some(copy) => all.push(move copy)
+                .None => { std.Ends.end(move all); return .None }
+            }
+        }
+        .Some(move all)
+    }
 }
 
 impl<T: std.Ends + std.Storable + ?Discard> std.Ends for Box<T> {
     fn end(move x: Box<T>) { std.Ends.end(move std.Box.into_inner(move x)) }
+    fn copied(x: Box<T>) -> Option<Box<T>> {
+        match std.Ends.copied<T>(x.view()) { .Some(copy) => .Some(std.Box.new(move copy)), .None => .None }
+    }
 }
 
-impl<A: std.Ends + ?Discard, B: std.Ends + ?Discard> std.Ends for (A, B) {
+impl<A: std.Ends + std.Storable + ?Discard, B: std.Ends + std.Storable + ?Discard> std.Ends for (A, B) {
     fn end(move x: (A, B)) {
         let (a, b) = move x
         std.Ends.end(move a)
         std.Ends.end(move b)
     }
+    fn copied(x: (A, B)) -> Option<(A, B)> {
+        let .Some(a) = std.Ends.copied(x.0) else { return .None }
+        match std.Ends.copied(x.1) {
+            .Some(b) => .Some((move a, move b))
+            .None => { std.Ends.end(move a); .None }
+        }
+    }
 }
 
-impl<A: std.Ends + ?Discard, B: std.Ends + ?Discard, C: std.Ends + ?Discard> std.Ends for (A, B, C) {
+impl<A: std.Ends + std.Storable + ?Discard, B: std.Ends + std.Storable + ?Discard, C: std.Ends + std.Storable + ?Discard> std.Ends for (A, B, C) {
     fn end(move x: (A, B, C)) {
         let (a, b, c) = move x
         std.Ends.end(move a)
         std.Ends.end(move b)
         std.Ends.end(move c)
     }
+    fn copied(x: (A, B, C)) -> Option<(A, B, C)> {
+        let .Some(a) = std.Ends.copied(x.0) else { return .None }
+        let .Some(b) = std.Ends.copied(x.1) else { std.Ends.end(move a); return .None }
+        match std.Ends.copied(x.2) {
+            .Some(c) => .Some((move a, move b, move c))
+            .None => { std.Ends.end(move a); std.Ends.end(move b); .None }
+        }
+    }
+}
+
+impl<T: std.Duplicate + std.Storable + ?Discard> std.Duplicate for Option<T> {
+    fn duplicate(x: Option<T>) -> Option<T> { match x { .Some(value) => .Some(std.Duplicate.duplicate(value)), .None => .None } }
+}
+
+impl<T: std.Duplicate + std.Storable + ?Discard> std.Duplicate for Vec<T> {
+    fn duplicate(x: Vec<T>) -> Vec<T> { [std.Duplicate.duplicate(one) for one in x] }
+}
+
+impl<T: std.Duplicate + std.Storable + ?Discard> std.Duplicate for Box<T> {
+    fn duplicate(x: Box<T>) -> Box<T> { std.Box.new(std.Duplicate.duplicate<T>(x.view())) }
+}
+
+impl<A: std.Duplicate + std.Storable + ?Discard, B: std.Duplicate + std.Storable + ?Discard> std.Duplicate for (A, B) {
+    fn duplicate(x: (A, B)) -> (A, B) { (std.Duplicate.duplicate(x.0), std.Duplicate.duplicate(x.1)) }
+}
+
+impl<A: std.Duplicate + std.Storable + ?Discard, B: std.Duplicate + std.Storable + ?Discard, C: std.Duplicate + std.Storable + ?Discard> std.Duplicate for (A, B, C) {
+    fn duplicate(x: (A, B, C)) -> (A, B, C) { (std.Duplicate.duplicate(x.0), std.Duplicate.duplicate(x.1), std.Duplicate.duplicate(x.2)) }
 }

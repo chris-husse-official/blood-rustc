@@ -21,13 +21,14 @@ priv fn type_text(type: TypeUse) -> str {
         .Option(some) => "std.Option<${type_text(some.view())}>"
         .Bound(some) => "std.Bound<${type_text(some.view())}>"
         .Parts { name, variants } => parts_text(name, variants)
-        .Named { name, of } => named_text(name, of)
+        .Named { name, of } | .Filled { name, of, .. } => named_text(name, of)
         .Element(name) => blood.print.escape_ident(name)
         .ElementList(name) => value_list_text(name)
         .Rows(row) => rows_text(row.view())
         .Stream(of) => type_text(of.view())
         .Char => "std.text.Char"
-        .Duration => "std.time.Duration"
+        .Known(name) => known_type(name)
+        .OsPath => "std.path.OsPath"
         .List { of, .. } => "std.Vec<${type_text(of.view())}>"
         .Boxed(of) => "std.Box<${type_text(of.view())}>"
         .Outcome { ok, error } => "std.Result<${type_text(ok.view())}, ${type_text(error.view())}>"
@@ -52,9 +53,9 @@ priv fn result_text(type: TypeUse) -> str {
         .Ref { mutable, to } => ref_text(mutable, to.view())
         .Parts { name, variants } => parts_text(name, variants)
         .Tuple(parts) => tuple_result_text(parts)
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Bound(_) | .Array { .. } | .Named { .. } => type_text(type)
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Bound(_) | .Array { .. } | .Named { .. } | .Filled { .. } => type_text(type)
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => type_text(type)
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => type_text(type)
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => type_text(type)
     }
 }
 
@@ -72,9 +73,9 @@ priv fn lent_parts(type: TypeUse) -> Vec<TypeUse> {
         .Option(some) => lent_parts(some.view())
         .Tuple(parts) => tuple_lent(parts)
         .Parts { variants, .. } => parts_lent(variants)
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Bound(_) | .Array { .. } | .Named { .. } => []
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Bound(_) | .Array { .. } | .Named { .. } | .Filled { .. } => []
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => []
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
     }
 }
 
@@ -86,9 +87,9 @@ priv fn given_parts(krate: Crate, type: TypeUse) -> Vec<TypeUse> {
         .Tuple(parts) => tuple_given(krate, parts)
         .Parts { variants, .. } => parts_given(krate, variants)
         .Named { name, .. } => if is_opaque(krate, name) { [type.clone()] } else { [] }
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Bound(_) | .Array { .. } => []
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Bound(_) | .Array { .. } | .Filled { .. } => []
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => []
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => []
     }
 }
 
@@ -96,13 +97,15 @@ priv fn given_parts(krate: Crate, type: TypeUse) -> Vec<TypeUse> {
 priv fn owns_list(krate: Crate, type: TypeUse) -> bool {
     match type {
         .OwnedText | .OwnedList { .. } => true
+        .Outcome { ok, error } => owns_list(krate, ok.view()) || owns_list(krate, error.view())
         .Option(some) | .Bound(some) => owns_list(krate, some.view())
         .Tuple(parts) => parts.any({ part => owns_list(krate, part) })
         .Array { of, .. } => owns_list(krate, of.view())
         .Named { name, .. } => plain_owns_list(krate, name)
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .Slice { .. } | .Ref { .. } | .Parts { .. } => false
+        .Filled { variants, .. } => filled_any(variants, { part => owns_list(krate, part) })
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .Slice { .. } | .Ref { .. } | .Parts { .. } => false
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => false
     }
 }
 
@@ -110,11 +113,14 @@ priv fn owns_list(krate: Crate, type: TypeUse) -> bool {
 priv fn holds_element(type: TypeUse) -> bool {
     match type {
         .Element(_) | .ElementList(_) | .Rows(_) => true
+        .Outcome { ok, error } => holds_element(ok.view()) || holds_element(error.view())
         .Option(some) | .Bound(some) => holds_element(some.view())
         .Tuple(parts) => parts.any({ part => holds_element(part) })
         .Array { of, .. } => holds_element(of.view())
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Named { .. } | .Parts { .. } | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        // It moves as a whole, even if it only names the type, in a `PhantomData`.
+        .Filled { .. } => true
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Ref { .. } | .Named { .. } | .Parts { .. } | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => false
     }
 }
 
@@ -124,9 +130,9 @@ priv fn lends_element(type: TypeUse) -> bool {
         .Ref { to, .. } => to.view() is .Element(_)
         .Slice { .. } => is_value_slice(type)
         .Option(some) => lends_element(some.view())
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } | .Parts { .. } => false
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } | .Filled { .. } | .Parts { .. } => false
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     }
 }
 
@@ -135,13 +141,15 @@ priv fn has_list(type: TypeUse) -> bool {
     match type {
         .ElementList(_) => true
         .Slice { .. } => is_value_slice(type)
+        .Outcome { ok, error } => has_list(ok.view()) || has_list(error.view())
         .Option(some) | .Bound(some) | .Rows(some) => has_list(some.view())
         .Tuple(parts) => parts.any({ part => has_list(part) })
         .Array { of, .. } => has_list(of.view())
         .Ref { to, .. } => has_list(to.view())
         .Closure(c) => c.view().params.any({ p => has_list(p.type) }) || has_list(c.view().result.type) || c.view().error is .Some(e) && has_list(e.type)
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Named { .. } | .Parts { .. } | .Element(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Filled { variants, .. } => filled_any(variants, { part => has_list(part) })
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Named { .. } | .Parts { .. } | .Element(_) | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => false
     }
 }
 
@@ -150,13 +158,15 @@ priv fn mentions(type: TypeUse, name: str) -> bool {
     match type {
         .Element { name: own } | .ElementList { name: own } => own == name
         .Slice { element, .. } => mentions(element.view(), name)
+        .Outcome { ok, error } => mentions(ok.view(), name) || mentions(error.view(), name)
         .Option(some) | .Bound(some) | .Rows(some) => mentions(some.view(), name)
         .Tuple(parts) => parts.any({ part => mentions(part, name) })
         .Array { of, .. } => mentions(of.view(), name)
         .Ref { to, .. } => mentions(to.view(), name)
         .Closure(c) => mentions(c.view().result.type, name) || c.view().error is .Some(e) && mentions(e.type, name)
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Named { .. } | .Parts { .. } | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Filled { variants, .. } => filled_any(variants, { part => mentions(part, name) })
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Named { .. } | .Parts { .. } | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Map { .. } | .Set { .. } => false
     }
 }
 
@@ -165,9 +175,9 @@ priv fn lent_object(type: TypeUse) -> str {
     match type {
         .Ref { to, .. } => if to.view() is .Named { name, .. } { name.clone() } else { "" }
         .Option(some) => lent_object(some.view())
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } | .Parts { .. } => ""
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } | .Filled { .. } | .Parts { .. } => ""
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => ""
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ""
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ""
     }
 }
 
@@ -176,9 +186,9 @@ priv fn lent_mut(type: TypeUse) -> bool {
     match type {
         .Ref { mutable, .. } => mutable
         .Option(some) => lent_mut(some.view())
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } | .Parts { .. } => false
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .OwnedList { .. } | .Slice { .. } | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } | .Filled { .. } | .Parts { .. } => false
         .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     }
 }
 
@@ -187,12 +197,16 @@ priv fn lent_mut(type: TypeUse) -> bool {
 /// The opaque types in the result, in its order. Fails if Blood can't take the result.
 priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImportFault, LeftOut } {
     match type {
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Element(_) | .ElementList(_) | .Value { .. } => []
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Element(_) | .ElementList(_) | .Value { .. } => []
         .Stream(of) => {
             need_streamed(krate, of.view())?
             []
         }
-        .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `${type_text(type)}` crosses outside of a stream")
+        .Outcome { ok, error } if holds_element(type) => {
+            need_outcome(krate, ok.view(), error.view())?
+            []
+        }
+        .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `${type_text(type)}` crosses outside of a stream")
         .Tuple(parts) => need_tuple(krate, parts)?
         .Array { of, len } => {
             need_array(krate, of.view(), len)?
@@ -207,6 +221,10 @@ priv fn need_result(krate: Crate, type: TypeUse) -> Vec<Known> fails { RustImpor
         }
         .Bound(some) => {
             need_bound(krate, some.view())?
+            []
+        }
+        .Filled { name, of, tagged, variants } => {
+            need_filled(krate, name, of, tagged, variants)?
             []
         }
         .Named { name, .. } => {
@@ -234,13 +252,20 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
         .OwnedList { element } => call.add_list(element, i)
         .Closure(c) => call.add_closure(krate, c.view(), i, mut streaming)?
         .Stream(of) => call.add_streamed(krate, of.view(), i, mut streaming)?
-        .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `${type_text(p.type)}` crosses outside of a stream")
         .Parts { .. } => fail bad_view("the parameter `${p.name}` takes an enum apart")
+        .Option(some) if is_changed(some.view()) => call.add_changed_option(krate, p, some.view(), i, shared, mut streaming)?
         .Option(some) => call.add_option(krate, p, some.view(), i, lends)?
-        .Element(_) | .ElementList(_) | .Rows(_) => call.add_element(krate, p.type, i)
+        .Element(_) | .ElementList(_) | .Rows(_) | .Filled { .. } => {
+            let _ = need_result(krate, p.type)?
+            call.add_element(krate, p.type, i)
+        }
         .Tuple(ends) if is_range(ends) => call.add_range(krate, p, ends, i)?
-        .Tuple(_) | .Array { .. } | .Bound(_) if holds_element(p.type) => call.add_element(krate, p.type, i)
-        .Unit | .Ordering | .Char | .Duration | .Tuple(_) | .Array { .. } | .Bound(_) => call.add_plain(krate, p, p.type, i)?
+        .Tuple(_) | .Array { .. } | .Bound(_) | .Outcome { .. } if holds_element(p.type) => {
+            let _ = need_result(krate, p.type)?
+            call.add_element(krate, p.type, i)
+        }
+        .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => fail bad_view("a `${type_text(p.type)}` crosses outside of a stream")
+        .Unit | .Ordering | .Char | .Known(_) | .Tuple(_) | .Array { .. } | .Bound(_) => call.add_plain(krate, p, p.type, i)?
         .Value { .. } => call.add_value(krate, p.type, i)
         .Named { name: of, .. } => {
             let known = krate.known(of)?
@@ -250,12 +275,12 @@ pub fn Call.add_param(mut call: Call, krate: Crate, p: Field, i: u64, shared: Sh
                 .Inline { .. } => call.add_inline(known, type_text(p.type), i, false)
             }
         }
-        .Ref { mutable, to } => call.add_ref(krate, p, mutable, to.view(), i, shared)?
+        .Ref { mutable, to } => call.add_ref(krate, p, mutable, to.view(), i, shared, mut streaming)?
     }
 }
 
 /// Adds the parameter `p`, a `&` of `to`, or a `&mut`.
-pub fn Call.add_ref(mut call: Call, krate: Crate, p: Field, mutable: bool, to: TypeUse, i: u64, shared: Shared) fails { RustImportFault, LeftOut } {
+pub fn Call.add_ref(mut call: Call, krate: Crate, p: Field, mutable: bool, to: TypeUse, i: u64, shared: Shared, mut streaming: Streaming) fails { RustImportFault, LeftOut } {
     if holds_element(to) && !(to is .Element(_) | .ElementList(_)) {
         fail LeftOut { why: "takes `${p.name}`, a borrow of a value of a type parameter next to others: take a `&` of the value itself" }
     }
@@ -265,13 +290,14 @@ pub fn Call.add_ref(mut call: Call, krate: Crate, p: Field, mutable: bool, to: T
             call.add_changed_list(name, i)
         }
         .Element(_) => {
-            if mutable { fail bad_view("a parameter is a `&mut` of a value of a type parameter") }
-            call.add_lent_element(to, i)
+            if mutable { call.add_changed_element(to, i) }
+            else if p.like { call.add_like(to, i) } else { call.add_lent_element(to, i) }
         }
-        .OwnedText | .OwnedList { .. } if mutable => call.add_changed(krate, to, i)?
+        .OwnedText | .OwnedList { .. } | .Scalar(_) | .Char | .Known(_) | .Ordering | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Stream(_) if mutable => call.add_changed(krate, to, i, mut streaming)?
         .Named { name: of, .. } => {
             let known = krate.known(of)?
             match known.def.kind {
+                .Struct { .. } | .Enum { .. } if mutable => call.add_changed(krate, to, i, mut streaming)?
                 .Struct { .. } | .Enum { .. } => call.add_copied(krate, p, mutable, to, i)?
                 .Object { .. } => call.add_object_ref(known, p, i, mutable, shared)
                 .Inline { .. } => call.add_inline(known, type_text(to), i, mutable)
@@ -281,9 +307,9 @@ pub fn Call.add_ref(mut call: Call, krate: Crate, p: Field, mutable: bool, to: T
             if mutable { fail changes_a_copy(p) }
             call.add_value(krate, to, i)
         }
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .Text | .OwnedText | .Slice { .. } | .OwnedList { .. } | .Ref { .. } => call.add_copied(krate, p, mutable, to, i)?
-        .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Rows(_) | .Parts { .. } | .Closure(_) => call.add_copied(krate, p, mutable, to, i)?
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => call.add_copied(krate, p, mutable, to, i)?
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .Text | .OwnedText | .Slice { .. } | .OwnedList { .. } | .Ref { .. } => call.add_copied(krate, p, mutable, to, i)?
+        .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Rows(_) | .Filled { .. } | .Parts { .. } | .Closure(_) => call.add_copied(krate, p, mutable, to, i)?
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => call.add_copied(krate, p, mutable, to, i)?
     }
 }
 
@@ -300,15 +326,14 @@ priv fn is_optional(krate: Crate, some: TypeUse) -> bool fails { RustImportFault
     match some {
         .Text | .Slice { .. } | .Ref { .. } => true
         .Named { name, .. } => !is_plain(krate.known(name)?.def)
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
-        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => false
+        .Filled { .. } | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     }
 }
 
 /// The same for what [[is_optional]] is true of.
 pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
-    if lent_mut(some) || some is .Slice { mutable: true, .. } { fail LeftOut { why: "takes `${p.name}`, a `&mut` inside an `Option`" } }
     if some is .Slice { element, .. } && is_value_slice(some) { return call.add_optional_slice(element.view(), i) }
     let name = call.called[i].clone()
     let given = call.local("${plain_name(name)}_given")
@@ -317,15 +342,16 @@ pub fn Call.add_optional(mut call: Call, krate: Crate, p: Field, some: TypeUse, 
     call.pass("a${i}_some: bool", given)
     match some {
         .Text => call.add_optional_text(krate, i, lends)
+        .Slice { element, .. } if is_object_slice(some) => call.add_optional_object_slice(krate, element.view(), i)?
         .Slice { element, .. } => call.add_optional_block(krate, p, element.view(), i, lends)?
         .Named { name: of, .. } => {
             let known = krate.known(of)?
             if known.def.kind is .Inline { .. } { call.add_optional_inline(known, p, i, lends) } else { call.add_optional_object(known, p, i) }
         }
         .Ref { .. } => call.add_optional_ref(krate, p, some, i, lends)?
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => ()
-        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => ()
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ()
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } => ()
+        .Filled { .. } | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => ()
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => ()
     }
 }
 

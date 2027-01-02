@@ -130,6 +130,18 @@ impl<T: std.Eq> std.Eq for std.BTreeSet<T> {
     }
 }
 
+/// Sets order as the lists of their items in ascending order do.
+impl<T: std.Ord> std.Ord for std.BTreeSet<T> {
+    fn cmp(a: Self, b: Self) -> Ordering { std.Ord.cmp(a.map, b.map) }
+    fn unordered(v: Self) -> bool { std.Ord.unordered(v.map) }
+}
+
+/// Equal sets hash the same, whatever the shape of their trees.
+impl<T: std.Hash> std.Hash for std.BTreeSet<T> {
+    fn hash(v: Self) -> u64 { std.Hash.hash(v.map) }
+    fn hash_into(v: Self, mut to: std.HashInput) { std.Hash.hash_into(v.map, mut to) }
+}
+
 /// Formats `s` in ascending order as `[a, b, ...]` (or `[]` when empty), matching [[std.Set]].
 impl<T: std.Show> std.Show for std.BTreeSet<T> {
     fn show(x: Self, mut s: str) {

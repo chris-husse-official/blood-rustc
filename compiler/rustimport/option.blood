@@ -30,6 +30,7 @@ priv fn option_moved_in(mut names: Set<str>, krate: Crate, some: TypeUse, value:
 pub fn Call.add_option(mut call: Call, krate: Crate, p: Field, some: TypeUse, i: u64, lends: bool) fails { RustImportFault, LeftOut } {
     if holds_element(some) { call.add_element(krate, p.type, i) }
     else if is_value_slice(some) { call.add_optional(krate, p, some, i, lends)? }
+    else if some is .Ref { mutable: false, to } && to.view() is .Element(_) { call.add_optional_element(to.view(), i) }
     else if lends_element(some) { fail LeftOut { why: "takes `${p.name}`, a borrow inside an `Option`" } }
     else if is_optional(krate, some)? { call.add_optional(krate, p, some, i, lends)? } else { call.add_plain(krate, p, p.type, i)? }
 }

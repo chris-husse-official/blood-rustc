@@ -1,0 +1,25 @@
+/// What Rust asks of a value by a trait of a crate that the program implements: see `own_trait.blood` in the compiler. At `at` is
+/// a block of words: the status, the answer, and the arguments.
+namespace std.rust
+
+/// Puts the answer into the block. Until then the status is 0, which says that there is none.
+@inline
+pub fn answer(at: u64, status: u64, word: u64) -> u64 {
+    std.rt.cell_store_at<u64>(at + 8, word)
+    std.rt.cell_store_at<u64>(at, status)
+    0
+}
+
+/// The same for a text: where it is, and then the text itself, which stays until Rust asks [[end_text]] for its end.
+pub fn answer_text(at: u64, move text: str) -> u64 {
+    std.rt.cell_store_at<str>(at + 24, move text)
+    // A short text is in the words themselves, so it has its address only now.
+    put_text_place(lent<str, str>("", at + 24), at + 8)
+    std.rt.cell_store_at<u64>(at, 1)
+    0
+}
+
+pub fn end_text(at: u64) -> u64 {
+    let _ = std.rt.cell_load_at<str>(at + 24)
+    0
+}

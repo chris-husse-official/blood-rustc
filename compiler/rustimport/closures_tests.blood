@@ -78,18 +78,18 @@ test "parts_that_a_closure_gets_one_by_one" {
 }
 
 test "what_rust_gives_to_a_closure" {
-    let source = closure_source([given(demo_named("Rope"), ", \"take\": \"__blood_demo__0take3\""), given(STRING, "")], "\"type\": $UNIT")?
+    let source = closure_source([given(demo_named("Rope"), ", \"take\": [\"__blood_demo__0take3\"]"), given(STRING, "")], "\"type\": $UNIT")?
     assert source.contains("pub fn f(g: (move Rope, move str) -> ()) needs { Rust } {")
     assert source.contains("        g(move given0, move given1)\n")
     assert source.contains("\"__blood_demo__0take3\"")
     // It may be kept, but not if it borrows.
-    let source = closure_source([given(demo_named("Walk"), ", \"take\": \"__blood_demo__0take4\"")], "\"type\": $UNIT")?
+    let source = closure_source([given(demo_named("Walk"), ", \"take\": [\"__blood_demo__0take4\"]")], "\"type\": $UNIT")?
     assert source.contains("pub fn f(g: (mut Walk) -> ()) needs { Rust } {")
     assert source.contains("        g(mut held0)\n        held0.release()\n")
-    let source = closure_source([given("{\"kind\": \"option\", \"of\": ${demo_named("Walk")}}", ", \"take\": \"__blood_demo__0take4\"")], "\"type\": $UNIT")?
+    let source = closure_source([given("{\"kind\": \"option\", \"of\": ${demo_named("Walk")}}", ", \"take\": [\"__blood_demo__0take4\"]")], "\"type\": $UNIT")?
     assert source.contains("pub fn f(g: (mut std.Option<Walk>) -> ()) needs { Rust } {")
     assert source.contains("        match move held0 { .Some(some) => some.release(), .None => () }\n")
-    let source = closure_source([given("{\"kind\": \"option\", \"of\": {\"kind\": \"option\", \"of\": ${demo_named("Walk")}}}", ", \"take\": \"__blood_demo__0take4\"")], "\"type\": $UNIT")?
+    let source = closure_source([given("{\"kind\": \"option\", \"of\": {\"kind\": \"option\", \"of\": ${demo_named("Walk")}}}", ", \"take\": [\"__blood_demo__0take4\"]")], "\"type\": $UNIT")?
     assert source.contains("match move held0 { .Some(some) => match move some { .Some(some_) => some_.release(), .None => () }, .None => () }\n")
 }
 
@@ -124,9 +124,21 @@ test "closures_that_no_view_has" {
     assert refusal(closure_view(lends)) == "bad view: a closure gives a borrow"
     let returned = demo_fn("", "f", "", demo_returns(closure_type([], "\"type\": $UNIT", "null")))
     assert refusal(demo_view("", returned)) == "bad view: a closure that is no parameter"
-    // A `Copy` type that borrows is never made in Blood, but Rust can lend one.
-    let r = render(closure_view(closure_type([], "\"type\": ${demo_named("Cut")}", "null")))?
-    assert why_skipped(r, "f") == "takes a closure that gives a `Cut`, whose bytes only Rust reads"
+}
+
+test "a_closure_that_gives_a_copy_object" {
+    // Its words are what Rust reads.
+    let source = render(closure_view(closure_type([], "\"type\": ${demo_named("Cut")}", "null")))?.source
+    assert source.contains("pub fn f(g: () -> Cut) needs { Rust } {")
+}
+
+/// What a closure lends is a part of what it gets, which only a function that captures nothing can promise, or a constant.
+test "a_closure_that_gives_a_borrow" {
+    for (lends, type) in [("arguments", "fn(view str) -> view str"), ("static", "(view str) -> view str from {}")] {
+        let answer = "\"type\": $TEXT, \"lends\": \"$lends\", \"put\": \"__blood_demo__0put1\""
+        let source = render(closure_view(closure_type([given(TEXT, "")], answer, "null")))?.source
+        assert source.contains("pub fn f(g: $type) needs { Rust } {")
+    }
 }
 
 /// The source for a function whose closure Rust may keep.

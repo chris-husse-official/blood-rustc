@@ -20,7 +20,7 @@ priv struct Given {
     /// The type of an error that no failure in Blood can be: those are structs and enums with a name, and hold no object
     /// and no value of a type parameter. The function gives a `Result` then.
     priv back: Option<TypeUse>
-    /// The same as `rest` for it.
+    /// The same as `rest` for it. It can borrow, since a `std.Result` is a value like any other, which the checker follows.
     priv back_rest: Vec<str>
     /// The parts of the signature.
     priv returns: str
@@ -37,10 +37,7 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
     let opaque = need_result(krate, f.result)?
     let failure = need_failure(krate, f)?
     let back: Option<TypeUse> = if failure is .None { f.error.clone() } else { .None }
-    if back is .Some(e) {
-        if !lent_parts(e).is_empty() { fail bad_view("`${rust_name(f)}` fails with a borrow") }
-        opaque.append_move(move need_result(krate, e)?)
-    }
+    if back is .Some(e) { opaque.append_move(move need_result(krate, e)?) }
     let words = std.num.max(words_of(krate, f.result), failure_words(krate, f, failure, back))
     if words > 1 {
         call.prepare("let $out: [u64; $words] = [0; $words]")
@@ -55,6 +52,9 @@ pub fn Call.add_result(mut call: Call, krate: Crate, f: Function) -> Given fails
 /// Adds what the words of the result don't say: what is in the slot, and what a borrow comes from.
 pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) fails { RustImportFault, LeftOut } {
     let parts = given_parts(krate, f.result)
+    // Those of the result come first, in the view and in the slots, and then those of the error.
+    let of_result = parts.len()
+    if given.back is .Some(back) { parts.append_move(move given_parts(krate, back)) }
     let counts: Vec<u64> = []
     for part in parts { counts.push(lifetimes_of(krate, part)?) }
     let count: u64 = 0
@@ -71,24 +71,18 @@ pub fn Call.tie_result(call: Call, krate: Crate, f: Function, mut given: Given) 
             // Ownership analysis wants a returned view to come from a call or a parameter, and not from a literal.
             lenders.push(if !is_object && lent_object(parts[i]) == "" && f.borrows[n].is_empty() { "${krate.lent_by_both}(\"\", \"\")" } else { Call.lender(call, krate, f, f.borrows[n], is_object || !is_block(parts[i]))? })
         }
+        let found: Option<str> = for (n, before, behind) in call.finders { if n == first && !is_object { break .Some("$before${lenders[0]}$behind") } } else { .None }
         first += counts[i]
-        if !is_object {
-            given.rest.push(std.text.join(lenders, ", "))
-            continue
-        }
-        let (known, slot) = (given.opaque[object].clone(), given.slots[object].clone())
-        object += 1
-        given.rest.push(object_in(known, slot, lenders))
-    }
-    if given.back is .Some(back) {
-        for part in given_parts(krate, back) {
+        let rest = if found is .Some(call) { call.clone() } else if !is_object { finder(parts[i], std.text.join(lenders, ", ")) } else {
             let (known, slot) = (given.opaque[object].clone(), given.slots[object].clone())
             object += 1
-            if known.def.lifetimes > 0 { fail bad_view("`${rust_name(f)}` fails with a borrow") }
-            given.back_rest.push(object_in(known, slot, []))
+            object_in(known, slot, lenders)
         }
-        // The value that comes back is no borrow, and what the call lends it lends in both cases.
-        given.returns = " -> std.Result<${if f.result is .Unit { "()" } else { result_text(f.result) }}, ${type_text(back)}>"
+        if i < of_result { given.rest.push(rest) } else { given.back_rest.push(rest) }
+    }
+    if given.back is .Some(back) {
+        // What the two borrow, the checker finds in the body.
+        given.returns = " -> std.Result<${if f.result is .Unit { "()" } else { result_text(f.result) }}, ${result_text(back)}>"
         return
     }
     if f.result is .Unit { return }
@@ -116,5 +110,6 @@ priv fn group(list: Vec<str>) -> str { if list.len() == 1 { list[0].clone() } el
 
 /// An expression for the whole value of a result or an error, whose words are in `out`, or say there where its stream is.
 priv fn given_value(mut streaming: Streaming, krate: Crate, type: TypeUse, out: str, rest: [str]) -> str fails { RustImportFault } {
+    want_beside(mut streaming, type)
     if type is .Stream(of) { taking(mut streaming, krate, of.view(), out)? } else { decoded(krate, type, out, "", 0, rest)? }
 }

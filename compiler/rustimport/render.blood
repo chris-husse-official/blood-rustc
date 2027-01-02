@@ -74,11 +74,20 @@ pub fn render(view_text: str, others: [str] = []) -> Rendered fails { RustImport
         else { put_type(krate, known, mut source, mut ops)? }
     }
     let streaming = Streaming {}
+    for t in krate.own_traits {
+        try { put_own_trait(krate, t, mut streaming, mut source)? } catch {
+            // What needs it would have a bound that says nothing.
+            LeftOut { why } => fail RustImportFault.Unsupported { item: t.name.clone(), why }
+            _ => ?
+        }
+    }
     for viewed in view.functions { put_forms(krate, view, named_types(krate, viewed)?, mut streaming, mut source, mut ops, mut skipped)? }
+    put_ends(krate, view, skipped, mut source)
     if view.functions.any({ f => f.start is .Some(_) }) && krate.operations is .Some(o) { put_wait_any(krate, o, mut source)? }
     put_helpers(krate, mut streaming, mut source, mut ops)?
     put_streams(krate, mut streaming, mut source, mut ops)
     put_values(krate, mut source, mut ops)?
+    put_apart(krate, mut source, mut ops)?
     put_foreign(krate, mut source)?
     put_needed(krate, view, mut source)
     if !ops.is_empty() {
@@ -100,7 +109,7 @@ priv fn put_needed(krate: Crate, view: View, mut source: str) {
     for l in krate.lends { if source.contains("${l.name}(") { source.push(lend_source(l)) } }
     if source.contains("${krate.lent_by_both}(") { source.push(lent_by_both_source(krate.lent_by_both)) }
     if !view.exact.is_empty() && source.contains("${krate.size_of}<") { source.push(size_source(krate, view.exact)) }
-    for g in krate.glues { if source.contains("(${g.name}<") { source.push(glue_source(g)) } }
+    for g in krate.glues { if source.contains("(${g.name}<") { source.push(glue_source(krate, g)) } }
     if source.contains("[${krate.lender}]") {
         source.push("\n/// Nothing. An empty slice of it stands for an object that has to stay as it is.\n@repr(C)\npriv struct ${krate.lender} { priv words: [u64; 1] }\n")
     }
@@ -120,19 +129,20 @@ priv fn put_type(krate: Crate, known: Known, mut source: str, mut ops: Vec<str>)
 /// The first line of its documentation.
 priv fn type_doc(krate: Crate, known: Known) -> str {
     if known.def.is_message { "\n/// The error `${rust_path(known.def.name)}` of `${krate.name}`, of which Rust gives the text." }
+    else if known.def.is_unnamed { "\n/// What a function of `${krate.name}` gives, where that has no name for it" }
     else { "\n/// `${krate.name}::${rust_path(known.def.name)}`" }
 }
 
 // ---- functions
 
-/// Adds all that the source has of `f`: the function, the same for what Rust lends of its object, the one that ends the states
-/// of its closures, and the one that only starts it.
+/// Adds all that the source has of `f`: the function, the same for what Rust lends of its object, those with other parameters
+/// for its closures, and the one that only starts it.
 priv fn put_forms(krate: Crate, view: View, f: Function, mut streaming: Streaming, mut source: str, mut ops: Vec<str>, mut skipped: Vec<Skipped>) fails { RustImportFault } {
     try {
         put_function(krate, f, .Own, mut streaming, mut source, mut ops)?
         // What Rust lends of an object has its methods, too: as `&` those with `&self`.
         for by in lent_forms(krate, f)? { put_function(krate, f, by, mut streaming, mut source, mut ops)? }
-        if ending(f) is .Some(own) {
+        for own in other_forms(f)? {
             if view.functions.any({ other => other.owner == own.owner && other.module == own.module && other.name == own.name }) {
                 skipped.push(Skipped { item: rust_name(own), why: "the crate has another function of this name" })
             } else {
@@ -145,7 +155,7 @@ priv fn put_forms(krate: Crate, view: View, f: Function, mut streaming: Streamin
         _ => ?
     }
     if f.start is .Some(start) {
-        try { put_operation(krate, f, start, mut streaming, mut source, mut ops)? } catch {
+        try { put_operation(krate, view, f, start, mut streaming, mut source, mut ops)? } catch {
             LeftOut { why } => skipped.push(Skipped { item: rust_name(starting(f)), why })
             _ => ?
         }
@@ -173,20 +183,30 @@ priv fn put_function(krate: Crate, f: Function, by: Shared, mut streaming: Strea
         let lends = lends(f, i)
         // Of any of them, the checker knows the value that lends, but not what that borrows itself.
         let hands_on = f.borrows.any({ sources => sources.any({ s => s.param == i && s.lifetime is .Some(_) }) })
-        call.add_param(krate, f.params[i], i, if !(by is .Own) && i == 0 { by } else if hands_on { .Own } else { .Either }, lends, mut streaming)?
+            || f.keeps.any({ k => k.param == i || k.from.any({ s => s.param == i && s.lifetime is .Some(_) }) })
+        call.add_param(krate, f.params[i], i, if !(by is .Own) && i == 0 { by } else if hands_on { .Own } else { either(f, i) }, lends, mut streaming)?
         // For a `str`, the checker would have to fear that the object keeps the text itself, and refuse a part of one.
-        if owns && lends && f.params[i].type is .Text { call.take_instead("${call.called[i]}: view str") }
+        if (owns && lends || lends_to_argument(f, i)) && f.params[i].type is .Text { call.take_instead("${call.called[i]}: view str") }
+        // A view can be given back to whoever lent it.
+        if f.params[i].type is .Ref { to, .. } && gives_back(f, i) { call.take_instead("${call.called[i]}: ${ref_text(false, to.view())}") }
+        // A `&` is enough for Rust to put something into a cell, but Blood has to see that the object is another one then.
+        if keeps_more(f, i) && !lent_mut(f.params[i].type) { call.take_instead("mut ${call.called[i]}: ${type_text(f.params[i].type)}") }
     }
+    call.add_finders(krate, f, mut streaming)?
+    call.keep(krate, f)?
     call.end_params(krate)?
     call.tie_result(krate, f, mut given)?
     // In place, the closure of the caller is part of the callback, so Rust reaches it with one call. Not with a `mut`:
     // in place, that is Rust's own, and no closure inside of the caller's could capture it.
     let hint = if call.lends_closure && !call.lends_mut { "@inline\n" } else { "" }
     if f.result is .Parts { name, variants, .. } && by is .Own { put_parts(krate, f, name, variants, mut source)? }
-    source.push("\n/// `${krate.name}::${rust_name(f)}`\n${hint}pub fn ${function_path(krate, f, by)}${call.signature()}${given.returns} needs { $SERVICE }${given.fails_with} {\n")
+    source.push("\n/// `${krate.name}::${rust_name(f)}`\n${hint}pub fn ${function_path(krate, f, by)}${call.signature()}${given.returns} ${needs_of(f)}${given.fails_with} {\n")
     call.put_body(krate, f, given, symbol, mut streaming, mut source)?
-    if !f.ends && (by is .Own || changes) { ops.push(wrapper_op(krate, op_name(krate, symbol)?, call.declared, symbol)) }
+    if !f.ends && f.without.is_empty() && (by is .Own || changes) { ops.push(wrapper_op(krate, op_name(krate, symbol)?, call.declared, symbol)) }
 }
+
+/// What a caller has to have. Rust's `unsafe` is Blood's `std.Unsafe`, which only a package that links such a library can have.
+priv fn needs_of(f: Function) -> str { if f.is_unsafe { "needs { $SERVICE, std.Unsafe }" } else { "needs { $SERVICE }" } }
 
 /// The body that calls the wrapper `symbol`, which gives what `f` does.
 pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, symbol: str, mut streaming: Streaming, mut source: str) fails { RustImportFault } {
@@ -200,7 +220,7 @@ pub fn Call.put_body(mut call: Call, krate: Crate, f: Function, given: Given, sy
     let is_read = given.words > 0 || can_fail || (given.opaque.is_empty() && !(f.result is .Unit))
     if given.words > 1 { source.push("    $out[0] = $reply.word\n") }
     else if is_read { source.push("    let $out: [u64; 1] = [$reply.word]\n") }
-    put_failure(krate, f, given, out, mut streaming, mut source)?
+    put_failure(mut call, krate, f, given, out, mut streaming, mut source)?
     let is_unit = f.result is .Unit
     let result = given_value(mut streaming, krate, f.result, out, given.rest)?
     if !given.held.is_empty() {

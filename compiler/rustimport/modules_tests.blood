@@ -358,13 +358,12 @@ test "names of a module that the source uses too" {
 
 /// What Blood adds for a module is where the checker finds it, whatever the modules and the types are called: with a capital
 /// letter, without one, and as what Blood adds itself.
-test "names_inside_of_the_types_of_a_module" {
-    if !std.os.linux() { return }
-    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
-        let quiet = blood.drive.lc_quiet()
-        defer { blood.drive.lc_restore(quiet) }
-        for (module, type) in [("flat", "Point"), ("Flat", "point"), ("point", "Point"), ("Ref", "Any")] {
-            let c = modules_checkout("""
+priv fn check_names_inside(module: str, type: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.test.Asserts } fails {
+    std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
+} {
+    let quiet = blood.drive.lc_quiet()
+    defer { blood.drive.lc_restore(quiet) }
+    let c = modules_checkout("""
 namespace geomapp
 fn all(a: geom.$type.Ref, b: geom.$module.$type.Ref) -> u64 needs { geom.Rust } { a.get() + b.get() }
 fn naps(move a: geom.Rust.StartedNap, move b: geom.Rust.$module.deep.StartedNap, move c: geom.$module.$type.StartedFetch) -> u64 needs { geom.Rust } {
@@ -376,23 +375,41 @@ fn naps(move a: geom.Rust.StartedNap, move b: geom.Rust.$module.deep.StartedNap,
 fn start(p: geom.$module.$type) -> u64 needs { geom.Rust } { naps(move geom.start_nap(), move geom.$module.deep.start_nap(), move p.start_fetch()) }
 
 """)?
-            defer { std.os.remove_all(c.on_disk.dir) ?? () }
-            for name in ["view.bview.json", "solid/view.bview.json"] {
-                let view = std.sys.Fs.read_text("${c.on_disk.repo}/rust-out/$name")?
-                if name == "view.bview.json" {
-                    let nap = demo_async(demo_fn("", "nap", "", demo_returns(UNIT)), "Rust.StartedNap", "[]")
-                    let deep = nap.replace("nap\"", "deep\"").replace("\"name\": \"deep\"", "\"module\": \"flat.deep\", \"name\": \"nap\"")
-                    let fetch = demo_async(demo_fn("flat.Point", "fetch", demo_param("self", demo_ref("flat.Point", false)), demo_returns(U64)), "Point.StartedFetch", "[0]").replace("flat.Point__", "flat__0Point__")
-                    view = view.replace("\"functions\": [", "\"functions\": [$nap, $deep, $fetch, ".replace("__blood_demo__", "__blood_geom__")).replace("\"skipped\": []", "\"skipped\": [], ${OPERATIONS.replace("__blood_demo__", "__blood_geom__")}")
-                }
-                // `Point` alone, behind a module and in front of what is inside of it.
-                view = view.replace("\"Point\"", "\"$type\"").replace("\"flat.Point\"", "\"flat.$type\"").replace("\"Point.", "\"$type.")
-                blood.drive.b2b_put(c.on_disk.repo, "rust-out/$name", view.replace("\"flat.", "\"$module."))
-            }
-            let said = c.command(.Check { names: [] })?
-            std.r#test.assert_msg(said.code == 0, "$module, $type: ${said.text}")
+    defer { std.os.remove_all(c.on_disk.dir) ?? () }
+    for name in ["view.bview.json", "solid/view.bview.json"] {
+        let view = std.sys.Fs.read_text("${c.on_disk.repo}/rust-out/$name")?
+        if name == "view.bview.json" {
+            let nap = demo_async(demo_fn("", "nap", "", demo_returns(UNIT)), "Rust.StartedNap", "[]")
+            let deep = nap.replace("nap\"", "deep\"").replace("\"name\": \"deep\"", "\"module\": \"flat.deep\", \"name\": \"nap\"")
+            let fetch = demo_async(demo_fn("flat.Point", "fetch", demo_param("self", demo_ref("flat.Point", false)), demo_returns(U64)), "Point.StartedFetch", "[0]").replace("flat.Point__", "flat__0Point__")
+            view = view.replace("\"functions\": [", "\"functions\": [$nap, $deep, $fetch, ".replace("__blood_demo__", "__blood_geom__")).replace("\"skipped\": []", "\"skipped\": [], ${OPERATIONS.replace("__blood_demo__", "__blood_geom__")}")
         }
+        // `Point` alone, behind a module and in front of what is inside of it.
+        view = view.replace("\"Point\"", "\"$type\"").replace("\"flat.Point\"", "\"flat.$type\"").replace("\"Point.", "\"$type.")
+        blood.drive.b2b_put(c.on_disk.repo, "rust-out/$name", view.replace("\"flat.", "\"$module."))
     }
+    let said = c.command(.Check { names: [] })?
+    std.r#test.assert_msg(said.code == 0, "$module, $type: ${said.text}")
+}
+
+test "names inside of the types of a module, flat.Point" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { check_names_inside("flat", "Point")? }
+}
+
+test "names inside of the types of a module, Flat.point" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { check_names_inside("Flat", "point")? }
+}
+
+test "names inside of the types of a module, point.Point" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { check_names_inside("point", "Point")? }
+}
+
+test "names inside of the types of a module, Ref.Any" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } { check_names_inside("Ref", "Any")? }
 }
 
 /// What an import of the crates `geom` and `solid` makes, in the folder `made` beside a package `geomapp` that names both as

@@ -20,8 +20,8 @@ priv const PLACES: str = "$SERVICE.Places"
 /// Whether `type` is a `&mut` of a value of a type parameter.
 priv fn is_place(type: TypeUse) -> bool { type is .Ref { mutable: true, to } && to.view() is .Element(_) }
 
-/// Whether `type` is one. As a parameter such a slice is Blood's own.
-priv fn is_places(type: TypeUse) -> bool { type is .Slice { mutable: true, .. } }
+/// Whether `type` is one. As a parameter such a slice is Blood's own. Of objects it is a `T.Muts`: see `object_list.blood`.
+priv fn is_places(type: TypeUse) -> bool { type is .Slice { mutable: true, .. } && !is_object_slice(type) }
 
 priv fn place_text(of: TypeUse) -> str { "$PLACE<${type_text(of)}>" }
 priv fn places_text(of: TypeUse) -> str { "$PLACES<${type_text(of)}>" }
@@ -125,6 +125,8 @@ pub fn $PLACES.next<T: $TAKEN>(mut this: $PLACES<T>) -> std.Option<$PLACE<T>> fr
 @inline
 pub fn $PLACES.set<T: $TAKEN>(mut this: $PLACES<T>, at: u64, move value: T) {
     assert at < this.count
+    // The checker looks at what this does, and the value that changes is in Rust. Without a write, what was read before could stay.
+    this.address = this.address
     std.Ends.end<T>(move std.rust.replace_at<T>(this.address + at * this.step, move value))
 }
 

@@ -5,13 +5,15 @@
 ///   to what the value borrows for that lifetime.
 /// - A result says for each of its lifetimes which arguments it borrows from. After the call its lenders are made from those,
 ///   by [[Call.lender]].
+/// - A call may put what one argument borrows into another one, an object. Then that gets the lenders of both, right
+///   behind the call: see [[Call.keep]]. So it is tied to all that it may hold, however the call ends.
 namespace blood.rustimport
 
 /// Whether what Rust lends is a text or a block, so that the value itself is the view.
 priv fn is_block(part: TypeUse) -> bool { part is .Text || part is .Slice { mutable, element } && lent_slice(mutable, element.view()) is .Block }
 
 /// Whether Rust lends something for which `is` is true, in the result of a function or to a closure.
-priv fn lends_any(view: View, is: (TypeUse) -> bool) -> bool { handed_types(view.functions).any({ type => lent_parts(type).any(is) }) }
+priv fn lends_any(view: View, is: (TypeUse) -> bool) -> bool { handed_types(view.functions, own_calls(view)).any({ type => lent_parts(type).any(is) }) }
 
 /// An expression for what Rust lends in one piece, as the type `text`, whose two words start at `offset`.
 priv fn lent_block(krate: Crate, text: str, words: str, base: str, offset: u64, lender: str) -> str {
@@ -27,7 +29,7 @@ priv struct LendName { priv type: str, priv name: str }
 priv fn lend_names(view: View, lender: str, lender_of: str, mut taken: Set<str>, mut heads: Set<str>) -> Vec<LendName> {
     let lends: Vec<LendName> = [LendName { type: "[$lender]", name: lender_of.clone() }]
     let lent: Vec<TypeUse> = [.Text]
-    for handed in handed_types(view.functions) { for part in lent_parts(handed) { if is_block(part) { lent.push(part.clone()) } } }
+    for handed in handed_types(view.functions, own_calls(view)) { for part in lent_parts(handed) { if is_block(part) { lent.push(part.clone()) } } }
     for type in lent {
         let text = result_text(type)
         if lends.any({ l => l.type == text }) { continue }
@@ -53,7 +55,7 @@ priv fn ${l.name}<O: ?std.Discard>(owner: O, address: u64, length: u64) -> ${l.t
 
 /// For a borrow that may come from either of two owners.
 priv fn lent_by_both_source(name: str) -> str {
-    "\n/// Nothing, as long as `a` and `b` stay as they are.\npriv fn $name(a: str, b: str) -> view str from { a, b } { if a.is_empty() { a } else { b } }\n"
+    "\n/// Nothing, as long as `a` and `b` stay as they are.\npriv fn $name(a: view str, b: view str) -> view str from { a, b } { if a.is_empty() { a } else { b } }\n"
 }
 
 /// The fields that keep what a value borrows from.
@@ -66,8 +68,36 @@ priv fn lender_fields(known: Known, each: (u64) -> str) -> str {
     std.text.join([ ", lender_$n: ${each(n)}" for n in 0..known.def.lifetimes], "")
 }
 
-/// Whether the result of `f` borrows from the `i`-th parameter.
-pub fn lends(f: Function, i: u64) -> bool { f.borrows.any({ sources => sources.any({ s => s.param == i }) }) }
+/// Whether the result of `f`, or another argument after the call, borrows from the `i`-th parameter.
+pub fn lends(f: Function, i: u64) -> bool { lends_to_result(f, i) || lends_to_argument(f, i) }
+
+pub fn lends_to_result(f: Function, i: u64) -> bool { f.borrows.any({ sources => sources.any({ s => s.param == i }) }) }
+
+pub fn lends_to_argument(f: Function, i: u64) -> bool { f.keeps.any({ k => k.from.any({ s => s.param == i }) }) }
+
+/// Whether the call may put something into the `i`-th parameter that the parameter borrows from then on.
+pub fn keeps_more(f: Function, i: u64) -> bool { f.keeps.any({ k => k.param == i }) }
+
+/// Ties each argument of `f` that may keep a part of another one to the owner of that. Right behind the call, in front of every
+/// way out, because a call that fails may have kept it too. All of it is read before any of it is written, as two arguments may keep from each other.
+pub fn Call.keep(mut call: Call, krate: Crate, f: Function) fails { RustImportFault, LeftOut } {
+    let places: Vec<(str, str)> = []
+    for k in f.keeps {
+        let place = "${call.called[k.param]}.lender_${k.lifetime}"
+        let known = Crate.known(krate, lent_object(f.params[k.param].type))?
+        if k.lifetime >= known.def.lifetimes { fail bad_view("`${rust_name(f)}` keeps something for a lifetime that `${f.params[k.param].name}` does not have") }
+        // Each in a local: a view of a field would be one of the object, which is about to change.
+        let all = call.local("kept")
+        call.settle("let $all: view str = $place")
+        for source in k.from {
+            let more = call.local("more")
+            call.settle("let $more: view str = ${Call.source(call, krate, f, source, true)?}")
+            all = "${krate.lent_by_both}($all, $more)"
+        }
+        places.push((place, all))
+    }
+    for (place, all) in places { call.settle("$place = $all") }
+}
 
 /// What one lifetime of the result borrows from, to be read after the call: an empty view for a field of the result
 /// (`as_field`), or anything that is tied to the owner.
@@ -81,14 +111,14 @@ pub fn Call.lender(call: Call, krate: Crate, f: Function, sources: Vec<Source>, 
 }
 
 pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_field: bool) -> str fails { RustImportFault, LeftOut } {
-    let param = f.params[source.param]
-    let name = call.called[source.param]
-    let of = if param.type is .Named { name: of, .. } { of.clone() } else { lent_object(param.type) }
-    let known: Option<Known> = if of == "" { .None } else { .Some(Crate.known(krate, of)?.to_owned()) }
     for (other, kept) in call.passed_on {
         if other != source { continue }
         return kept.clone()
     }
+    let param = f.params[source.param]
+    let name = call.called[source.param]
+    let of = if param.type is .Named { name: of, .. } { of.clone() } else { lent_object(param.type) }
+    let known: Option<Known> = if of == "" { .None } else { .Some(Crate.known(krate, of)?.to_owned()) }
     if source.lifetime is .Some(n) {
         if known is .Some(k) && n < k.def.lifetimes { return "$name.lender_$n" }
         fail bad_view("`${rust_name(f)}` passes on a borrow that `${param.name}` does not have")
@@ -98,10 +128,11 @@ pub fn Call.source(call: Call, krate: Crate, f: Function, source: Source, as_fie
         .Text => true
         // Rust gives up its right to change a `&mut` slice when it lends the slice back to be read.
         .Slice { mutable, .. } => !mutable || !as_field
-        .Ref { .. } => known is .Some(k) && k.def.kind is .Object { .. }
-        .Unit | .Scalar(_) | .Char | .Duration | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } => false
-        .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
-        .Stream(_) | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
+        // Of a value of a type parameter Blood gives back its own: see `back.blood`.
+        .Ref { .. } => known is .Some(k) && k.def.kind is .Object { .. } || lent_values_of(param.type) is .Some((_, _))
+        .Unit | .Scalar(_) | .Char | .Known(_) | .Ordering | .OwnedText | .OwnedList { .. } | .Option(_) | .Bound(_) | .Tuple(_) | .Array { .. } | .Named { .. } => false
+        .Filled { .. } | .Parts { .. } | .Element(_) | .ElementList(_) | .Rows(_) | .Closure(_) | .Value { .. } => false
+        .Stream(_) | .OsPath | .List { .. } | .Boxed(_) | .Outcome { .. } | .Map { .. } | .Set { .. } => false
     }
     if !lends { fail LeftOut { why: "borrows from `${param.name}`, of which Blood passes a copy" } }
     if !as_field { return name.clone() }

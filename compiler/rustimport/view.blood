@@ -20,6 +20,8 @@ priv struct View {
     priv functions: Vec<Function>
     /// The functions of the other crates.
     priv neighbours: Vec<Function>
+    /// What the traits of the other crates ask of values.
+    priv neighbour_calls: Vec<Closure>
     /// Whether the library has other crates.
     priv is_shared: bool
     /// Whether nobody has written the library by hand. The view of such an import names no sources.
@@ -35,6 +37,10 @@ priv struct View {
     priv values: Option<Values>
     /// The types that the library has containers of their own for.
     priv exact: Vec<Exact>
+    /// The symbol of the wrapper that gives a type a number, if Rust tells types apart.
+    priv apart: Option<str>
+    /// Those of the crate that types of Blood implement.
+    priv traits: Vec<OwnTrait>
 }
 
 /// The symbols of the wrappers that say which number the description of a type has, and that take a new one.
@@ -48,13 +54,15 @@ priv struct Streams { priv release: str, priv stack: Option<Stack> }
 priv struct Stack { priv symbol: str, priv margin: u64 }
 
 /// The symbols of the wrappers that wait for an operation for some time, and that end it. The others are for several
-/// operations: `first` finds one that has ended, and between `listen` and `leave` Rust says when to look again.
-priv struct Operations { priv wait_for: str, priv cancel: str, priv first: str, priv listen: str, priv leave: str }
+/// operations: `first` finds one that has ended, `first_within` waits for that where nobody has threads, and between `listen` and `leave` Rust says when to look again.
+priv struct Operations { priv wait_for: str, priv cancel: str, priv first: str, priv first_within: str, priv listen: str, priv leave: str }
 
 priv struct TypeDef {
     priv name: str
     /// Whether another crate has it.
     priv is_foreign: bool
+    /// Whether it is what a function gives and the crate has no name for. Then Blood has put it inside of a type, or of the service.
+    priv is_unnamed: bool
     priv kind: TypeKind
     /// Whether it stands for an error of which only the text crosses: a struct with the field `message`.
     priv is_message: bool
@@ -66,7 +74,7 @@ priv struct TypeDef {
     priv is_key: bool
     /// How many lifetimes an opaque type has. For each, a value keeps what it borrows from.
     priv lifetimes: u64
-    /// The type parameters of an object.
+    /// Its type parameters.
     priv elements: Vec<Element>
 }
 
@@ -74,6 +82,9 @@ priv struct TypeDef {
 /// itself for that lifetime of its type.
 @derive(Copy, std.Eq)
 priv struct Source { priv param: u64, priv lifetime: Option<u64> }
+
+/// What the object behind the parameter `param` may hold after the call for its `lifetime`, besides what it did before.
+priv struct Keep { priv param: u64, priv lifetime: u64, priv from: Vec<Source> }
 
 priv enum TypeKind {
     /// Crosses as words, field by field.
@@ -94,8 +105,9 @@ priv struct Threads { priv send: bool, priv sync: bool }
 
 priv struct Variant { priv name: str, priv fields: Vec<Field> }
 
-/// A field, or a parameter.
-priv struct Field { priv name: str, priv type: TypeUse }
+/// A field, or a parameter. What a parameter with `like` gets need only be like a value of the type parameter that its type is a
+/// borrow of: see [[Call.add_like]].
+priv struct Field { priv name: str, priv type: TypeUse, priv like: bool }
 
 /// A type where it is used.
 priv enum TypeUse {
@@ -120,6 +132,9 @@ priv enum TypeUse {
     Parts { name: str, variants: Vec<Variant> }
     /// One of the view's types. If it is generic: `of` which type parameters of the function.
     Named { name: str, of: Vec<str> }
+    /// A generic struct or enum of data, with the type parameters of the function that it has here and what its variants hold
+    /// with these. An enum is `tagged`: see `filled.blood`.
+    Filled { name: str, of: Vec<str>, tagged: bool, variants: Vec<Variant> }
     /// A value of the type that Blood gives for this type parameter.
     Element { name: str }
     /// A `Vec` of such values: see `lists.blood`.
@@ -130,10 +145,12 @@ priv enum TypeUse {
     /// sets stand in no other place.
     Stream { of: Box<TypeUse> }
     Char
-    /// `core::time::Duration`, which is `std.time.Duration`
-    Duration
+    /// A type of Rust's standard library that is one of Blood's: see `known.blood`.
+    Known { name: str }
+    /// `PathBuf` or `OsString`, which are `std.path.OsPath`.
+    OsPath
     /// `flat` if the elements are one block, laid out as in C.
-    List { of: Box<TypeUse>, flat: bool }
+    List { of: Box<TypeUse>, flat: bool, len: Option<u64> }
     Boxed { of: Box<TypeUse> }
     Outcome { ok: Box<TypeUse>, error: Box<TypeUse> }
     Tuple { parts: Vec<TypeUse> }
@@ -166,13 +183,18 @@ priv struct Function {
     priv error: Option<TypeUse>
     /// The sources of each lifetime in the result, in the order of its type. None: the borrow is good forever.
     priv borrows: Vec<Vec<Source>>
+    priv keeps: Vec<Keep>
     /// Whether it returns a future in Rust. Its wrapper waits until that is done.
     priv is_async: bool
+    /// Whether only the caller can know that a call is sound.
+    priv is_unsafe: bool
     priv start: Option<Start>
     /// Its type parameters, with those of its type.
     priv elements: Vec<Element>
     /// Whether this is the form of the function that [[ending]] makes.
     priv ends: bool = false
+    /// The parameters that this form of the function leaves out, by their numbers: closures that Rust need not get. See [[other_forms]].
+    priv without: Vec<u64> = []
 }
 
 /// The other way to call an `async` function: `symbol` starts it, `wait` waits for what it gives.
@@ -185,7 +207,14 @@ priv struct Start {
     priv lent: Vec<u64>
     /// The parameters that it may change until it has ended: it has them until then, and gives them back.
     priv taken: Vec<u64>
+    /// Whether it stays on its thread, and goes on only while that waits or asks.
+    priv local: bool
+    /// The closures that a call lends, as the operation has them: with a state.
+    priv kept: Vec<KeptByStart>
 }
+
+/// A parameter, by its number, and the type that it has when the function is started.
+priv struct KeptByStart { priv param: u64, priv type: TypeUse }
 
 /// Whose view is read, and for the source of which crate. `hiding` are the paths of that crate's own types.
 @derive(Copy)
@@ -199,6 +228,11 @@ priv fn Reader.named(r: Reader, krate: str, path: str) -> str {
     if r.hiding.contains(name) { "$krate$HIDDEN$path" } else { name }
 }
 
+/// The name of the type that `c` uses.
+priv fn read_used_name(c: std.json.Cursor, r: Reader) -> str fails { RustImportFault, std.json.Bad } {
+    r.named(c.opt_str("crate")? ?? r.of, read_path(c.field("name")?.as_str()?)?)
+}
+
 /// What the name of a hidden type has behind its crate, and no path in Blood has.
 priv const HIDDEN: str = "::"
 
@@ -208,7 +242,7 @@ priv fn own_paths(view: View) -> Set<str> {
     let paths: Set<str> = Set.new()
     for t in view.types {
         if t.name.contains(".") { paths.insert(t.name.clone()) }
-        if t.kind is .Object { .. } { for name in [ref_name(t.name), mut_name(t.name), any_name(t.name)] { paths.insert(name.clone()) } }
+        if t.kind is .Object { .. } { for name in [ref_name(t.name), mut_name(t.name), any_name(t.name), any_mut_name(t.name), refs_name(t.name), muts_name(t.name)] { paths.insert(name.clone()) } }
     }
     for f in view.functions {
         if f.start is .Some(start) { paths.insert(start.type.clone()) }
@@ -229,6 +263,7 @@ priv fn read_library(text: str, others: [str]) -> View fails { RustImportFault }
         let next = read_view(other, view.r#crate, hiding)?
         if !is_rust_name(next.r#crate) { fail bad_view("`${next.r#crate}` is not a Rust name") }
         if !seen.insert(next.r#crate.clone()) { fail bad_view("two crates of the library are called `${next.r#crate}`") }
+        view.neighbour_calls.append_move(move own_calls(next))
         let View { types, functions, raws, .. } = move next
         view.types.append_move(move types)
         view.neighbours.append_move(move functions)
@@ -282,7 +317,7 @@ priv fn read_whole_view(text: str, own: str, hiding: Set<str>) -> View fails { R
     let operations: Option<Operations> = match view.opt_field("operations")? {
         .Some(o) => .Some(Operations {
             wait_for: o.field("wait_for")?.as_str()?, cancel: o.field("cancel")?.as_str()?
-            first: o.field("first")?.as_str()?, listen: o.field("listen")?.as_str()?, leave: o.field("leave")?.as_str()?
+            first: o.field("first")?.as_str()?, first_within: o.field("first_within")?.as_str()?, listen: o.field("listen")?.as_str()?, leave: o.field("leave")?.as_str()?
         })
         .None => .None
     }
@@ -302,7 +337,10 @@ priv fn read_whole_view(text: str, own: str, hiding: Set<str>) -> View fails { R
     }
     let raws = raw_names(types, functions)
     let is_import = view.opt_field("sources")? is .None
-    let view = View { r#crate: krate.clone(), types, functions, neighbours: [], is_shared: false, is_import, raws, helpers, streams, operations, values, exact }
+    let view = View {
+        r#crate: krate.clone(), types, functions, neighbours: [], neighbour_calls: [], is_shared: false, is_import, raws, helpers, streams, operations, values, exact
+        apart: view.opt_str("apart")?, traits: read_own_traits(view, r)?
+    }
     check_symbols(view)?
     view
 }
@@ -317,8 +355,12 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
         if s.stack is .Some(stack) { symbols.push(stack.symbol.clone()) }
     }
     for f in view.functions { if f.start is .Some(s) { symbols.push(s.symbol.clone()); symbols.push(s.wait.clone()) } }
+    if view.apart is .Some(symbol) { symbols.push(symbol.clone()) }
+    if view.apart is .None && (view.types.any({ t => t.elements.any({ e => e.is_apart }) }) || view.functions.any({ f => f.elements.any({ e => e.is_apart }) })) {
+        fail bad_view("types are told apart, and nothing gives them a number")
+    }
     if view.values is .Some(v) { symbols.push(v.shape.clone()); symbols.push(v.describe.clone()) }
-    if view.operations is .Some(o) { symbols.append_move([o.wait_for.clone(), o.cancel.clone(), o.first.clone(), o.listen.clone(), o.leave.clone()]) }
+    if view.operations is .Some(o) { symbols.append_move([o.wait_for.clone(), o.cancel.clone(), o.first.clone(), o.first_within.clone(), o.listen.clone(), o.leave.clone()]) }
     let seen: Set<str> = Set.new()
     for symbol in symbols {
         if seen.contains(symbol) { fail bad_view("two functions have the symbol `$symbol`") }
@@ -329,7 +371,7 @@ priv fn check_symbols(view: View) fails { RustImportFault } {
 priv fn read_type_def(c: std.json.Cursor, r: Reader) -> TypeDef fails { RustImportFault, std.json.Bad } {
     let kind_name = c.field("kind")?.as_str()?
     let kind: TypeKind = match kind_name {
-        "message" => .Struct { fields: [Field { name: "message", type: .OwnedText }] }
+        "message" => .Struct { fields: [Field { name: "message", type: .OwnedText, like: false }] }
         "struct" => .Struct { fields: read_fields(c.field("fields")?, r)? }
         "enum" => .Enum { variants: read_variants(c, r)? }
         "object" => .Object { size: c.field("size")?.as_u64()?, align: read_align(c)?, drop: c.field("drop")?.as_str()?, threads: read_threads(c)? }
@@ -341,9 +383,10 @@ priv fn read_type_def(c: std.json.Cursor, r: Reader) -> TypeDef fails { RustImpo
         fail bad_view("byte ${c.offset()}: a type with $lifetimes lifetimes")
     }
     let elements = read_elements(c)?
-    if !elements.is_empty() && !(kind is .Object { .. } | .Inline { .. }) { fail bad_view("byte ${c.offset()}: a type with type parameters that is no object") }
+    if !elements.is_empty() && kind_name == "message" { fail bad_view("byte ${c.offset()}: an error with type parameters that is only its text") }
     TypeDef {
-        name: r.named(r.of, read_path(c.field("name")?.as_str()?)?), is_foreign: r.of != r.own, kind, is_message: kind_name == "message", lifetimes, elements,
+        name: r.named(r.of, read_path(c.field("name")?.as_str()?)?), is_foreign: r.of != r.own, is_unnamed: read_mark(c, "unnamed")?
+        kind, is_message: kind_name == "message", lifetimes, elements,
         is_streamed: read_mark(c, "stream")?, is_recursive: read_mark(c, "recursive")?, is_key: read_mark(c, "key")?
     }
 }
@@ -454,7 +497,7 @@ priv fn read_params(list: std.json.Cursor, r: Reader) -> Vec<Field> fails { Rust
     let rest = list
     let params: Vec<Field> = []
     while rest.next_elem()? is .Some(p) {
-        params.push(Field { name: p.field("name")?.as_str()?, type: read_type_use(p.field("type")?, r)? })
+        params.push(Field { name: p.field("name")?.as_str()?, type: read_type_use(p.field("type")?, r)?, like: read_mark(p, "like")? })
     }
     params
 }
@@ -468,6 +511,14 @@ priv fn read_variants(c: std.json.Cursor, r: Reader) -> Vec<Variant> fails { Rus
     variants
 }
 
+/// How long a list always is, if it is an array for Rust.
+priv fn read_len(c: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    match c.opt_field("len")? {
+        .Some(len) => .Some(len.as_u64()?)
+        .None => .None
+    }
+}
+
 priv fn read_type_use(c: std.json.Cursor, r: Reader) -> TypeUse fails { RustImportFault, std.json.Bad } {
     let kind = c.field("kind")?.as_str()?
     match kind {
@@ -476,7 +527,7 @@ priv fn read_type_use(c: std.json.Cursor, r: Reader) -> TypeUse fails { RustImpo
         scalar if blood_scalar(scalar) != "" => .Scalar { name: blood_scalar(scalar) }
         "string" => .OwnedText
         "vec" => match c.opt_field("flat")? {
-            .Some(flat) => .List { of: Box.new(read_type_use(c.field("of")?, r)?), flat: flat.as_bool()? }
+            .Some(flat) => .List { of: Box.new(read_type_use(c.field("of")?, r)?), flat: flat.as_bool()?, len: read_len(c)? }
             .None => .OwnedList { element: read_element(c.field("of")?)? }
         }
         "str" => .Text
@@ -487,12 +538,13 @@ priv fn read_type_use(c: std.json.Cursor, r: Reader) -> TypeUse fails { RustImpo
         "parts" => .Parts { name: read_inside(c, "name")?, variants: read_variants(c, r)? }
         "closure" => .Closure { of: Box.new(read_closure(c, r)?) }
         "named" => .Named { name: r.named(c.opt_str("crate")? ?? r.of, c.field("name")?.as_str()?), of: read_names(c)? }
+        "filled" => read_filled(c, r)?
         "element" => .Element { name: read_name(c)? }
         "rows" => .Rows { of: Box.new(read_type_use(c.field("of")?, r)?) }
         "values" => .ElementList { name: read_name(c)? }
         "stream" => .Stream { of: Box.new(read_type_use(c.field("of")?, r)?) }
         "char" => .Char
-        "duration" => .Duration
+        "os_path" => .OsPath
         "box" => .Boxed { of: Box.new(read_type_use(c.field("of")?, r)?) }
         "result" => .Outcome { ok: Box.new(read_type_use(c.field("ok")?, r)?), error: Box.new(read_type_use(c.field("error")?, r)?) }
         "tuple" => read_tuple(c, r)?
@@ -502,7 +554,7 @@ priv fn read_type_use(c: std.json.Cursor, r: Reader) -> TypeUse fails { RustImpo
         }
         "set" => .Set { of: Box.new(read_type_use(c.field("of")?, r)?), sorted: c.field("sorted")?.as_bool()? }
         "value" => .Value { of: c.field("of")?.as_u64()?, name: "", list: read_mark(c, "list")? }
-        other => fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`")
+        other => if known_type(other) != "" { .Known { name: other.clone() } } else { fail bad_view("byte ${c.offset()}: a type of the unknown kind `$other`") }
     }
 }
 
@@ -517,14 +569,16 @@ priv fn read_function(c: std.json.Cursor, r: Reader) -> Function fails { RustImp
     if c.opt_field("borrows")? is .Some(list) {
         let rest = list
         while rest.next_elem()? is .Some(lifetime) {
-            let sources: Vec<Source> = []
-            let left = lifetime
-            while left.next_elem()? is .Some(source) {
-                let source = Source { param: source.field("param")?.as_u64()?, lifetime: source.opt_u64("lifetime")? }
-                if source.param >= params.len() { fail bad_view("`$name` borrows from a parameter it does not have") }
-                sources.push(source)
-            }
-            borrows.push(sources)
+            borrows.push(read_sources(lifetime, name, params.len())?)
+        }
+    }
+    let keeps: Vec<Keep> = []
+    if c.opt_field("keeps")? is .Some(list) {
+        let rest = list
+        while rest.next_elem()? is .Some(keep) {
+            let param = keep.field("param")?.as_u64()?
+            if param >= params.len() { fail bad_view("`$name` keeps something in a parameter it does not have") }
+            keeps.push(Keep { param, lifetime: keep.field("lifetime")?.as_u64()?, from: read_sources(keep.field("from")?, name, params.len())? })
         }
     }
     let (owner, module) = (c.opt_str("owner")?, read_module(c)?)
@@ -537,7 +591,7 @@ priv fn read_function(c: std.json.Cursor, r: Reader) -> Function fails { RustImp
     if result is .Parts { name: type, variants } { result = .Parts { name: inside_of_module(home, type), variants: variants.clone() } }
     let called = c.opt_field("async")?
     let start: Option<Start> = match called {
-        .Some(a) => match a.opt_field("start")? { .Some(s) => .Some(read_start(s, home)?), .None => .None }
+        .Some(a) => match a.opt_field("start")? { .Some(s) => .Some(read_start(s, home, r)?), .None => .None }
         .None => .None
     }
     Function {
@@ -551,10 +605,24 @@ priv fn read_function(c: std.json.Cursor, r: Reader) -> Function fails { RustImp
         result,
         error,
         borrows,
+        keeps,
         is_async: called is .Some(_),
+        is_unsafe: c.opt_field("unsafe")? is .Some(_),
         start,
         elements: read_elements(c)?
     }
+}
+
+/// Where a borrow comes from, for a function `name` with so many `params`.
+priv fn read_sources(c: std.json.Cursor, name: str, params: u64) -> Vec<Source> fails { RustImportFault, std.json.Bad } {
+    let sources: Vec<Source> = []
+    let left = c
+    while left.next_elem()? is .Some(source) {
+        let source = Source { param: source.field("param")?.as_u64()?, lifetime: source.opt_u64("lifetime")? }
+        if source.param >= params { fail bad_view("`$name` borrows from a parameter it does not have") }
+        sources.push(source)
+    }
+    sources
 }
 
 /// The module of a function that is no method.
@@ -563,7 +631,7 @@ priv fn read_module(c: std.json.Cursor) -> str fails { RustImportFault, std.json
 }
 
 /// `module` is the one with the function, or with its type.
-priv fn read_start(c: std.json.Cursor, module: str) -> Start fails { RustImportFault, std.json.Bad } {
+priv fn read_start(c: std.json.Cursor, module: str, r: Reader) -> Start fails { RustImportFault, std.json.Bad } {
     let type = inside_of_module(module, read_inside(c, "type")?)
     let lent: Vec<u64> = []
     let list = c.field("lent")?
@@ -571,5 +639,8 @@ priv fn read_start(c: std.json.Cursor, module: str) -> Start fails { RustImportF
     let taken: Vec<u64> = []
     let list = c.field("taken")?
     while list.next_elem()? is .Some(i) { taken.push(i.as_u64()?) }
-    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent, taken }
+    let kept: Vec<KeptByStart> = []
+    let list = c.field("kept")?
+    while list.next_elem()? is .Some(k) { kept.push(KeptByStart { param: k.field("param")?.as_u64()?, type: read_type_use(k.field("type")?, r)? }) }
+    Start { type, symbol: c.field("symbol")?.as_str()?, wait: c.field("wait")?.as_str()?, lent, taken, local: c.field("local")?.as_bool()?, kept }
 }
