@@ -287,8 +287,10 @@ fn assert_swapped_library_not_linked(backend: str) needs { std.os.Libc, std.sys.
     blood.emit.EmitFault, blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive.HostRefusal
 } {
     let quiet = blood.drive.lc_quiet()
-    let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_CC"])
+    let saved = blood.drive.bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_STRICT", "BLOOD_CC", "BLOOD_DIRECT_LD"])
     defer { blood.drive.bp_restore_env(saved); blood.drive.lc_restore(quiet) }
+    // The swap is in the compiler driver. Without this, Blood starts `ld.lld` itself where it can, as on Ubuntu.
+    blood.drive_core.host_setenv("BLOOD_DIRECT_LD", "0")
     let checkout = wrappers_checkout()?
     defer { std.os.remove_all(checkout.dir) ?? () }
     let (dir, library) = (checkout.dir.clone(), "${checkout.repo}/rust-out/libblood_rust.a")
