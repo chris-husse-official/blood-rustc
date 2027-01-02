@@ -1103,7 +1103,7 @@ priv fn run_rewrite_profiled(
     }
     let (sweep_files, plan): (Vec<str>, Option<RewritePlan>) = if want_rename || want_check {
         // These read what the packages mean, and so the Rust crates. The passes over text do not.
-        if rust_import_refusal(mut disk, root, blood.drive_core.host_target_triple(), false, .Build) is .Some(text) {
+        if rust_import_refusal(mut disk, root, blood.drive_core.host_target_triple(), .All, .Build) is .Some(text) {
             return rewrite_error("resolve_failed", text, fmt, 1, [], .Multi)
         }
         let discovered = match discover_rewrite_program(mut disk, root, manifest_overrides) {

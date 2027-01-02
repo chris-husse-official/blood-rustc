@@ -90,10 +90,11 @@ test "refused crates" {
         ("crates: []", "'crates' wants"),
         ("dir: \"rust-out\", profile: Profile { lto: \"thin\" }", "'profile' wants"),
         ("crates: [Crate { version: \"1\" }]", "'name'"),
+        ("profile: Profile { lto: \"thin\" }", "'profile' wants `crates` beside it"),
     ] {
         let said = rc_refusal(rust)
         std.r#test.assert_msg(said.contains(want) && !said.starts_with("no "), "$rust: $said")
-        if rust.contains("crates: ") { std.r#test.assert_msg(!said.contains("cargo blood build"), said) }
+        std.r#test.assert_msg(!said.contains("cargo blood build"), said)
     }
 }
 

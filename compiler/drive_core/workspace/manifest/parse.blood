@@ -827,7 +827,7 @@ priv fn pkg_ffi_rust(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>) -
     let rust = pkg_fields(tree, id, "Rust", ["dir", "targets", "crates", "profile"], .Some("rust"))?
     if pkg_field(rust, "crates") is .Some(at) { return .Some(pkg_rust_crates(tree, at, rust)?) }
     if pkg_field(rust, "profile") is .Some(at) {
-        fail ManifestError.WrongShape { at: tree.exprs[at.index()].span, field: "profile", want: "`crates` beside it: `cargo blood build` takes that of Cargo.toml" }
+        fail ManifestError.WrongShape { at: tree.exprs[at.index()].span, field: "profile", want: "`crates` beside it" }
     }
     let dirs = Set.new<str>()
     let dir = pkg_rust_dir(tree, id, rust, "Rust", mut dirs)?

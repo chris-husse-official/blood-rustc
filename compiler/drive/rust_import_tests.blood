@@ -163,6 +163,17 @@ test "every command brings the crates up to date" {
             p.put("repo/Cargo.lock", now)
         }
         p.put("repo/Cargo.lock", merged)
+        // `run` builds in a way of its own.
+        let run = CliInvocation {
+            db: "${p.c.on_disk.dir}/db", branch: "main", format: .Compact, verb: "run", argv: ["geomapp.main"], cmd: .Run { target_entry: "geomapp.main", dev: true, args: [] }
+        }
+        for read_only in [true, false] {
+            run.read_only_store = read_only
+            let (disk, calls, tel) = (blood.drive_core.system_disk(), p.calls(), rt_tel(run))
+            let ran = run_workspace_with(mut disk, run, p.c.id, "geomapp.main", RunBuildMode { profile: .Dev, symbols: false }, "", [], mut tel, .Some(p.c.on_disk.repo.clone()), .Empty, .None, run_default_spawn_opts())
+            let (want, more): (str, u64) = if read_only { ("Cargo.lock has changed: run blood check first", 0) } else { ("this is as far as the test goes", 1) }
+            if ran.code == 0 || !ran.text.contains(want) || p.calls() != calls + more { wrong.push("run, ${p.calls() - calls} calls: ${ran.text}") }
+        }
         p.put("rules.blood", "Migration { schema_version: 1, to: \"0.0.9\", rules: [.Rename { from: \"geomapp.main\", to: \"geomapp.start\" }] }\n")
         let (disk, calls) = (blood.drive_core.system_disk(), p.calls())
         let moved = run_rewrite_with(mut disk, .Compact, RewriteOptions {
@@ -170,6 +181,45 @@ test "every command brings the crates up to date" {
         })
         if moved.code == 0 || !moved.text.contains("this is as far as the test goes") || p.calls() != calls + 1 { wrong.push("rewrite, ${p.calls() - calls} calls: ${moved.text}") }
         std.r#test.assert_msg(wrong.is_empty(), std.text.join(wrong, "\n"))
+    }
+}
+
+/// What the tool is told beyond the request and its places.
+priv fn RustProject.told(p: RustProject) -> str needs { std.sys.Fs } {
+    let lines = std.text.lines(std.sys.Fs.read_text("${p.c.on_disk.dir}/calls") ?? "")
+    if lines.is_empty() { return "no call" }
+    let words = lines[lines.len() - 1].split(" ")
+    std.text.join([word.clone() for word in words if word == "--offline" || word == "--locked"], " ")
+}
+
+test "what keeps an import from the network and from Cargo.lock" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let p = rust_project()?
+        defer { p.end() }
+        let offline = bp_save_env(["BLOOD_OFFLINE"])
+        defer bp_restore_env(offline)
+        p.ready()?
+        p.put("fails", "error: this is as far as the test goes\n")
+        let (disk, repo, db) = (blood.drive_core.system_disk(), p.c.on_disk.repo.clone(), "${p.c.on_disk.dir}/db")
+        for (switch, offline, frozen, told) in [
+            ("", false, false, ""), ("", true, false, "--offline"), ("", false, true, "--offline --locked"), ("", true, true, "--offline --locked"),
+            ("1", false, false, "--offline"), ("1", false, true, "--offline --locked"), ("0", false, false, "")
+        ] {
+            blood.drive_core.host_setenv("BLOOD_OFFLINE", switch)
+            let inv = CliInvocation { db: db.clone(), branch: "main", verb: "check", format: .Compact, cmd: .Check { names: [] }, offline, frozen }
+            assert rust_import_refused(mut disk, repo, inv, blood.drive_core.host_target_triple()) is .Some(_)
+            std.r#test.assert_msg(p.told() == told, "BLOOD_OFFLINE=$switch, offline $offline, frozen $frozen: ${p.told()}")
+        }
+        // These have no flag for the lock, and `rewrite` none for the network.
+        blood.drive_core.host_setenv("BLOOD_OFFLINE", "1")
+        assert exec_rust_from(mut disk, repo, .None, false, .Compact).code == 1 && p.told() == "--offline"
+        p.put("rules.blood", "Migration { schema_version: 1, to: \"0.0.9\", rules: [.Rename { from: \"geomapp.main\", to: \"geomapp.start\" }] }\n")
+        p.put("calls", "")
+        let moved = run_rewrite_with(mut disk, .Compact, RewriteOptions {
+            target: .File { path: "${p.c.on_disk.dir}/rules.blood" }, apply: .DryRun, dirty: .AllowDirty, in_dirs: [], root_override: .Some(repo)
+        })
+        std.r#test.assert_msg(moved.code != 0 && p.told() == "--offline", "${p.told()}: ${moved.text}")
     }
 }
 
@@ -206,7 +256,7 @@ priv fn RustProject.import_apart(p: RustProject, said: str) -> i32 needs { std.o
     let _ = TestPosixSys.alarm(90)
     if (bp_capture_stderr_begin(said) ?? -1) < 0 { TestPosixSys.exit_now(2) }
     let disk = blood.drive_core.system_disk()
-    TestPosixSys.exit_now(if (try ensure_rust_import(mut disk, p.c.on_disk.repo, blood.drive_core.host_target(), false)) is .Ok(_) { 0 } else { 1 })
+    TestPosixSys.exit_now(if (try ensure_rust_import(mut disk, p.c.on_disk.repo, blood.drive_core.host_target(), .All)) is .Ok(_) { 0 } else { 1 })
     child
 }
 
@@ -316,9 +366,9 @@ test "the language server never imports" {
         p.checked(1, "the first check")?
         // An editor is started with another environment than a terminal.
         blood.drive_core.host_setenv("RUSTFLAGS", "-C debuginfo=1")
-        assert rust_import_refusal(mut blood.drive_core.system_disk(), p.c.on_disk.repo, blood.drive_core.host_target_triple(), true, .Edit) is .None
+        assert rust_import_refusal(mut blood.drive_core.system_disk(), p.c.on_disk.repo, blood.drive_core.host_target_triple(), .Offline, .Edit) is .None
         p.put("own/lib.rs", "pub fn own() { }")
-        assert rust_import_refusal(mut blood.drive_core.system_disk(), p.c.on_disk.repo, blood.drive_core.host_target_triple(), true, .Edit) is .Some(why) && why.ends_with("/own/lib.rs has changed: run blood check first")
+        assert rust_import_refusal(mut blood.drive_core.system_disk(), p.c.on_disk.repo, blood.drive_core.host_target_triple(), .Offline, .Edit) is .Some(why) && why.ends_with("/own/lib.rs has changed: run blood check first")
         assert p.calls() == 1
     }
 }
@@ -326,7 +376,7 @@ test "the language server never imports" {
 priv const LEFT_OUT: str = """
 {"item": "Hidden", "reason": "holds a borrow"}, {"item": "Point::collect", "reason": "takes a closure that Rust keeps"}, {"item": "measure", "reason": "takes `to`, a `dyn Any`"},
 {"item": "Point::Iterator", "reason": "its methods `map`, `filter` give types that have no name"}, {"item": "flat::Top", "reason": "is there under another path", "instead": "flat.Size"},
-{"item": "Brick", "reason": "is there under another path", "instead": "solid.Cube"}
+{"item": "Brick", "reason": "is there under another path", "instead": "solid.Cube"}, {"item": "Plan", "reason": "is there under another path", "instead": "geomapp.Plan"}
 """
 
 test "why an item is not there" {
@@ -342,6 +392,8 @@ test "why an item is not there" {
             (") needs { geom.Rust } { geom.measure(1) } fn more(", "`geom::measure` is not imported: takes `to`, a `dyn Any`"),
             ("p: geom.flat.Top", "`geom.flat.Top` is `geom.flat.Size` in Blood"),
             ("p: geom.Brick", "`geom.Brick` is `solid.Cube` in Blood"),
+            // A module of the crate that is called like a package of the project, which is no crate.
+            ("p: geom.Plan", "`geom.Plan` is `geom.geomapp.Plan` in Blood"),
         ] {
             p.put("repo/src/extra.blood", "namespace geomapp\nfn extra($code) { }\n")
             let said = p.check()?.text

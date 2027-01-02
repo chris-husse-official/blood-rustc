@@ -22,7 +22,7 @@ test "an entry for a trait is about the methods that its text names" {
 test "an item that Blood has under another path" {
     for (instead, path) in [("back.Thing", "back.Thing"), ("inner.Thing", "front.inner.Thing"), ("front.Thing", "front.front.Thing")] {
         let skipped = blood.drive_core.RustSkipped { item: "Thing", reason: "is there under another path", instead: .Some(instead.clone()) }
-        let missing = NotImported.of("front", skipped, ["front", "back"])
+        let missing = NotImported.of("front", skipped, ["back"])
         assert missing.note() == "`front.Thing` is `$path` in Blood"
     }
 }

@@ -46,6 +46,8 @@ pub struct RustView {
     pub text: str
     /// The views of the other crates in the library.
     pub others: Vec<str>
+    /// Their names.
+    pub other_crates: Vec<str>
     /// What a link must find again.
     pub pin: RustPin
     pub r#crate: str
@@ -359,14 +361,15 @@ pub fn pkg_rust_view(mut disk: Disk, root: str, program: PkgProgram, path: str, 
     if view.head.r#crate != imported {
         fail WorkspaceFault.Malformed { path: view.path.clone(), at: "describes the crate `${view.head.r#crate}`, and the library for another target holds the crate `$imported`: build the same crate for every target" }
     }
-    let others: Vec<str> = []
+    let (others, other_crates): (Vec<str>, Vec<str>) = ([], [])
     for file in program.files {
         if file.path == path || !is_rust_view(file.path) || pkg_member_dir(program, file.path) != home || is_rust_import(file.path) != is_rust_import(path) { continue }
         let other = rust_view_file(mut disk, root, home, RustSpec { dir: pkg_view_dir(file.path, home) })?
         if other.head.lib_digest != view.head.lib_digest { fail rust_stale(other.path, "describes another library than ${view.path}") }
         others.push(other.text.clone())
+        other_crates.push(other.head.r#crate.clone())
     }
-    RustView { text: view.text.clone(), others, pin: RustPin { view: path.clone(), digest: rust_view_digest(view) }, r#crate: view.head.r#crate.clone(), skipped: view.head.skipped.clone() }
+    RustView { text: view.text.clone(), others, other_crates, pin: RustPin { view: path.clone(), digest: rust_view_digest(view) }, r#crate: view.head.r#crate.clone(), skipped: view.head.skipped.clone() }
 }
 
 /// What linking the Rust library of the package `f` adds for `target`, `None` when it has none. Refused

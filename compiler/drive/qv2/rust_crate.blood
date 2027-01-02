@@ -27,13 +27,13 @@ priv fn NotImported.new(krate: str, item: str, why: str) -> NotImported {
     NotImported { name: path.replace("::", "."), item: path, why: why.clone() }
 }
 
-/// An entry of the view of the crate `krate`, one of `crates`. Another path begins with the name of its crate, unless that is
-/// `krate` itself.
-fn NotImported.of(krate: str, skipped: blood.drive_core.RustSkipped, crates: [str]) -> NotImported {
+/// An entry of the view of the crate `krate`, whose library also has the crates `others`. Another path begins with the name of
+/// its crate, unless that is `krate` itself.
+fn NotImported.of(krate: str, skipped: blood.drive_core.RustSkipped, others: [str]) -> NotImported {
     let missing = NotImported.new(krate, skipped.item, skipped.reason)
     if skipped.instead is .Some(path) {
         let head = path[..path.find(".") ?? path.len()]
-        missing.instead = .Some(if crates.any(|other| other != krate && other == head) { path.clone() } else { "$krate.$path" })
+        missing.instead = .Some(if others.any(|other| other == head) { path.clone() } else { "$krate.$path" })
     }
     missing
 }
@@ -77,8 +77,7 @@ priv fn capture_rust_view(
         let target = blood.drive_core.Target.parse(if program.target == "" { blood.drive_core.host_target_triple() } else { program.target.clone() })?
         let view = blood.drive_core.pkg_rust_view(mut disk, root, program, path, target)?
         let rendered = blood.rustimport.render(view.text, view.others)?
-        let crates = [name.clone() for name in program.names.values_view()]
-        for s in view.skipped { rust.not_imported.push(NotImported.of(view.r#crate, s, crates)) }
+        for s in view.skipped { rust.not_imported.push(NotImported.of(view.r#crate, s, view.other_crates)) }
         for s in rendered.skipped { rust.not_imported.push(NotImported.new(view.r#crate, s.item, s.why)) }
         rust.pins.push(view.pin.clone())
         .Ok(rendered.source.clone())
