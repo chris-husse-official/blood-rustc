@@ -141,3 +141,21 @@ test "a short text is lent as it is" {
         held_drop<str>(held)
     }
 }
+
+priv struct HeldCell { inside: std.cell.Cell<u64> }
+
+priv fn HeldCell.next(c: HeldCell) -> u64 {
+    let now = c.inside.get()
+    c.inside.set(now + 1)
+    now
+}
+
+test "a held cell changes while it is lent" {
+    provide { std.Unsafe } {
+        let held = held_new<HeldCell>(HeldCell { inside: std.cell.Cell.new<u64>(5) })
+        assert with_held<HeldCell, u64>(held, { c => c.next() }) == 5
+        assert with_held<HeldCell, u64>(held, { a => with_held<HeldCell, u64>(held, { b => a.next() + b.next() }) }) == 13
+        assert with_held<HeldCell, u64>(held, { c => c.inside.get() }) == 8
+        held_drop<HeldCell>(held)
+    }
+}

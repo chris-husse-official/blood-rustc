@@ -44,7 +44,7 @@ pub fn held_new<T: std.Storable + ?Discard>(move value: T) -> u64 needs { std.Un
 }
 
 /// Lends the value where it lies, without a copy.
-@inline
+// Not `@inline`: a block that is expanded takes no place in memory for a value with a `std.cell.Cell` in it.
 pub fn with_held<T: std.Storable + ?Discard, R: ?Discard>(held: u64, f: |T| -> R from { f }) -> R needs { std.Unsafe } {
     held_whole(held_state(held))
     // As a list of one. A short text or the like, whose bytes are in its own words, is then lent in its place too.
