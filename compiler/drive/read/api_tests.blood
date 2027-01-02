@@ -1,0 +1,163 @@
+/// `blood map --api`: a small package each, and what is said of it.
+namespace blood.drive
+
+/// As much of `std` as the packages here name.
+priv const API_STD: str = """
+    namespace std
+    @prelude pub trait std.Copy {}
+    @prelude pub trait std.Clone {}
+    @prelude pub trait std.Discard {}
+    @prelude pub trait std.Storable {}
+    @prelude pub trait std.Portable {}
+    @prelude pub trait std.Shareable {}
+    @prelude pub trait std.Eq { fn eq(a: Self, b: Self) -> bool }
+    @prelude pub trait std.Ord { fn before(a: Self, b: Self) -> bool }
+    @prelude pub enum std.Option<T> { None, Some { value: T } }
+    @prelude pub struct std.Vec<T> { items: buf<T> }
+    @prelude pub enum std.Ordering { Less, Equal, Greater }
+    pub struct std.Pinned {}
+    pub struct std.Malformed { pub at: std.Place }
+    pub struct std.Place { pub line: u64 }
+    pub struct std.Overflow {}
+    pub service std.sys.Stdio { fn eprintln(text: str); }
+    """
+
+/// Writes the package `shop` with `body` into `dir` and runs `args` there.
+priv fn api_run(dir: str, body: str, args: Vec<str>) -> blood.diag.Rendered
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.test.Asserts }
+    fails { CliError, blood.emit.EmitFault, std.os.Errno }
+{
+    let app = "$dir/app"
+    std.os.mkdir_all("$app/std")?
+    std.os.mkdir_all("$app/pkg/shop")?
+    std.os.mkdir_all("$app/pkg/other")?
+    pf_write("$app/pkg/other/package.blood", "Package { name: \"other\", version: \"0.1.0\" }\n")
+    pf_write("$app/pkg/other/other.blood", "namespace other\npub trait Tag {}\nimpl Tag for std.Overflow {}\n")
+    pf_write("$app/workspace.blood", "Workspace { members: [\"std\", \"pkg/shop\", \"pkg/other\"] }\n")
+    pf_write("$app/std/package.blood", "Package { name: \"std\", trust: .Std }\n")
+    pf_write("$app/std/core.blood", API_STD)
+    pf_write("$app/pkg/shop/package.blood", "Package { name: \"shop\", version: \"0.1.0\" }\n")
+    pf_write("$app/pkg/shop/shop.blood", "namespace shop\n$body")
+    read_ext_run(app, "$dir/db", args, .Compact)?
+}
+
+priv fn api_of(body: str) -> str
+    needs { std.test.Asserts }
+    fails { CliError, blood.emit.EmitFault, std.os.Errno }
+{
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = blood.drive_core.scratch_work_dir("read-api") ?? return "no folder"
+        defer { pf_cleanup(dir) }
+        let out = api_run(dir, body, ["map", "--api", "shop"])?
+        if out.code == 0 { out.text } else { "code ${out.code}: ${out.text}" }
+    }
+}
+
+priv fn api_has(text: str, part: str) -> bool {
+    if text.contains(part) { return true }
+    dbg(text.clone())
+    false
+}
+
+test "map --api describes a package of two items, whole" {
+    let text = api_of("/// A point.\n@derive(Copy)\npub struct Point { pub x: u64, pub y: i32 = 0 }\nimpl Eq for Point { fn eq(a: Point, b: Point) -> bool { a.x == b.x } }\n/// Adds.\npub fn Point.plus(a: Point, n: u64) -> Point { Point { x: a.x + n, y: a.y } }\n")?
+    assert text == "{\"schema\":1,\"blood\":\"${blood.BLOOD_VERSION}\",\"package\":\"shop\",\"types\":[{\"path\":\"shop.Point\",\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":{\"kind\":\"u64\"},\"public\":true,\"default\":false,\"doc\":\"\"},{\"name\":\"y\",\"type\":{\"kind\":\"i32\"},\"public\":true,\"default\":true,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[\"std.Eq\"],\"copy\":true,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":true,\"shareable\":true,\"generics\":[],\"doc\":\"A point.\"}],\"functions\":[{\"path\":\"shop.Point.plus\",\"self_type\":\"shop.Point\",\"params\":[{\"name\":\"a\",\"type\":{\"kind\":\"named\",\"path\":\"shop.Point\",\"args\":[]},\"mode\":\"borrow\"},{\"name\":\"n\",\"type\":{\"kind\":\"u64\"},\"mode\":\"borrow\"}],\"result\":{\"kind\":\"named\",\"path\":\"shop.Point\",\"args\":[]},\"view\":false,\"fails\":[],\"needs\":[],\"generics\":[],\"doc\":\"Adds.\"}],\"constants\":[],\"others\":[]}\n"
+}
+
+test "map --api is equal byte for byte in two runs and sorted by path" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = blood.drive_core.scratch_work_dir("read-api")?
+        defer { pf_cleanup(dir) }
+        let body = "pub fn zeta() -> u64 { 1 }\npub fn alpha() -> u64 { 2 }\npub struct Mid { pub at: u64 }\npub struct Early { pub at: Mid }\n"
+        let first = api_run(dir, body, ["map", "--api", "shop"])?
+        let second = api_run(dir, body, ["map", "--api", "pkg/shop"])?
+        assert first.code == 0
+        assert first.text == second.text
+        assert std.text.find(first.text, "\"path\":\"shop.Early\"")? < std.text.find(first.text, "\"path\":\"shop.Mid\",\"kind\"")?
+        assert std.text.find(first.text, "shop.alpha")? < std.text.find(first.text, "shop.zeta")?
+    }
+}
+
+test "map --api names a private field as private and leaves private items out" {
+    let text = api_of("pub struct Till { priv cents: u64, pub open: bool }\npriv struct Hidden { at: u64 }\npriv fn secret() -> u64 { 1 }\npub fn open() -> Till { Till { cents: secret(), open: true } }\n")?
+    assert api_has(text, "{\"name\":\"cents\",\"type\":{\"kind\":\"u64\"},\"public\":false,\"default\":false,\"doc\":\"\"}")
+    assert api_has(text, "{\"name\":\"open\",\"type\":{\"kind\":\"bool\"},\"public\":true,\"default\":false,\"doc\":\"\"}")
+    assert !text.contains("Hidden")
+    assert !text.contains("secret")
+}
+
+test "map --api describes an enum with data" {
+    let text = api_of("/// What is sold.\npub enum Item {\n    /// Nothing.\n    None\n    Book { title: str, pages: u32 }\n    Box { items: Vec<u8> }\n}\n")?
+    assert api_has(text, "\"path\":\"shop.Item\",\"kind\":\"enum\",\"fields\":[],\"variants\":[{\"name\":\"None\",\"public\":true,\"fields\":[],\"doc\":\"Nothing.\"}")
+    assert api_has(text, "{\"name\":\"Book\",\"public\":true,\"fields\":[{\"name\":\"title\",\"type\":{\"kind\":\"str\"},\"public\":true,\"default\":false,\"doc\":\"\"},{\"name\":\"pages\",\"type\":{\"kind\":\"u32\"}")
+    assert api_has(text, "\"type\":{\"kind\":\"vec\",\"of\":{\"kind\":\"u8\"}}")
+}
+
+test "map --api says how each parameter is given, what fails and what is needed" {
+    let text = api_of("pub enum Error { Empty }\npub fn push(mut to: str, move xs: Vec<u64>, by: [u8]) -> Option<u64> fails { Error } { fail Error.Empty }\npub fn say(x: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(x) }\n")?
+    assert api_has(text, "\"params\":[{\"name\":\"to\",\"type\":{\"kind\":\"str\"},\"mode\":\"mut\"},{\"name\":\"xs\",\"type\":{\"kind\":\"vec\",\"of\":{\"kind\":\"u64\"}},\"mode\":\"move\"},{\"name\":\"by\",\"type\":{\"kind\":\"slice\",\"of\":{\"kind\":\"u8\"}},\"mode\":\"borrow\"}]")
+    assert api_has(text, "\"result\":{\"kind\":\"option\",\"of\":{\"kind\":\"u64\"}},\"view\":false,\"fails\":[\"shop.Error\"],\"needs\":[]")
+    assert api_has(text, "\"result\":{\"kind\":\"unit\"},\"view\":false,\"fails\":[],\"needs\":[\"std.sys.Stdio\"]")
+}
+
+test "map --api says when a result borrows" {
+    let text = api_of("pub struct Name { priv text: str }\npub fn Name.as_str(n: Name) -> view str { n.text }\npub fn Name.maybe(n: Name) -> Option<view str> { .Some(n.text) }\npub fn Name.owned(n: Name) -> str { n.text.clone() }\n")?
+    assert api_has(text, "\"result\":{\"kind\":\"view\",\"of\":{\"kind\":\"str\"}},\"view\":true")
+    assert api_has(text, "\"result\":{\"kind\":\"option\",\"of\":{\"kind\":\"view\",\"of\":{\"kind\":\"str\"}}},\"view\":true")
+    assert api_has(text, "\"result\":{\"kind\":\"str\"},\"view\":false")
+}
+
+test "map --api describes generics, closures, tuples and arrays" {
+    let text = api_of("pub struct Pair<A, B> { pub a: A, pub b: B }\npub fn pick<T: std.Ord>(move a: T, move b: T) -> T { a }\npub fn each(xs: [u64], f: u64 -> bool) -> u64 { 0 }\npub fn both() -> (u8, [u16; 3]) { (1, [1, 2, 3]) }\n")?
+    assert api_has(text, "\"generics\":[{\"name\":\"A\",\"bounds\":[]},{\"name\":\"B\",\"bounds\":[]}]")
+    assert api_has(text, "{\"name\":\"a\",\"type\":{\"kind\":\"param\",\"name\":\"A\"}")
+    assert api_has(text, "\"generics\":[{\"name\":\"T\",\"bounds\":[\"std.Ord\"]}]")
+    assert api_has(text, "{\"kind\":\"closure\",\"params\":[{\"type\":{\"kind\":\"u64\"},\"mode\":\"borrow\"}],\"result\":{\"kind\":\"bool\"},\"fails\":false}")
+    assert api_has(text, "{\"kind\":\"tuple\",\"items\":[{\"kind\":\"u8\"},{\"kind\":\"array\",\"of\":{\"kind\":\"u16\"},\"len\":3}]}")
+}
+
+test "map --api describes constants and names what it has no form for" {
+    let text = api_of("/// The most.\npub const MOST: u64 = 7\npub const NAME: str = \"shop\"\npub trait Priced { fn price(x: Self) -> u64 }\npub type Small = u8 where self < 10\n")?
+    assert api_has(text, "{\"path\":\"shop.MOST\",\"type\":{\"kind\":\"u64\"},\"value\":7,\"doc\":\"The most.\"}")
+    assert api_has(text, "{\"path\":\"shop.NAME\",\"type\":{\"kind\":\"str\"},\"value\":null,\"doc\":\"\"}")
+    assert api_has(text, "\"others\":[{\"path\":\"shop.Priced\",\"kind\":\"trait\",\"doc\":\"\"}]")
+    assert api_has(text, "\"path\":\"shop.Small\",\"kind\":\"refined\",\"fields\":[],\"variants\":[],\"base\":{\"kind\":\"u8\"}")
+}
+
+test "map --api describes the types of std that the package names, and theirs" {
+    let text = api_of("pub fn order(a: u64, b: u64) -> Ordering { .Less }\npub fn parse(x: str) -> u64 fails { std.Malformed, std.Overflow } { 0 }\n")?
+    assert api_has(text, "\"path\":\"std.Ordering\",\"kind\":\"enum\"")
+    assert api_has(text, "\"path\":\"std.Malformed\",\"kind\":\"struct\",\"fields\":[{\"name\":\"at\"")
+    assert api_has(text, "\"path\":\"std.Place\",\"kind\":\"struct\",\"fields\":[{\"name\":\"line\"")
+    // Another package gives it a trait, which is no matter of `shop`.
+    assert api_has(text, "\"path\":\"std.Overflow\",\"kind\":\"struct\",\"fields\":[],\"variants\":[],\"base\":null,\"traits\":[]")
+    assert !text.contains("\"path\":\"std.Vec\"")
+}
+
+test "map --api has the solver's word on copies and threads" {
+    let text = api_of("pub struct Plain { pub text: str }\npub struct Alone { priv pin: std.Pinned, pub at: u64 }\npub struct Many { pub all: Vec<Alone> }\npub linear struct Once { priv at: u64 }\n")?
+    assert api_has(text, "\"path\":\"shop.Plain\",\"kind\":\"struct\",\"fields\":[{\"name\":\"text\",\"type\":{\"kind\":\"str\"},\"public\":true,\"default\":false,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[],\"copy\":false,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":true,\"shareable\":true")
+    assert api_has(text, "\"of\":{\"kind\":\"named\",\"path\":\"shop.Alone\",\"args\":[]}},\"public\":true,\"default\":false,\"doc\":\"\"}],\"variants\":[],\"base\":null,\"traits\":[],\"copy\":false,\"clone\":true,\"linear\":false,\"borrows\":false,\"portable\":false,\"shareable\":false")
+    assert api_has(text, "\"copy\":false,\"clone\":false,\"linear\":true")
+}
+
+test "map --api refuses a package it does not find and one whose types do not check" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = blood.drive_core.scratch_work_dir("read-api")?
+        defer { pf_cleanup(dir) }
+        let none = api_run(dir, "pub fn one() -> u64 { 1 }\n", ["map", "--api", "stop"])?
+        assert none.code == 1
+        assert none.text.contains("no package 'stop'")
+        let wrong = api_run(dir, "pub struct Bag<T: std.Ord> { pub x: T }\npub struct Key { pub at: u64 }\npub fn one(b: Bag<Key>) -> u64 { 1 }\n", ["map", "--api", "shop"])?
+        std.r#test.assert_msg(wrong.code == 1 && wrong.text.contains("Key"), wrong.text)
+    }
+}
+
+test "map --api takes one package and no other flag of map" {
+    assert parse_args(["map", "--api", "./pkg/a/"], "st", .Tty)?.cmd is .Query { cmd: .Api { package } } && package == "pkg/a"
+    assert try { let _ = parse_args(["map", "--api"], "st", .Tty)?; false } catch { e => e is CliError.MissingOperand { verb: "map", .. } }
+    assert try { let _ = parse_args(["map", "--api", "a", "b"], "st", .Tty)?; false } catch { e => e is CliError.ExtraOperand { verb: "map", .. } }
+    for flag in ["--sig", "--docs", "--deps", "--hotspots", "--outline", "--names", "--all", "--kind=fn", "--in=pkg", "--file=a.blood", "--limit=3"] {
+        assert try { let _ = parse_args(["map", "--api", "a", flag.clone()], "st", .Tty)?; false } catch { e => e is CliError.BadOperand { verb: "map", .. } }
+    }
+}

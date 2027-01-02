@@ -47,7 +47,7 @@ fn k2_read_warm_ok(inv: CliInvocation, lib: QueryStd) -> bool {
 fn k2_read_cmd_ok(cmd: Command) -> bool {
     match cmd {
         Command.Show { .. } => true
-        Command.Query { cmd: q } => q is QueryCmd.Map { .. } || q is QueryCmd.Defs { .. }
+        Command.Query { cmd: q } => q is .Map | .Defs | .Api
         _ => false
     }
 }

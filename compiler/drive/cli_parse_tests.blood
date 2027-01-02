@@ -1452,6 +1452,7 @@ priv fn sample_argv_for_flag(verb: str, flag: str) -> Vec<str> {
         return ["profile", flag.clone(), "app.main"]
     }
     if verb == "map" {
+        if flag == "--api" { return ["map", "--api", "pkg/a"] }
         if flag == "--kind" { return ["map", "--kind", "fn"] }
         if flag == "--limit" { return ["map", "--limit", "5"] }
         if flag == "--in" { return ["map", "--in", "pkg"] }

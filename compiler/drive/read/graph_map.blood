@@ -1195,12 +1195,13 @@ priv fn read_resolve_map_report(package_cache: Option<str>, mut rep: MapReport) 
     for rank in mut rep.hotspots { read_resolve_map_defs(package_cache, mut rank.defs, mut memo) }
 }
 
-fn k2_exec_query(mut read: K2Read, cmd: QueryCmd, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs } {
+fn k2_exec_query(mut read: K2Read, cmd: QueryCmd, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs, std.sys.Process } {
     k2_sanitize_human_rendered(fmt, k2_exec_query_raw(mut read, cmd, fmt))
 }
 
-priv fn k2_exec_query_raw(mut read: K2Read, cmd: QueryCmd, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs } {
+priv fn k2_exec_query_raw(mut read: K2Read, cmd: QueryCmd, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs, std.sys.Process } {
     match cmd {
+        .Api { package } => exec_api(mut read, package, fmt)
         QueryCmd.Map { req } => {
             let pat_scope: K2PatternScope = if k2_map_sig_only(req) { .PublicNonTest } else { .NonTest }
             let (paths, files, patterns, unknown) = match k2_scope_read(read, req.paths, req.patterns, req.files, pat_scope, fmt) {

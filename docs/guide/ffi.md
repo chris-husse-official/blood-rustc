@@ -31,6 +31,8 @@
 - Signal handlers: `@c_fn` with `signal_safe: true`.
 - `NULL` `CStr`/`Ptr`/`MutPtr`/struct traps on entry (wasm32 too); nullable: `Option<Ptr<T>>` (`MutPtr`, `CStr`). Entry traps on `bool`>1 or bad enum tags in structs/arrays/slices (padding ignored; scalar `mut bool` normalizes), incl. `mut S`/`mut [S]`/`mut E` even if overwritten (zero-init, or return `S`). Native `staticlib`/`cdylib` (not `signal_safe`) return 0 on trap; check `blood_last_trap_code()` at once, same thread (0=ok).
 - No mutable globals: pass caller `mut s: S` (flat `@repr(C)`)/`mut [u8]`, or store `std.Storable` in `std.hot` behind opaque `u64` (no `std.Unsafe`): `try_box_new` (thread-pinned)/`try_box_new_shared` (`std.Portable`, cross-thread exclusive) -> `Result<u64, T>`; `try_with_box`/`try_with_box_mut`, or `try_box_take`/`try_box_put` for services (`try_box_claim` splits `Busy`/`Invalid`); free: `try_box_drop` (`try_box_into_inner` for `linear` `T`).
+- Host-owned values (bindings; `std.Unsafe`): `std.ffi.held_new(v) -> u64`, `with_held`/`with_held_mut(h, f)` lend it, `held_into_inner` takes it back, `held_drop` frees. The host keeps access exclusive and never uses a freed handle. A trap inside `with_held_mut` leaves the value unusable: later calls trap, `held_drop` leaks it.
+- Bindings generators: `blood map --api PKG` prints a package's `pub` types, functions and constants with resolved types, `portable`/`shareable` and docs as JSON (`schema` 1).
 
 ## `abi.C`, `bind.Pack`
 

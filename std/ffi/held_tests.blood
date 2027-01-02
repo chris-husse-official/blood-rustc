@@ -1,0 +1,125 @@
+/// Values that a host holds by a handle: lent many at once, changed in place, taken back and dropped once.
+namespace std.ffi
+
+priv struct HeldPair { name: str, count: u64 }
+
+@align(64)
+@derive(Copy)
+priv struct HeldWide { value: u64 }
+
+priv linear struct HeldToken { id: u64 }
+
+test "a held value is lent twice at once" {
+    provide { std.Unsafe } {
+        let held = held_new<HeldPair>(HeldPair { name: "a name that is longer than a text has room inline", count: 20 })
+        let sum = with_held<HeldPair, u64>(held, { a => with_held<HeldPair, u64>(held, { b => a.count + b.count + b.name.len() }) })
+        assert sum == 40 + 49
+        held_drop<HeldPair>(held)
+    }
+}
+
+@derive(Copy)
+priv struct HeldMeeting { held: u64, arrived: u64 }
+
+/// Reads the list while the other thread has it too: neither goes on before both have it.
+priv fn held_read_together(m: HeldMeeting) -> u64 {
+    provide { std.Unsafe } {
+        with_held<Vec<u64>, u64>(m.held, { list =>
+            let _ = std.rt.atomic_fetch_add_at<u32>(m.arrived, 1, std.sync.Ordering.AcqRel)
+            while std.rt.atomic_load_at<u32>(m.arrived, std.sync.Ordering.Acquire) < 2 { let _ = std.u64.black_box(0) }
+            let sum: u64 = 0
+            for x in list { sum += x }
+            sum
+        })
+    }
+}
+
+test "two threads read one held value" {
+    provide { std.Unsafe } {
+        let held = held_new<Vec<u64>>([i for i in 0..1000])
+        let arrived = std.sync.Atomic.new<u32>(0)
+        let meeting = HeldMeeting { held, arrived: std.rt.atomic_addr<u32>(arrived) }
+        provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
+            scope {
+                let a = fork { held_read_together(meeting) }
+                let b = fork { held_read_together(meeting) }
+                assert a.join_ok() == 499500
+                assert b.join_ok() == 499500
+            }
+        }
+        assert arrived.load(std.sync.Ordering.Acquire) == 2
+        held_drop<Vec<u64>>(held)
+    }
+}
+
+test "70000 values are held at once" {
+    provide { std.Unsafe } {
+        let all: Vec<u64> = [held_new<u64>(i) for i in 0..70000]
+        let wrong: u64 = 0
+        for i in 0..all.len() { if with_held<u64, u64>(all[i], { x => x }) != i { wrong += 1 } }
+        assert wrong == 0
+        for held in all { held_drop<u64>(held) }
+    }
+}
+
+test "a held value is dropped once" {
+    provide { std.Unsafe } {
+        // A second drop would end the process. None would leave a GiB behind.
+        let before = std.perf.rss_bytes() ?? 0
+        for i in 0..1024 { held_drop<Vec<u8>>(held_new<Vec<u8>>(Vec.filled(1 << 20, 1))) }
+        assert (std.perf.rss_bytes() ?? 0) < before + (1 << 29)
+    }
+}
+
+test "a linear value comes back from its handle" {
+    provide { std.Unsafe } {
+        let held = held_new<HeldToken>(HeldToken { id: 7 })
+        assert with_held<HeldToken, u64>(held, { t => t.id }) == 7
+        let HeldToken { id } = held_into_inner<HeldToken>(held)
+        assert id == 7
+    }
+}
+
+test "a held value changes in place" {
+    provide { std.Unsafe } {
+        let held = held_new<HeldPair>(HeldPair { name: "", count: 0 })
+        for i in 0..100 {
+            with_held_mut<HeldPair, ()>(held, { mut p =>
+                p.name.push("x")
+                p.count += i
+            })
+        }
+        let pair = held_into_inner<HeldPair>(held)
+        assert pair.name.len() == 100
+        assert pair.count == 4950
+    }
+}
+
+test "a held value lies where its type asks for" {
+    provide { std.Unsafe } {
+        let held = held_new<HeldWide>(HeldWide { value: 5 })
+        assert held % 64 == 0
+        with_held_mut<HeldWide, ()>(held, { mut w => w.value += 1 })
+        assert with_held<HeldWide, u64>(held, { w => w.value }) == 6
+        held_drop<HeldWide>(held)
+        let unit = held_new<()>(())
+        assert with_held<(), u64>(unit, { _ => 3 }) == 3
+        held_drop<()>(unit)
+    }
+}
+
+/// What a trap inside of the change leaves: the same state as the change itself, as no frame is unwound.
+test "a value that is half changed is lent to nobody, and a drop leaks it" {
+    provide { std.Unsafe, std.test.TrapChild } {
+        let held = held_new<Vec<u64>>([1, 2, 3])
+        with_held_mut<Vec<u64>, ()>(held, { mut v =>
+            v.push(4)
+            std.test.expect_trap_msg("std.ffi.held_whole", || { let _ = with_held<Vec<u64>, u64>(held, { w => w.len() }) })
+            std.test.expect_trap_msg("std.ffi.held_whole", || { with_held_mut<Vec<u64>, ()>(held, { mut w => w.clear() }) })
+            std.test.expect_trap_msg("std.ffi.held_whole", || { let _ = held_into_inner<Vec<u64>>(held) })
+            held_drop<Vec<u64>>(held)
+        })
+        assert with_held<Vec<u64>, u64>(held, { v => v.len() }) == 4
+        held_drop<Vec<u64>>(held)
+    }
+}

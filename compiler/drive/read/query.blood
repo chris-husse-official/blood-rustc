@@ -38,6 +38,8 @@ priv fn callers_kind_word(k: CallersKind) -> str {
 /// Validated query subcommand dispatched from `cli.blood`.
 pub enum QueryCmd {
     Map { req: MapRequest }
+    /// `map --api PKG`: the public API of one package, by name or root, as JSON.
+    Api { package: str }
     Defs { patterns: Vec<str>, paths: Vec<str>, files: Vec<str> = [], kind: str, format: DefsFormat = DefsFormat.Signatures, all: bool = false, docs: bool = false }
 }
 

@@ -26,6 +26,8 @@ fn k2_open_for(cmd: Command) -> K2Open {
         Command.Query { cmd: q } => match q {
             QueryCmd.Map { req } => if k2_map_sig_only(req) { K2Open.Lazy } else { K2Open.Full }
             QueryCmd.Defs { .. } => K2Open.Lazy
+            // Every `impl` says which trait its type has.
+            .Api => .Full
         }
         _ => K2Open.Full
     }

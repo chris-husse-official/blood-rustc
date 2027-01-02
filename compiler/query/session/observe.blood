@@ -342,6 +342,12 @@ pub fn PinnedCheckout.expand(p: PinnedCheckout, request: QueryRequest, products:
     out
 }
 
+/// Evaluates `products` and what they read, on a clone of this pin as [[PinnedCheckout.expand]] does. The caller closes it.
+pub fn PinnedCheckout.inspect(p: PinnedCheckout, request: QueryRequest, move products: Vec<blood_core.Product>) -> QuerySession needs { std.sys.Fs, std.sys.Process } fails { QueryFault } {
+    if !pinned_live(p) { fail QueryFault.Source(.Superseded) }
+    QuerySession.inspect(p.owner.clone(), QueryRequest { scope: .Roots(products), ..request.clone() })?
+}
+
 /// Direct evidence at the accepted pin, not permission to reuse an answer. A library
 /// marker stands for the entire guarded high tier, never an empty dependency set.
 pub struct AcceptedDependencies { entry: blood_core.CacheEntry, library: Option<blood_core.ContentDigest> }

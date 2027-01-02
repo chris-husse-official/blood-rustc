@@ -1,0 +1,80 @@
+/// Values of Blood that a host holds, such as a library in another language that calls exported functions: each by a
+/// handle, one word.
+///
+/// The handle is the address of a heap cell, so there is no table and no limit on their number, and nothing checks it:
+/// that it came from [[held_new]], has the type `T` and is not yet dropped is the host's promise, which is why every
+/// function needs `std.Unsafe`. `std.hot` has handles that are checked, and lends a value to one caller at a time.
+///
+/// Any number of callers may have a value lent at once by [[with_held]], also nested and on several threads if `T` is
+/// `std.Shareable`. [[with_held_mut]], [[held_into_inner]] and [[held_drop]] need it alone: that no other call has the
+/// value meanwhile is the host's promise too, as Rust keeps it with `&mut`.
+///
+/// A trap inside of [[with_held_mut]] leaves the value half changed. It is lent no more then: each later call with its
+/// handle traps, but [[held_drop]], which leaks it.
+namespace std.ffi
+
+/// The first word of a cell says whether the value is whole.
+priv const HELD_WHOLE: u64 = 0x424C_4F4F_4448_454C
+priv const HELD_CHANGING: u64 = 1
+
+priv fn held_view_at<T: ?Discard>(address: u64) -> view T = @intrinsic("cell_load_at")
+
+/// Where the value starts in its cell, which is also the alignment of the cell.
+@inline
+priv fn held_offset<T: ?Discard>() -> u64 { std.num.max(std.mem.align_of<T>(), 8) }
+
+/// Fails for a value whose change a trap has cut short.
+@inline
+priv fn held_whole(state: u64) requires state == HELD_WHOLE {}
+
+@inline
+priv fn held_state(held: u64) -> u64 { std.rt.atomic_load_at<u64>(held, .Acquire) }
+
+/// Atomic, so that the word is written before the change begins whatever the optimizer knows about traps.
+@inline
+priv fn held_set_state(held: u64, state: u64) { std.rt.atomic_store_at<u64>(held, state, .Release) }
+
+/// Moves `value` to the heap and gives the handle that owns it. Traps if there is no memory.
+@overflow(trap)
+pub fn held_new<T: std.Storable + ?Discard>(move value: T) -> u64 needs { std.Unsafe } {
+    let offset = held_offset<T>()
+    let held = std.rt.cell_alloc_aligned(offset + std.mem.size_of<T>(), offset)
+    assert held != 0
+    std.rt.cell_store_at<T>(held + offset, move value)
+    held_set_state(held, HELD_WHOLE)
+    held
+}
+
+/// Lends the value where it lies, without a copy.
+@inline
+pub fn with_held<T: std.Storable + ?Discard, R: ?Discard>(held: u64, f: |T| -> R from { f }) -> R needs { std.Unsafe } {
+    held_whole(held_state(held))
+    f(held_view_at<T>(held + held_offset<T>()))
+}
+
+/// Lends the value to change it. The caller promises that no other call has it meanwhile.
+@inline
+pub fn with_held_mut<T: std.Storable + ?Discard, R: ?Discard>(held: u64, f: |mut T| -> R from { f }) -> R needs { std.Unsafe } {
+    held_whole(held_state(held))
+    held_set_state(held, HELD_CHANGING)
+    let value = std.rt.cell_load_at<T>(held + held_offset<T>())
+    defer {
+        std.rt.cell_store_at<T>(held + held_offset<T>(), move value)
+        held_set_state(held, HELD_WHOLE)
+    }
+    f(mut value)
+}
+
+/// Takes the value back. The handle is gone.
+pub fn held_into_inner<T: std.Storable + ?Discard>(held: u64) -> T needs { std.Unsafe } {
+    held_whole(held_state(held))
+    let value = std.rt.cell_load_at<T>(held + held_offset<T>())
+    std.rt.cell_free_aligned(held, held_offset<T>())
+    value
+}
+
+/// Drops the value. The handle is gone.
+pub fn held_drop<T: std.Storable>(held: u64) needs { std.Unsafe } {
+    if held_state(held) == HELD_CHANGING { return }
+    let _ = held_into_inner<T>(held)
+}

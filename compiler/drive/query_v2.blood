@@ -28,7 +28,7 @@ pub fn query_v2_validate(inv: CliInvocation) -> QueryAdmission {
         Command.Build { .. } => QueryAdmission.Admitted
         Command.Show { .. } => QueryAdmission.Admitted
         Command.Query { cmd } => match cmd {
-            QueryCmd.Defs { .. } | QueryCmd.Map { .. } => QueryAdmission.Admitted
+            QueryCmd.Defs { .. } | QueryCmd.Map { .. } | .Api => QueryAdmission.Admitted
         }
         Command.Lint { .. } => QueryAdmission.Admitted
         Command.Bench { req: _ } => QueryAdmission.Admitted
@@ -173,6 +173,7 @@ priv fn qv2_cmd_is_std_only_read(cmd: Command, argv: Vec<str>) -> bool {
                 if !k2_map_sig_only(req) { return false }
                 qv2_query_targets_are_std(req.files, req.paths, req.patterns)
             }
+            .Api { package } => qv2_path_is_std(package)
         }
         _ => false
     }
